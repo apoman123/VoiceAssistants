@@ -8,18 +8,26 @@
 (() => {
   const R = window.Jarvis;
   // Clear of the arrow: right of it and just below its tip, or left of it and above near the screen's edges.
-  const AHEAD = 18, BELOW = 8, BEHIND = 8;
+  const AHEAD = 18,
+    BELOW = 8,
+    BEHIND = 8;
   // Where its top-left goes for a cursor [x, y], its size [w, h] and the room it may use { l, t, r, b }.
   R.askBarPlace = (cursor, size, bounds) => {
-    const [cx, cy] = cursor, [w, h] = size;
-    let x = cx + AHEAD, y = cy + BELOW;
+    const [cx, cy] = cursor,
+      [w, h] = size;
+    let x = cx + AHEAD,
+      y = cy + BELOW;
     if (x + w > bounds.r) x = cx - BEHIND - w;
     if (y + h > bounds.b) y = cy - BELOW - h;
-    return [Math.round(Math.max(bounds.l, Math.min(x, bounds.r - w))), Math.round(Math.max(bounds.t, Math.min(y, bounds.b - h)))];
+    return [
+      Math.round(Math.max(bounds.l, Math.min(x, bounds.r - w))),
+      Math.round(Math.max(bounds.t, Math.min(y, bounds.b - h))),
+    ];
   };
   if (typeof document === 'undefined') return;
 
-  const LINE = 18, LINES = 5;
+  const LINE = 18,
+    LINES = 5;
   const css = `
 .ab { --ink: #e8fffa; --ink-2: #b4d8d1; --ink-3: #8ab8b0; --accent: #78ffe2; --line-hi: #2f7c74; --line-hot: #4fbfa9; --s: 2px;
   --notch: polygon(
@@ -53,13 +61,35 @@
   style.textContent = css;
   document.head.appendChild(style);
 
-  let el = null, ta = null, on = false, draft = '', pick = false, at = [0, 0], size = [320, 38], cursor = null, openedAt = 0, cb = {};
-  const bounds = () => { const S = R.safe ?? { top: 0, right: 0, bottom: 0, left: 0 }; return { l: S.left + 8, t: S.top + 8, r: innerWidth - S.right - 8, b: innerHeight - S.bottom - 8 }; };
-  const put = (p) => { at = p; el.style.transform = `translate(${p[0]}px, ${p[1]}px)`; };
+  let el = null,
+    ta = null,
+    on = false,
+    draft = '',
+    pick = false,
+    at = [0, 0],
+    size = [320, 38],
+    cursor = null,
+    openedAt = 0,
+    cb = {};
+  const bounds = () => {
+    const S = R.safe ?? { top: 0, right: 0, bottom: 0, left: 0 };
+    return {
+      l: S.left + 8,
+      t: S.top + 8,
+      r: innerWidth - S.right - 8,
+      b: innerHeight - S.bottom - 8,
+    };
+  };
+  const put = (p) => {
+    at = p;
+    el.style.transform = `translate(${p[0]}px, ${p[1]}px)`;
+  };
   const over = (x, y) => x >= at[0] && x <= at[0] + size[0] && y >= at[1] && y <= at[1] + size[1];
   // It holds still while the cursor is on it (so it can be clicked); else it's beside the cursor.
   const held = () => !cursor || over(cursor[0], cursor[1]);
-  const follow = () => { if (!held()) put(R.askBarPlace(cursor, size, bounds())); };
+  const follow = () => {
+    if (!held()) put(R.askBarPlace(cursor, size, bounds()));
+  };
   // One line, growing to five as you type (then it scrolls).
   const fit = () => {
     ta.style.height = `${LINE}px`;
@@ -69,47 +99,83 @@
     size = [el.offsetWidth, el.offsetHeight];
     // Taller now: beside the cursor still, or (held still) kept on screen where it is.
     const B = bounds();
-    if (held()) put([Math.max(B.l, Math.min(at[0], B.r - size[0])), Math.max(B.t, Math.min(at[1], B.b - size[1]))]);
+    if (held())
+      put([
+        Math.max(B.l, Math.min(at[0], B.r - size[0])),
+        Math.max(B.t, Math.min(at[1], B.b - size[1])),
+      ]);
     else follow();
   };
   const build = () => {
-    el = document.createElement('div'); el.className = 'ab';
-    const inner = document.createElement('div'); inner.className = 'ab-in';
-    const mark = document.createElement('span'); mark.className = 'ab-mark'; mark.setAttribute('aria-hidden', 'true');
-    ta = document.createElement('textarea'); ta.className = 'ab-text'; ta.rows = 1; ta.dir = 'auto'; // typing Arabic or Hebrew runs right to left
-    ta.autocomplete = 'off'; ta.spellcheck = false; ta.setAttribute('autocapitalize', 'off'); ta.setAttribute('enterkeyhint', 'send');
+    el = document.createElement('div');
+    el.className = 'ab';
+    const inner = document.createElement('div');
+    inner.className = 'ab-in';
+    const mark = document.createElement('span');
+    mark.className = 'ab-mark';
+    mark.setAttribute('aria-hidden', 'true');
+    ta = document.createElement('textarea');
+    ta.className = 'ab-text';
+    ta.rows = 1;
+    ta.dir = 'auto'; // typing Arabic or Hebrew runs right to left
+    ta.autocomplete = 'off';
+    ta.spellcheck = false;
+    ta.setAttribute('autocapitalize', 'off');
+    ta.setAttribute('enterkeyhint', 'send');
     ta.addEventListener('input', fit);
-    ta.addEventListener('keydown', (e) => { if (on) cb.onKey?.(e); });
+    ta.addEventListener('keydown', (e) => {
+      if (on) cb.onKey?.(e);
+    });
     ta.addEventListener('blur', () => {
       if (!on) return;
       // A stray blur while it opens (the window is still becoming the one that takes keys): ask for them again.
-      if (performance.now() - openedAt < 300) { cb.onPress?.(); return; }
+      if (performance.now() - openedAt < 300) {
+        cb.onPress?.();
+        return;
+      }
       const kept = ta.value;
       cb.onLeft?.();
       draft = kept.trim() ? kept : '';
     });
     // A click anywhere on it takes the keys back (the overlay has to be made the key window first: the host does it).
-    el.addEventListener('pointerdown', (e) => { if (e.target !== ta) e.preventDefault(); cb.onPress?.(); });
+    el.addEventListener('pointerdown', (e) => {
+      if (e.target !== ta) e.preventDefault();
+      cb.onPress?.();
+    });
     inner.append(mark, ta);
     el.append(inner);
     document.body.append(el);
   };
 
   const api = {
-    get isOpen() { return on; },
-    get value() { return ta ? ta.value : ''; },
-    open({ placeholder = '', value = '', label = '', cursor: c = null, onKey, onPress, onLeft } = {}) {
+    get isOpen() {
+      return on;
+    },
+    get value() {
+      return ta ? ta.value : '';
+    },
+    open({
+      placeholder = '',
+      value = '',
+      label = '',
+      cursor: c = null,
+      onKey,
+      onPress,
+      onLeft,
+    } = {}) {
       if (!el) build();
       cb = { onKey, onPress, onLeft };
       const back = !value && draft;
-      ta.value = back ? draft : String(value); ta.placeholder = placeholder;
+      ta.value = back ? draft : String(value);
+      ta.placeholder = placeholder;
       draft = '';
       if (label) ta.setAttribute('aria-label', label);
       // No cursor seen yet (Wayland, until it crosses the overlay): the upper middle of the screen.
       const B = bounds();
       cursor = c ?? cursor ?? [(B.l + B.r) / 2 - 160 - AHEAD, B.t + (B.b - B.t) / 3];
       at = [-1e5, -1e5]; // nowhere yet, so the first placement is never "held still under the cursor"
-      on = true; openedAt = performance.now();
+      on = true;
+      openedAt = performance.now();
       // Measured (which settles its starting, see-through style) and then shown at once, so it fades in and can
       // take the keys straight away: a hidden field can't be focused.
       fit();
@@ -118,11 +184,24 @@
       return api;
     },
     // The cursor moved (every sample the host gets).
-    ptr(x, y) { cursor = [x, y]; if (on) follow(); },
-    focus() { if (!on) return; ta.focus({ preventScroll: true }); if (pick) { pick = false; ta.select(); } },
+    ptr(x, y) {
+      cursor = [x, y];
+      if (on) follow();
+    },
+    focus() {
+      if (!on) return;
+      ta.focus({ preventScroll: true });
+      if (pick) {
+        pick = false;
+        ta.select();
+      }
+    },
     close() {
       if (!el || !on) return;
-      on = false; draft = ''; pick = false; cb = {};
+      on = false;
+      draft = '';
+      pick = false;
+      cb = {};
       el.classList.remove('on');
       ta.blur(); // what was typed stays while it fades out; the next open clears it
     },

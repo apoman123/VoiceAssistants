@@ -77,72 +77,180 @@
   document.head.appendChild(style);
 
   // Model text → DOM through markdown.js, safely: elements and textContent only, never HTML.
-  const mk = (tag, cls) => { const e = document.createElement(tag); if (cls) e.className = cls; return e; };
+  const mk = (tag, cls) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    return e;
+  };
   const spans = (parent, list) => {
     for (const sp of list) {
       if (sp.t === 'text') parent.append(sp.s);
-      else if (sp.t === 'code') { const e = mk('code'); e.textContent = sp.s; parent.append(e); }
-      else if (sp.t === 'a') { const a = mk('a'); a.href = sp.href; a.title = sp.href; spans(a, sp.c); parent.append(a); }
-      else { const e = mk(sp.t === 'b' ? 'b' : sp.t === 'i' ? 'em' : 's'); spans(e, sp.c); parent.append(e); }
+      else if (sp.t === 'code') {
+        const e = mk('code');
+        e.textContent = sp.s;
+        parent.append(e);
+      } else if (sp.t === 'a') {
+        const a = mk('a');
+        a.href = sp.href;
+        a.title = sp.href;
+        spans(a, sp.c);
+        parent.append(a);
+      } else {
+        const e = mk(sp.t === 'b' ? 'b' : sp.t === 'i' ? 'em' : 's');
+        spans(e, sp.c);
+        parent.append(e);
+      }
     }
   };
   const list = (blk) => {
     const e = mk(blk.t);
     if (blk.t === 'ol' && blk.start !== 1) e.start = blk.start;
     if (blk.t === 'ol') e.style.counterReset = `n ${blk.start - 1}`;
-    for (const it of blk.items) { const li = mk('li'); li.dir = 'auto'; spans(li, it.c); if (it.sub) li.append(list(it.sub)); e.append(li); }
+    for (const it of blk.items) {
+      const li = mk('li');
+      li.dir = 'auto';
+      spans(li, it.c);
+      if (it.sub) li.append(list(it.sub));
+      e.append(li);
+    }
     return e;
   };
   const block = (blk) => {
     switch (blk.t) {
       // dir auto: a paragraph in Arabic or Hebrew runs right to left (#69); code stays left to right.
-      case 'p': { const p = mk('p', blk.lead ? 'lead' : ''); p.dir = 'auto'; spans(p, blk.c); return p; }
-      case 'h': { const h = mk('h4'); h.dir = 'auto'; spans(h, blk.c); return h; }
-      case 'ul': case 'ol': return list(blk);
-      case 'quote': { const q = mk('blockquote'); for (const b of blk.c) q.append(block(b)); return q; }
-      case 'code': { const pre = mk('pre'), c = mk('code'); c.textContent = blk.s; pre.append(c); return pre; }
-      case 'hr': return mk('hr');
-      case 'src': { const p = mk('p', 'rp-src'); p.append('Sources: '); spans(p, blk.c); return p; }
+      case 'p': {
+        const p = mk('p', blk.lead ? 'lead' : '');
+        p.dir = 'auto';
+        spans(p, blk.c);
+        return p;
+      }
+      case 'h': {
+        const h = mk('h4');
+        h.dir = 'auto';
+        spans(h, blk.c);
+        return h;
+      }
+      case 'ul':
+      case 'ol':
+        return list(blk);
+      case 'quote': {
+        const q = mk('blockquote');
+        for (const b of blk.c) q.append(block(b));
+        return q;
+      }
+      case 'code': {
+        const pre = mk('pre'),
+          c = mk('code');
+        c.textContent = blk.s;
+        pre.append(c);
+        return pre;
+      }
+      case 'hr':
+        return mk('hr');
+      case 'src': {
+        const p = mk('p', 'rp-src');
+        p.append('Sources: ');
+        spans(p, blk.c);
+        return p;
+      }
       case 'table': {
-        const wrapEl = mk('div', 'rp-table'), t = mk('table'), thead = mk('thead'), tb = mk('tbody'), hr = mk('tr');
-        for (const c of blk.head) { const th = mk('th'); th.scope = 'col'; th.dir = 'auto'; spans(th, c); hr.append(th); }
+        const wrapEl = mk('div', 'rp-table'),
+          t = mk('table'),
+          thead = mk('thead'),
+          tb = mk('tbody'),
+          hr = mk('tr');
+        for (const c of blk.head) {
+          const th = mk('th');
+          th.scope = 'col';
+          th.dir = 'auto';
+          spans(th, c);
+          hr.append(th);
+        }
         thead.append(hr);
-        for (const r of blk.rows) { const tr = mk('tr'); for (const c of r) { const td = mk('td'); td.dir = 'auto'; spans(td, c); tr.append(td); } tb.append(tr); }
-        t.append(thead, tb); wrapEl.append(t);
+        for (const r of blk.rows) {
+          const tr = mk('tr');
+          for (const c of r) {
+            const td = mk('td');
+            td.dir = 'auto';
+            spans(td, c);
+            tr.append(td);
+          }
+          tb.append(tr);
+        }
+        t.append(thead, tb);
+        wrapEl.append(t);
         return wrapEl;
       }
-      default: return mk('div');
+      default:
+        return mk('div');
     }
   };
   const render = (body, text, streaming) => {
     const md = R.md;
-    body.replaceChildren(...(md ? md.blocks(text).map(block) : [Object.assign(mk('p'), { textContent: text, dir: 'auto' })]));
+    body.replaceChildren(
+      ...(md
+        ? md.blocks(text).map(block)
+        : [Object.assign(mk('p'), { textContent: text, dir: 'auto' })]),
+    );
     if (streaming) {
-      const caret = mk('span', 'rp-caret'); caret.setAttribute('aria-hidden', 'true');
+      const caret = mk('span', 'rp-caret');
+      caret.setAttribute('aria-hidden', 'true');
       let host = body.lastElementChild ?? body;
-      while (host.lastElementChild && /^(UL|OL|LI|BLOCKQUOTE|PRE|DIV|TABLE|TBODY|TR)$/.test(host.tagName)) host = host.lastElementChild;
+      while (
+        host.lastElementChild &&
+        /^(UL|OL|LI|BLOCKQUOTE|PRE|DIV|TABLE|TBODY|TR)$/.test(host.tagName)
+      )
+        host = host.lastElementChild;
       host.append(caret);
     }
   };
 
-  let el = null, body = null, statusEl = null, text = '', streaming = false, raf = 0, closeTimer = 0, hovered = false, follow = true, drag = null;
+  let el = null,
+    body = null,
+    statusEl = null,
+    text = '',
+    streaming = false,
+    raf = 0,
+    closeTimer = 0,
+    hovered = false,
+    follow = true,
+    drag = null;
   // Older versions kept where it was last dragged and opened every later card there: that spot is forgotten.
-  try { localStorage.removeItem('roamies.cardPos'); } catch {} // its name from before the rename
+  try {
+    localStorage.removeItem('roamies.cardPos');
+  } catch {} // its name from before the rename
   const build = () => {
     el = document.createElement('section');
     el.className = 'rp';
     el.setAttribute('role', 'region');
     el.setAttribute('aria-label', 'Answer from the web');
-    const inner = document.createElement('div'); inner.className = 'rp-in';
-    const head = document.createElement('div'); head.className = 'rp-head';
-    const dot = document.createElement('span'); dot.className = 'rp-dot'; dot.setAttribute('aria-hidden', 'true');
-    statusEl = document.createElement('span'); statusEl.className = 'rp-status'; statusEl.setAttribute('aria-live', 'polite');
-    const x = document.createElement('button'); x.className = 'rp-x'; x.type = 'button'; x.setAttribute('aria-label', 'Close');
-    x.innerHTML = '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1 1l8 8M9 1L1 9" stroke="currentColor" stroke-width="2" stroke-linecap="square"/></svg>';
+    const inner = document.createElement('div');
+    inner.className = 'rp-in';
+    const head = document.createElement('div');
+    head.className = 'rp-head';
+    const dot = document.createElement('span');
+    dot.className = 'rp-dot';
+    dot.setAttribute('aria-hidden', 'true');
+    statusEl = document.createElement('span');
+    statusEl.className = 'rp-status';
+    statusEl.setAttribute('aria-live', 'polite');
+    const x = document.createElement('button');
+    x.className = 'rp-x';
+    x.type = 'button';
+    x.setAttribute('aria-label', 'Close');
+    x.innerHTML =
+      '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1 1l8 8M9 1L1 9" stroke="currentColor" stroke-width="2" stroke-linecap="square"/></svg>';
     x.addEventListener('click', () => api.close());
-    body = document.createElement('div'); body.className = 'rp-body';
+    body = document.createElement('div');
+    body.className = 'rp-body';
     // Scrolling up to reread stops the auto-follow; scrolling back to the bottom resumes it.
-    body.addEventListener('scroll', () => { follow = body.scrollTop + body.clientHeight >= body.scrollHeight - 8; }, { passive: true });
+    body.addEventListener(
+      'scroll',
+      () => {
+        follow = body.scrollTop + body.clientHeight >= body.scrollHeight - 8;
+      },
+      { passive: true },
+    );
     head.append(dot, statusEl, x);
     // Drag it by the top bar; it stays where it's put.
     head.addEventListener('pointerdown', (e) => {
@@ -150,11 +258,19 @@
       const r = el.getBoundingClientRect();
       drag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
       el.classList.add('drag');
-      try { head.setPointerCapture(e.pointerId); } catch {}
+      try {
+        head.setPointerCapture(e.pointerId);
+      } catch {}
       e.preventDefault();
     });
-    head.addEventListener('pointermove', (e) => { if (drag) moveTo(e.clientX - drag.dx, e.clientY - drag.dy); });
-    const drop = () => { if (!drag) return; drag = null; el.classList.remove('drag'); };
+    head.addEventListener('pointermove', (e) => {
+      if (drag) moveTo(e.clientX - drag.dx, e.clientY - drag.dy);
+    });
+    const drop = () => {
+      if (!drag) return;
+      drag = null;
+      el.classList.remove('drag');
+    };
     head.addEventListener('pointerup', drop);
     head.addEventListener('pointercancel', drop);
     // Links open in the browser (through the sidecar's safety check), never inside this overlay.
@@ -164,11 +280,17 @@
       e.preventDefault();
       api.onLink?.(a.getAttribute('href'));
     });
-    body.addEventListener('auxclick', (e) => { if (e.target.closest('a')) e.preventDefault(); });
+    body.addEventListener('auxclick', (e) => {
+      if (e.target.closest('a')) e.preventDefault();
+    });
     inner.append(head, body);
     el.append(inner);
-    el.addEventListener('pointerenter', () => { hovered = true; });
-    el.addEventListener('pointerleave', () => { hovered = false; });
+    el.addEventListener('pointerenter', () => {
+      hovered = true;
+    });
+    el.addEventListener('pointerleave', () => {
+      hovered = false;
+    });
     document.body.append(el);
   };
   const paint = () => {
@@ -179,12 +301,24 @@
     // Growing taller must not push it off the bottom of the screen.
     if (!drag && api.isOpen) moveTo(parseFloat(el.style.left) || 0, parseFloat(el.style.top) || 0);
   };
-  const schedule = () => { if (!raf) raf = requestAnimationFrame(paint); };
+  const schedule = () => {
+    if (!raf) raf = requestAnimationFrame(paint);
+  };
 
-  const bounds = () => { const S = R.safe ?? { top: 0, right: 0, bottom: 0, left: 0 }; return { l: S.left + 8, t: S.top + 8, r: innerWidth - S.right - 8, b: innerHeight - S.bottom - 8 }; };
+  const bounds = () => {
+    const S = R.safe ?? { top: 0, right: 0, bottom: 0, left: 0 };
+    return {
+      l: S.left + 8,
+      t: S.top + 8,
+      r: innerWidth - S.right - 8,
+      b: innerHeight - S.bottom - 8,
+    };
+  };
   // Kept fully on screen, however tall it grows.
   const moveTo = (x, y) => {
-    const B = bounds(), w = el.offsetWidth, h = el.offsetHeight;
+    const B = bounds(),
+      w = el.offsetWidth,
+      h = el.offsetHeight;
     el.style.left = `${Math.round(Math.max(B.l, Math.min(x, B.r - w)))}px`;
     el.style.top = `${Math.round(Math.max(B.t, Math.min(y, B.b - h)))}px`;
   };
@@ -192,14 +326,17 @@
   // 320 tall as the answer streams in). Without the drawing layer: just past the cursor and the Sidekick.
   const GROWS_TO = 320;
   const place = (near) => {
-    const B = bounds(), w = el.offsetWidth;
+    const B = bounds(),
+      w = el.offsetWidth;
     el.style.maxHeight = `${Math.min(B.b - B.t, 560)}px`;
     el.style.transformOrigin = 'top left';
     const spot = R.ink?.spot?.(w, GROWS_TO);
     if (spot) return moveTo(spot[0], spot[1]);
     if (!near) return moveTo(B.l + 8, B.t + 8);
-    const [cx, cy] = near.cursor, a = near.buddy;
-    const right = Math.max(cx, a ? a.x + a.r : cx) + 24, left = Math.min(cx, a ? a.x - a.r : cx) - 24 - w;
+    const [cx, cy] = near.cursor,
+      a = near.buddy;
+    const right = Math.max(cx, a ? a.x + a.r : cx) + 24,
+      left = Math.min(cx, a ? a.x - a.r : cx) - 24 - w;
     const x = right + w <= B.r ? right : left >= B.l ? left : right;
     el.style.transformOrigin = x < cx ? 'top right' : 'top left';
     moveTo(x, cy - 28);
@@ -208,22 +345,42 @@
   const armClose = () => {
     clearTimeout(closeTimer);
     // Read at leisure: it stays while the cursor is on it, and goes a while after the answer is done.
-    const tick = () => { if (hovered) { closeTimer = setTimeout(tick, 4000); return; } api.close(); };
+    const tick = () => {
+      if (hovered) {
+        closeTimer = setTimeout(tick, 4000);
+        return;
+      }
+      api.close();
+    };
     closeTimer = setTimeout(tick, 60000);
   };
 
   const api = {
-    get isOpen() { return !!el && el.classList.contains('on'); },
+    get isOpen() {
+      return !!el && el.classList.contains('on');
+    },
     // Still looking things up or writing: the Sidekick stays out (following the cursor) until it's done.
-    get working() { return api.isOpen && streaming; },
-    get center() { if (!api.isOpen) return null; const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; },
+    get working() {
+      return api.isOpen && streaming;
+    },
+    get center() {
+      if (!api.isOpen) return null;
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    },
     // Where it is, so drawn cards keep off it: [x, y, w, h], or null when it's closed.
-    get rect() { if (!api.isOpen) return null; const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; },
+    get rect() {
+      if (!api.isOpen) return null;
+      const r = el.getBoundingClientRect();
+      return [r.left, r.top, r.width, r.height];
+    },
     open({ status = 'Searching the web', near } = {}) {
       clearTimeout(closeTimer);
       if (!el) build();
       const wasOpen = api.isOpen;
-      text = ''; streaming = true; follow = true;
+      text = '';
+      streaming = true;
+      follow = true;
       el.classList.add('busy');
       statusEl.textContent = status;
       paint();
@@ -232,15 +389,30 @@
       requestAnimationFrame(() => el.classList.add('on'));
       return api;
     },
-    status(s) { if (el) statusEl.textContent = s; return api; },
-    append(s) { if (!el) return api; text += s; schedule(); return api; },
-    end(label = 'From the web') {
-      if (!el) return api;
-      streaming = false; el.classList.remove('busy'); statusEl.textContent = label;
-      schedule(); armClose();
+    status(s) {
+      if (el) statusEl.textContent = s;
       return api;
     },
-    fail(msg) { if (!el) return api; text = text || msg; return api.end("Couldn't finish"); },
+    append(s) {
+      if (!el) return api;
+      text += s;
+      schedule();
+      return api;
+    },
+    end(label = 'From the web') {
+      if (!el) return api;
+      streaming = false;
+      el.classList.remove('busy');
+      statusEl.textContent = label;
+      schedule();
+      armClose();
+      return api;
+    },
+    fail(msg) {
+      if (!el) return api;
+      text = text || msg;
+      return api.end("Couldn't finish");
+    },
     close() {
       clearTimeout(closeTimer);
       if (!el || !el.classList.contains('on')) return;

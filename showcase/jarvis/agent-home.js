@@ -10,7 +10,10 @@
   // Its top-left for its size [w, h] inside the safe area { top, right, bottom, left } of a [w, h] viewport.
   R.agentHomePlace = (size, safe, view) => {
     const s = safe ?? { top: 0, right: 0, bottom: 0, left: 0 };
-    return [Math.round(Math.max(s.left + INSET, view[0] - s.right - INSET - size[0])), Math.round(s.top + INSET)];
+    return [
+      Math.round(Math.max(s.left + INSET, view[0] - s.right - INSET - size[0])),
+      Math.round(s.top + INSET),
+    ];
   };
   // The made panel's open button: where it worked (a folder, a file, a page), else its files; null for neither.
   R.agentOpenLabel = (result) => {
@@ -137,8 +140,14 @@
   style.textContent = css;
   document.head.appendChild(style);
 
-  const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-  const X_SVG = '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><path d="M1 1l8 8M9 1L1 9" stroke="currentColor" stroke-width="2" stroke-linecap="square"/></svg>';
+  const mk = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  };
+  const X_SVG =
+    '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><path d="M1 1l8 8M9 1L1 9" stroke="currentColor" stroke-width="2" stroke-linecap="square"/></svg>';
   const S = (n) => R.sfx?.play(n);
   const reduce = () => !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   const dpr = () => Math.max(1, Math.round((window.devicePixelRatio || 1) * 2) / 2);
@@ -147,27 +156,47 @@
   // ---------- the DOM ----------
   const col = mk('div', 'ah-col');
   const home = mk('section', 'ah gone');
-  home.setAttribute('role', 'region'); home.setAttribute('aria-label', 'Agents');
-  const homeIn = mk('div', 'ah-in'), head = mk('div', 'ah-head'), dot = mk('span', 'ah-dot'), count = mk('span', 'ah-count');
+  home.setAttribute('role', 'region');
+  home.setAttribute('aria-label', 'Agents');
+  const homeIn = mk('div', 'ah-in'),
+    head = mk('div', 'ah-head'),
+    dot = mk('span', 'ah-dot'),
+    count = mk('span', 'ah-count');
   dot.setAttribute('aria-hidden', 'true');
   // The region is named "Agents"; the header itself is just the counts, on one line.
   head.append(dot, count);
   const list = mk('ol', 'ah-rows');
-  homeIn.append(head, list); home.append(homeIn);
+  homeIn.append(head, list);
+  home.append(homeIn);
   const shelvesEl = mk('div', 'ah-shelves');
   Object.assign(shelvesEl.style, { display: 'flex', flexDirection: 'column', gap: '8px' });
-  const live = mk('div', 'ah-live'); live.setAttribute('aria-live', 'polite');
+  const live = mk('div', 'ah-live');
+  live.setAttribute('aria-live', 'polite');
   col.append(home, shelvesEl);
-  const mount = () => { if (!col.isConnected) document.body.append(col, live); };
-  if (document.body) mount(); else document.addEventListener('DOMContentLoaded', mount);
-  const say = (text) => { live.textContent = ''; setTimeout(() => { live.textContent = text; }, 30); };
+  const mount = () => {
+    if (!col.isConnected) document.body.append(col, live);
+  };
+  if (document.body) mount();
+  else document.addEventListener('DOMContentLoaded', mount);
+  const say = (text) => {
+    live.textContent = '';
+    setTimeout(() => {
+      live.textContent = text;
+    }, 30);
+  };
 
   const rows = new Map(); // id → row
   const shelves = []; // newest first
   const flights = new Set();
   let hatch = null;
   const send = (msg) => api.send?.(msg);
-  const sizeCanvas = (c, css) => { const d = dpr(); c.width = css * d; c.height = css * d; c.style.width = c.style.height = `${css}px`; return d; };
+  const sizeCanvas = (c, css) => {
+    const d = dpr();
+    c.width = css * d;
+    c.height = css * d;
+    c.style.width = c.style.height = `${css}px`;
+    return d;
+  };
 
   // ---------- rows ----------
   // A file name on one line of its tile, measured as drawn: a long one is shortened before its extension, which
@@ -175,49 +204,110 @@
   // Again once the font has loaded.
   const measure = document.createElement('canvas').getContext('2d');
   const fitName = (span) => {
-    const name = span.dataset.name, tile = span.parentElement, cs = getComputedStyle(tile);
+    const name = span.dataset.name,
+      tile = span.parentElement,
+      cs = getComputedStyle(tile);
     const room = tile.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - 1;
     const fs = getComputedStyle(span);
     measure.font = `${fs.fontWeight} ${fs.fontSize} ${fs.fontFamily}`;
     const fits = (t) => measure.measureText(t).width <= room;
-    if (room <= 0 || fits(name)) { span.textContent = name; return; }
-    const dot = name.lastIndexOf('.'), ext = dot > 0 && name.length - dot <= 6 ? name.slice(dot + 1) : '';
+    if (room <= 0 || fits(name)) {
+      span.textContent = name;
+      return;
+    }
+    const dot = name.lastIndexOf('.'),
+      ext = dot > 0 && name.length - dot <= 6 ? name.slice(dot + 1) : '';
     let head = ext ? name.slice(0, dot) : name;
     while (head.length > 1 && !fits(`${head}…${ext}`)) head = head.slice(0, -1);
     span.textContent = `${head}…${ext}`;
   };
-  const fitNames = (root) => { for (const n of root.querySelectorAll('.ahs-name[data-name]')) fitName(n); };
-  const refit = () => { for (const s of shelves) fitNames(s.el); };
+  const fitNames = (root) => {
+    for (const n of root.querySelectorAll('.ahs-name[data-name]')) fitName(n);
+  };
+  const refit = () => {
+    for (const s of shelves) fitNames(s.el);
+  };
   document.fonts?.load('400 11px "Martian Mono"').then(refit, () => {});
   document.fonts?.addEventListener?.('loadingdone', refit);
-  const statusOf = (a) => (a.state === 'waiting' ? 'Waiting for your yes' : a.state === 'failed' ? `Couldn't finish: ${a.reason ?? 'something went wrong'}` : a.step || 'Starting');
+  const statusOf = (a) =>
+    a.state === 'waiting'
+      ? 'Waiting for your yes'
+      : a.state === 'failed'
+        ? `Couldn't finish: ${a.reason ?? 'something went wrong'}`
+        : a.step || 'Starting';
   function makeRow(a) {
-    const el = mk('li', 'ah-row shut'), inner = mk('div', 'ah-row-in'), line = mk('div', 'ah-line');
-    const mini = mk('canvas', 'ah-mini'); mini.setAttribute('aria-hidden', 'true');
-    const text = mk('div', 'ah-text'), title = mk('span', 'ah-title'), status = mk('span', 'ah-status');
-    const x = mk('button', 'ah-x'); x.type = 'button';
+    const el = mk('li', 'ah-row shut'),
+      inner = mk('div', 'ah-row-in'),
+      line = mk('div', 'ah-line');
+    const mini = mk('canvas', 'ah-mini');
+    mini.setAttribute('aria-hidden', 'true');
+    const text = mk('div', 'ah-text'),
+      title = mk('span', 'ah-title'),
+      status = mk('span', 'ah-status');
+    const x = mk('button', 'ah-x');
+    x.type = 'button';
     x.innerHTML = `<span class="no" aria-hidden="true">${X_SVG}</span><span class="yes" aria-hidden="true">Confirm</span>`;
     x.setAttribute('aria-pressed', 'false');
-    const ask = mk('div', 'ah-ask'), q = mk('p', 'ah-q'), btns = mk('div', 'ah-btns');
-    const yes = mk('button', 'ah-chip yes', 'Allow'), no = mk('button', 'ah-chip', "Don't allow");
+    const ask = mk('div', 'ah-ask'),
+      q = mk('p', 'ah-q'),
+      btns = mk('div', 'ah-btns');
+    const yes = mk('button', 'ah-chip yes', 'Allow'),
+      no = mk('button', 'ah-chip', "Don't allow");
     yes.type = no.type = 'button';
-    const askIn = mk('div', 'ah-ask-in'), askPad = mk('div', 'ah-ask-pad');
-    btns.append(yes, no); askPad.append(q, btns); askIn.append(askPad); ask.append(askIn);
-    text.append(title, status); line.append(mini, text, x); inner.append(line, ask); el.append(inner);
-    const row = { id: a.id, el, mini, ctx: mini.getContext('2d'), title, status, x, ask, q, yes, no, agent: a, pose: 'work', poseAt: now(), hidden: false, seed: Math.random() * 6 };
+    const askIn = mk('div', 'ah-ask-in'),
+      askPad = mk('div', 'ah-ask-pad');
+    btns.append(yes, no);
+    askPad.append(q, btns);
+    askIn.append(askPad);
+    ask.append(askIn);
+    text.append(title, status);
+    line.append(mini, text, x);
+    inner.append(line, ask);
+    el.append(inner);
+    const row = {
+      id: a.id,
+      el,
+      mini,
+      ctx: mini.getContext('2d'),
+      title,
+      status,
+      x,
+      ask,
+      q,
+      yes,
+      no,
+      agent: a,
+      pose: 'work',
+      poseAt: now(),
+      hidden: false,
+      seed: Math.random() * 6,
+    };
     row.d = sizeCanvas(mini, 32);
     x.addEventListener('click', () => {
-      if (row.agent.state === 'failed') { send({ type: 'agent_dismiss', id: row.id }); removeRow(row, 'stop'); return; }
-      if (armed !== row) { arm(row); return; }
+      if (row.agent.state === 'failed') {
+        send({ type: 'agent_dismiss', id: row.id });
+        removeRow(row, 'stop');
+        return;
+      }
+      if (armed !== row) {
+        arm(row);
+        return;
+      }
       disarm();
-      x.disabled = true; row.status.textContent = 'Stopping…';
+      x.disabled = true;
+      row.status.textContent = 'Stopping…';
       send({ type: 'agent_stop', id: row.id });
     });
     const answer = (allow) => {
       yes.disabled = no.disabled = true;
       send({ type: 'agent_answer', id: row.id, allow });
       // Shown at once; the next update confirms it.
-      row.agent = { ...row.agent, state: 'working', ask: null, step: allow ? 'Carrying on' : 'Carrying on without that' };
+      row.agent = {
+        ...row.agent,
+        state: 'working',
+        ask: null,
+        step: allow ? 'Carrying on' : 'Carrying on without that',
+      };
       paint(row);
     };
     yes.addEventListener('click', () => answer(true));
@@ -236,13 +326,22 @@
     row.status.title = row.status.textContent;
     const failed = a.state === 'failed';
     if (failed && armed === row) disarm();
-    row.x.setAttribute('aria-label', armed === row ? `Confirm: stop ${a.title}` : `${failed ? 'Dismiss' : 'Stop'} ${a.title}`);
+    row.x.setAttribute(
+      'aria-label',
+      armed === row ? `Confirm: stop ${a.title}` : `${failed ? 'Dismiss' : 'Stop'} ${a.title}`,
+    );
     if (failed) row.x.disabled = false;
     const waiting = a.state === 'waiting' && !!a.ask;
-    if (waiting) { row.q.textContent = a.ask.question; row.yes.disabled = row.no.disabled = false; }
+    if (waiting) {
+      row.q.textContent = a.ask.question;
+      row.yes.disabled = row.no.disabled = false;
+    }
     row.ask.classList.toggle('open', waiting);
     const pose = failed ? 'fail' : waiting ? 'wait' : 'work';
-    if (pose !== row.pose && row.pose !== 'done' && row.pose !== 'stop') { row.pose = pose; row.poseAt = now(); }
+    if (pose !== row.pose && row.pose !== 'done' && row.pose !== 'stop') {
+      row.pose = pose;
+      row.poseAt = now();
+    }
     countLine();
   }
   // Stop asks first: the first press arms it (Confirm), the second stops; 4 s or a click elsewhere puts it back.
@@ -252,30 +351,63 @@
     armed = row;
     row.x.setAttribute('aria-pressed', 'true');
     row.x.setAttribute('aria-label', `Confirm: stop ${row.agent.title}`);
-    row.armTimer = setTimeout(() => { if (armed === row) disarm(); }, 4000);
+    row.armTimer = setTimeout(() => {
+      if (armed === row) disarm();
+    }, 4000);
   }
   function disarm() {
     const row = armed;
     if (!row) return;
-    armed = null; clearTimeout(row.armTimer);
+    armed = null;
+    clearTimeout(row.armTimer);
     row.x.setAttribute('aria-pressed', 'false');
-    row.x.setAttribute('aria-label', `${row.agent.state === 'failed' ? 'Dismiss' : 'Stop'} ${row.agent.title}`);
+    row.x.setAttribute(
+      'aria-label',
+      `${row.agent.state === 'failed' ? 'Dismiss' : 'Stop'} ${row.agent.title}`,
+    );
   }
-  document.addEventListener('pointerdown', (e) => { if (armed && !e.target.closest?.('.ah-x[aria-pressed="true"]')) disarm(); }, true);
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (armed && !e.target.closest?.('.ah-x[aria-pressed="true"]')) disarm();
+    },
+    true,
+  );
   function countLine() {
     const all = [...rows.values()].filter((r) => !r.leaving).map((r) => r.agent.state);
-    const w = all.filter((s) => s === 'working').length, q = all.filter((s) => s === 'waiting').length, f = all.filter((s) => s === 'failed').length;
-    const left = [...rows.values()].filter((r) => r.leaving), d = left.filter((r) => r.pose === 'done').length, x = left.length - d;
-    count.textContent = [w && `${w} working`, q && `${q} waiting`, f && `${f} failed`].filter(Boolean).join(' · ')
-      || [d && `${d} done`, x && `${x} stopped`].filter(Boolean).join(' · ');
+    const w = all.filter((s) => s === 'working').length,
+      q = all.filter((s) => s === 'waiting').length,
+      f = all.filter((s) => s === 'failed').length;
+    const left = [...rows.values()].filter((r) => r.leaving),
+      d = left.filter((r) => r.pose === 'done').length,
+      x = left.length - d;
+    count.textContent =
+      [w && `${w} working`, q && `${q} waiting`, f && `${f} failed`].filter(Boolean).join(' · ') ||
+      [d && `${d} done`, x && `${x} stopped`].filter(Boolean).join(' · ');
   }
   function removeRow(row, pose) {
     if (row.leaving) return;
-    row.leaving = true; row.pose = pose; row.poseAt = now();
+    row.leaving = true;
+    row.pose = pose;
+    row.poseAt = now();
     countLine();
-    const gone = () => glide(() => { row.el.remove(); rows.delete(row.id); showHome(); });
+    const gone = () =>
+      glide(() => {
+        row.el.remove();
+        rows.delete(row.id);
+        showHome();
+      });
     const fold = () => {
-      const fadeOut = () => { row.el.classList.add('fade'); setTimeout(() => { row.el.classList.add('shut'); setTimeout(gone, reduce() ? 0 : 190); }, reduce() ? 130 : 270); };
+      const fadeOut = () => {
+        row.el.classList.add('fade');
+        setTimeout(
+          () => {
+            row.el.classList.add('shut');
+            setTimeout(gone, reduce() ? 0 : 190);
+          },
+          reduce() ? 130 : 270,
+        );
+      };
       // The last row leaves with the home, which dissolves as a whole (unless a new agent came in meanwhile).
       if (anyLive()) return fadeOut();
       showHome();
@@ -286,17 +418,29 @@
   }
   // When something above them comes or goes, the shelves glide to their new place instead of jumping (FLIP).
   let gliding = false;
-  const nextShelves = [], flushShelves = () => { while (nextShelves.length) addShelf(nextShelves.shift()); };
+  const nextShelves = [],
+    flushShelves = () => {
+      while (nextShelves.length) addShelf(nextShelves.shift());
+    };
   function glide(mutate) {
     if (gliding) return mutate();
-    const els = [...shelvesEl.children], before = els.map((el) => el.getBoundingClientRect().top);
+    const els = [...shelvesEl.children],
+      before = els.map((el) => el.getBoundingClientRect().top);
     for (const el of els) el.glide?.cancel();
     gliding = true;
-    try { mutate(); } finally { gliding = false; }
+    try {
+      mutate();
+    } finally {
+      gliding = false;
+    }
     if (reduce()) return;
     els.forEach((el, i) => {
       const d = before[i] - el.getBoundingClientRect().top;
-      if (el.isConnected && Math.abs(d) > 0.5) el.glide = el.animate([{ transform: `translateY(${d}px)` }, { transform: 'translateY(0)' }], { duration: 280, easing: 'cubic-bezier(.2,.8,.2,1)' });
+      if (el.isConnected && Math.abs(d) > 0.5)
+        el.glide = el.animate(
+          [{ transform: `translateY(${d}px)` }, { transform: 'translateY(0)' }],
+          { duration: 280, easing: 'cubic-bezier(.2,.8,.2,1)' },
+        );
     });
   }
   const anyLive = () => [...rows.values()].some((r) => !r.leaving);
@@ -304,57 +448,93 @@
   function showHome() {
     if (anyLive()) {
       clearTimeout(goneT);
-      if (home.classList.contains('gone')) { glide(() => home.classList.remove('gone')); void home.offsetWidth; }
+      if (home.classList.contains('gone')) {
+        glide(() => home.classList.remove('gone'));
+        void home.offsetWidth;
+      }
       home.classList.add('on');
     } else {
       const was = home.classList.contains('on');
       home.classList.remove('on');
       clearTimeout(goneT);
-      const hide = () => { if (!rows.size && !home.classList.contains('gone')) glide(() => { home.classList.add('gone'); flushShelves(); }); };
-      if (was) goneT = setTimeout(hide, reduce() ? 130 : 270); else hide();
+      const hide = () => {
+        if (!rows.size && !home.classList.contains('gone'))
+          glide(() => {
+            home.classList.add('gone');
+            flushShelves();
+          });
+      };
+      if (was) goneT = setTimeout(hide, reduce() ? 130 : 270);
+      else hide();
     }
   }
-  const openRow = (row) => { requestAnimationFrame(() => row.el.classList.remove('shut')); };
+  const openRow = (row) => {
+    requestAnimationFrame(() => row.el.classList.remove('shut'));
+  };
 
   // ---------- the made shelf ----------
   function addShelf(a) {
     for (const s of shelves.filter((s) => s.id === a.id)) closeShelf(s, false);
-    const el = mk('section', 'ahs'), inner = mk('div', 'ahs-in');
-    el.setAttribute('role', 'region'); el.setAttribute('aria-label', `What the agent did: ${a.title}`);
-    const headEl = mk('div', 'ahs-head'), mini = mk('canvas', 'ahs-mini'), title = mk('span', 'ahs-title', a.title), x = mk('button', 'ahs-x');
+    const el = mk('section', 'ahs'),
+      inner = mk('div', 'ahs-in');
+    el.setAttribute('role', 'region');
+    el.setAttribute('aria-label', `What the agent did: ${a.title}`);
+    const headEl = mk('div', 'ahs-head'),
+      mini = mk('canvas', 'ahs-mini'),
+      title = mk('span', 'ahs-title', a.title),
+      x = mk('button', 'ahs-x');
     // Its title, then what it did in one line (the whole of it on hover), never a growing block.
-    mini.setAttribute('aria-hidden', 'true'); title.title = a.title;
-    x.type = 'button'; x.innerHTML = X_SVG; x.setAttribute('aria-label', `Close ${a.title}`);
+    mini.setAttribute('aria-hidden', 'true');
+    title.title = a.title;
+    x.type = 'button';
+    x.innerHTML = X_SVG;
+    x.setAttribute('aria-label', `Close ${a.title}`);
     headEl.append(mini, title, x);
     inner.append(headEl);
-    if (a.result?.outcome) { const o = mk('p', 'ahs-out', a.result.outcome); o.title = a.result.outcome; inner.append(o); }
-    if (a.result?.needs_you) { const n = mk('p', 'ahs-need', `Needs you: ${a.result.needs_you}`); n.title = n.textContent; inner.append(n); }
-    const files = a.result?.files ?? [], shown = files.length > 6 ? files.slice(0, 5) : files;
+    if (a.result?.outcome) {
+      const o = mk('p', 'ahs-out', a.result.outcome);
+      o.title = a.result.outcome;
+      inner.append(o);
+    }
+    if (a.result?.needs_you) {
+      const n = mk('p', 'ahs-need', `Needs you: ${a.result.needs_you}`);
+      n.title = n.textContent;
+      inner.append(n);
+    }
+    const files = a.result?.files ?? [],
+      shown = files.length > 6 ? files.slice(0, 5) : files;
     const tiles = [];
     if (files.length) {
       const grid = mk('div', 'ahs-grid');
       for (const f of shown) {
-        const b = mk('button', 'ahs-tile'); b.type = 'button';
-        b.setAttribute('aria-label', `Open ${f.name}`); if (f.what) b.title = f.what;
+        const b = mk('button', 'ahs-tile');
+        b.type = 'button';
+        b.setAttribute('aria-label', `Open ${f.name}`);
+        if (f.what) b.title = f.what;
         b.innerHTML = R.minis?.icon(R.minis.fileKind(f.name, f.dir)) ?? '';
-        const n = mk('span', 'ahs-name', f.name); n.dataset.name = f.name;
+        const n = mk('span', 'ahs-name', f.name);
+        n.dataset.name = f.name;
         b.append(n);
         b.addEventListener('click', () => send({ type: 'agent_open', id: a.id, path: f.rel }));
-        grid.append(b); tiles.push(b);
+        grid.append(b);
+        tiles.push(b);
       }
       if (files.length > shown.length) {
-        const b = mk('button', 'ahs-tile'); b.type = 'button';
+        const b = mk('button', 'ahs-tile');
+        b.type = 'button';
         const more = files.length - shown.length;
         b.setAttribute('aria-label', `Open the folder with ${more} more`);
         b.append(mk('span', 'ahs-more', `+${more}`), mk('span', 'ahs-name', 'more'));
         b.addEventListener('click', () => send({ type: 'agent_folder', id: a.id, files: true }));
-        grid.append(b); tiles.push(b);
+        grid.append(b);
+        tiles.push(b);
       }
       inner.append(grid);
     }
     const label = R.agentOpenLabel(a.result);
     if (label) {
-      const foot = mk('div', 'ahs-foot'), open = mk('button', 'ahs-chip', label);
+      const foot = mk('div', 'ahs-foot'),
+        open = mk('button', 'ahs-chip', label);
       open.type = 'button';
       if (a.result?.place?.name) open.title = a.result.place.name;
       open.addEventListener('click', () => send({ type: 'agent_folder', id: a.id }));
@@ -363,9 +543,19 @@
       inner.append(foot);
     } else inner.lastElementChild.style.paddingBottom = '12px';
     el.append(inner);
-    const shelf = { id: a.id, el, mini, ctx: mini.getContext('2d'), at: now(), seed: Math.random() * 6 };
+    const shelf = {
+      id: a.id,
+      el,
+      mini,
+      ctx: mini.getContext('2d'),
+      at: now(),
+      seed: Math.random() * 6,
+    };
     shelf.d = sizeCanvas(mini, 24);
-    x.addEventListener('click', () => { send({ type: 'agent_dismiss', id: a.id }); closeShelf(shelf, true); });
+    x.addEventListener('click', () => {
+      send({ type: 'agent_dismiss', id: a.id });
+      closeShelf(shelf, true);
+    });
     shelves.unshift(shelf);
     glide(() => shelvesEl.prepend(el));
     while (shelves.length > 3) closeShelf(shelves[shelves.length - 1], false);
@@ -373,7 +563,10 @@
     fitNames(el);
     requestAnimationFrame(() => {
       el.classList.add('on');
-      tiles.forEach((t, i) => { t.style.animationDelay = `${120 + i * 40}ms`; t.classList.add('pop'); });
+      tiles.forEach((t, i) => {
+        t.style.animationDelay = `${120 + i * 40}ms`;
+        t.classList.add('pop');
+      });
     });
     wake();
   }
@@ -388,7 +581,8 @@
 
   // ---------- hatching and the launch flight ----------
   function flyCanvas(at) {
-    const c = mk('canvas', 'ah-fly'); c.setAttribute('aria-hidden', 'true');
+    const c = mk('canvas', 'ah-fly');
+    c.setAttribute('aria-hidden', 'true');
     const d = sizeCanvas(c, 40);
     document.body.append(c);
     const f = { c, ctx: c.getContext('2d'), d, x: at[0], y: at[1] };
@@ -403,12 +597,17 @@
   }
   function endHatch() {
     if (!hatch) return;
-    const h = hatch; hatch = null;
+    const h = hatch;
+    hatch = null;
     h.c.classList.add('out');
     setTimeout(() => h.c.remove(), 220);
   }
   function launch(row, from) {
-    if (reduce() || (!from && !hatch)) { endHatch(); openRow(row); return; }
+    if (reduce() || (!from && !hatch)) {
+      endHatch();
+      openRow(row);
+      return;
+    }
     row.hidden = true;
     const f = hatch ?? flyCanvas(from);
     if (hatch === f) hatch = null;
@@ -420,43 +619,98 @@
   }
   // A 520 ms arc to the row's slot: squashed on take-off, stretched along the way, squashed on landing.
   function flyFrame(f, t) {
-    const u = Math.min(1, (t - f.t0) / 0.52), r = f.row.mini.getBoundingClientRect(), to = [r.left + 16, r.top + 16];
-    const e = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2, dist = Math.hypot(to[0] - f.from[0], to[1] - f.from[1]);
-    const x = f.from[0] + (to[0] - f.from[0]) * e, y = f.from[1] + (to[1] - f.from[1]) * e - Math.sin(Math.PI * u) * Math.min(120, dist * 0.35);
-    if (f.px != null) { f.vx = (x - f.px) * 60; f.vy = (y - f.py) * 60; }
-    f.px = x; f.py = y;
+    const u = Math.min(1, (t - f.t0) / 0.52),
+      r = f.row.mini.getBoundingClientRect(),
+      to = [r.left + 16, r.top + 16];
+    const e = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2,
+      dist = Math.hypot(to[0] - f.from[0], to[1] - f.from[1]);
+    const x = f.from[0] + (to[0] - f.from[0]) * e,
+      y = f.from[1] + (to[1] - f.from[1]) * e - Math.sin(Math.PI * u) * Math.min(120, dist * 0.35);
+    if (f.px != null) {
+      f.vx = (x - f.px) * 60;
+      f.vy = (y - f.py) * 60;
+    }
+    f.px = x;
+    f.py = y;
     f.c.style.transform = `translate(${Math.round(x - 20)}px, ${Math.round(y - 20)}px)`;
-    const squash = u < 0.12 ? -Math.sin((u / 0.12) * Math.PI) * 0.6 : u > 0.88 ? -Math.sin(((u - 0.88) / 0.12) * Math.PI) * 0.6 : 0;
+    const squash =
+      u < 0.12
+        ? -Math.sin((u / 0.12) * Math.PI) * 0.6
+        : u > 0.88
+          ? -Math.sin(((u - 0.88) / 0.12) * Math.PI) * 0.6
+          : 0;
     R.minis?.draw(f.ctx, { size: 40, dpr: f.d, pose: 'fly', vx: f.vx, vy: f.vy, squash, time: t });
     if (u >= 1) {
-      flights.delete(f); f.c.remove();
-      f.row.hidden = false; f.row.pose = 'work'; f.row.poseAt = t;
+      flights.delete(f);
+      f.c.remove();
+      f.row.hidden = false;
+      f.row.pose = 'work';
+      f.row.poseAt = t;
       S('land');
     }
   }
 
   // ---------- the frame loop: only while something's on screen ----------
   let raf = 0;
-  function wake() { if (!raf) raf = requestAnimationFrame(frame); }
+  function wake() {
+    if (!raf) raf = requestAnimationFrame(frame);
+  }
   function frame() {
     raf = 0;
-    const t = now(), still = reduce();
-    if (hatch) R.minis?.draw(hatch.ctx, { size: 40, dpr: hatch.d, pose: 'hatch', t: t - hatch.at, time: t, reduce: still });
+    const t = now(),
+      still = reduce();
+    if (hatch)
+      R.minis?.draw(hatch.ctx, {
+        size: 40,
+        dpr: hatch.d,
+        pose: 'hatch',
+        t: t - hatch.at,
+        time: t,
+        reduce: still,
+      });
     for (const f of [...flights]) flyFrame(f, t);
     for (const row of rows.values()) {
-      if (row.hidden) { row.ctx.clearRect(0, 0, row.mini.width, row.mini.height); continue; }
-      R.minis?.draw(row.ctx, { size: 32, dpr: row.d, pose: row.pose, t: t - row.poseAt, time: t, glyph: row.agent.tool, reduce: still, seed: row.seed });
+      if (row.hidden) {
+        row.ctx.clearRect(0, 0, row.mini.width, row.mini.height);
+        continue;
+      }
+      R.minis?.draw(row.ctx, {
+        size: 32,
+        dpr: row.d,
+        pose: row.pose,
+        t: t - row.poseAt,
+        time: t,
+        glyph: row.agent.tool,
+        reduce: still,
+        seed: row.seed,
+      });
     }
-    for (const s of shelves) R.minis?.draw(s.ctx, { size: 24, dpr: s.d, pose: 'done', t: t - s.at, time: t, reduce: true, seed: s.seed });
+    for (const s of shelves)
+      R.minis?.draw(s.ctx, {
+        size: 24,
+        dpr: s.d,
+        pose: 'done',
+        t: t - s.at,
+        time: t,
+        reduce: true,
+        seed: s.seed,
+      });
     // With reduced motion the poses hold still, so frames stop once nothing moves.
-    const moving = hatch || flights.size || [...rows.values()].some((r) => r.leaving) || shelves.some((s) => t - s.at < 2);
+    const moving =
+      hatch ||
+      flights.size ||
+      [...rows.values()].some((r) => r.leaving) ||
+      shelves.some((s) => t - s.at < 2);
     if (moving || (rows.size && !still)) raf = requestAnimationFrame(frame);
   }
 
   // ---------- events from the sidecar ----------
   const api = {
     send: null,
-    hatch(at) { mount(); startHatch(at); },
+    hatch(at) {
+      mount();
+      startHatch(at);
+    },
     hatchOff: endHatch,
     event(e, { from = null } = {}) {
       mount();
@@ -473,10 +727,15 @@
         paint(row);
         showHome();
         if (fresh) {
-          if (e.type === 'launch') { launch(row, hatch ? [hatch.x, hatch.y] : from); say(`${a.title} started.`); }
-          else openRow(row);
+          if (e.type === 'launch') {
+            launch(row, hatch ? [hatch.x, hatch.y] : from);
+            say(`${a.title} started.`);
+          } else openRow(row);
         }
-        if (e.type === 'ask') { S('remind'); say(`${a.title} is waiting for your yes: ${a.ask?.question ?? ''}`); }
+        if (e.type === 'ask') {
+          S('remind');
+          say(`${a.title} is waiting for your yes: ${a.ask?.question ?? ''}`);
+        }
         if (a.state === 'failed' && fresh) row.pose = 'fail';
         wake();
         return;
@@ -484,49 +743,85 @@
       if (e.type === 'done') {
         S('done');
         say(`${a.title} is done. ${a.result?.outcome ?? ''}`);
-        if (row) { if (armed === row) disarm(); row.agent = a; row.x.style.visibility = 'hidden'; row.ask.classList.remove('open'); row.status.textContent = 'Done'; removeRow(row, 'done');
+        if (row) {
+          if (armed === row) disarm();
+          row.agent = a;
+          row.x.style.visibility = 'hidden';
+          row.ask.classList.remove('open');
+          row.status.textContent = 'Done';
+          removeRow(row, 'done');
           // The last one out: its shelf takes the home's place as the home goes, so older shelves move just once.
           if (anyLive()) setTimeout(() => addShelf(a), reduce() ? 300 : 1100);
-          else { nextShelves.push(a); setTimeout(() => glide(flushShelves), reduce() ? 700 : 1800); } }
-        else addShelf(a);
+          else {
+            nextShelves.push(a);
+            setTimeout(() => glide(flushShelves), reduce() ? 700 : 1800);
+          }
+        } else addShelf(a);
         return;
       }
       if (e.type === 'fail') {
         S('error');
         say(`${a.title} couldn't finish: ${a.reason ?? ''}`);
-        if (!row) { row = makeRow(a); openRow(row); }
-        row.agent = a; row.pose = 'fail'; row.poseAt = now();
-        paint(row); showHome(); wake();
+        if (!row) {
+          row = makeRow(a);
+          openRow(row);
+        }
+        row.agent = a;
+        row.pose = 'fail';
+        row.poseAt = now();
+        paint(row);
+        showHome();
+        wake();
         return;
       }
       if (e.type === 'gone') {
         S('poof');
         say(`${a.title} stopped.`);
-        if (row) { if (armed === row) disarm(); row.status.textContent = 'Stopped'; row.ask.classList.remove('open'); removeRow(row, 'stop'); }
+        if (row) {
+          if (armed === row) disarm();
+          row.status.textContent = 'Stopped';
+          row.ask.classList.remove('open');
+          removeRow(row, 'stop');
+        }
       }
     },
   };
   R.agentHome = api;
 
   // ---------- clicks on a click-through overlay ----------
-  let rects = null, rectsAt = 0;
+  let rects = null,
+    rectsAt = 0;
   const visibleRects = () => {
     if (rects && performance.now() - rectsAt < 100) return rects;
-    rects = []; rectsAt = performance.now();
-    if (!home.classList.contains('gone')) { const r = home.getBoundingClientRect(); if (r.width) rects.push([r.left, r.top, r.width, r.height]); }
-    for (const s of shelves) { const r = s.el.getBoundingClientRect(); if (r.width) rects.push([r.left, r.top, r.width, r.height]); }
+    rects = [];
+    rectsAt = performance.now();
+    if (!home.classList.contains('gone')) {
+      const r = home.getBoundingClientRect();
+      if (r.width) rects.push([r.left, r.top, r.width, r.height]);
+    }
+    for (const s of shelves) {
+      const r = s.el.getBoundingClientRect();
+      if (r.width) rects.push([r.left, r.top, r.width, r.height]);
+    }
     return rects;
   };
-  R.homeHit = (x, y) => visibleRects().some(([l, t, w, h]) => x >= l && x <= l + w && y >= t && y <= t + h);
+  R.homeHit = (x, y) =>
+    visibleRects().some(([l, t, w, h]) => x >= l && x <= l + w && y >= t && y <= t + h);
   // Linux: part of the window's click shape (host.js).
   R.homeRects = () => visibleRects();
   // Top right of the screen this overlay is on, inside its safe area; again when it moves to another screen.
   const place = () => {
-    const [x, y] = R.agentHomePlace([col.offsetWidth || 300, col.offsetHeight], R.safe, [innerWidth, innerHeight]);
+    const [x, y] = R.agentHomePlace([col.offsetWidth || 300, col.offsetHeight], R.safe, [
+      innerWidth,
+      innerHeight,
+    ]);
     col.style.transform = `translate(${x}px, ${y}px)`;
     // A short screen: the oldest shelves go rather than running off its bottom.
     const room = innerHeight - (R.safe?.bottom ?? 0) - INSET - y;
-    while (shelves.length > 1 && col.offsetHeight > room) { const s = shelves.pop(); s.el.remove(); }
+    while (shelves.length > 1 && col.offsetHeight > room) {
+      const s = shelves.pop();
+      s.el.remove();
+    }
   };
   addEventListener('resize', place);
   setInterval(place, 1000);
