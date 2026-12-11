@@ -40,6 +40,10 @@ jobs:
         working-directory: showcase/tauri/sidecar
         run: npm ci
 
+      - name: Check formatting
+        working-directory: showcase/tauri/sidecar
+        run: npm run format:check
+
       - name: Test sidecar
         working-directory: showcase/tauri/sidecar
         run: npm test
