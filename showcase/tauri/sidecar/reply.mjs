@@ -14,7 +14,9 @@ const norm = (s) => s.replace(/\s+/g, ' ').trim().toLowerCase();
 const ECHO_STARTS = ['[called ', 'Tool use: ', 'Tool result: '];
 const ECHO_LINE = /^[ \t]*(?:\[called [\w.-]+(?: [^\n]*)?\]|Tool (?:use|result): [^\n]*)[ \t]*$/;
 export class EchoFilter {
-  constructor() { this.buf = ''; }
+  constructor() {
+    this.buf = '';
+  }
   push(text) {
     this.buf += text;
     let out = '';
@@ -25,10 +27,17 @@ export class EchoFilter {
       let at = this.#echoAt(line, nl < 0);
       // Spaces at the end of an unfinished line are held too: they belong to an echo if one follows.
       if (at < 0 && nl < 0) at = line.replace(/[ \t]+$/, '').length;
-      if (at < 0) { out += line + '\n'; this.buf = this.buf.slice(nl + 1); continue; }
+      if (at < 0) {
+        out += line + '\n';
+        this.buf = this.buf.slice(nl + 1);
+        continue;
+      }
       const from = line.slice(0, at).replace(/[ \t]+$/, '').length; // the spaces before it go with it
       out += line.slice(0, from);
-      if (nl < 0) { this.buf = line.slice(from); return out; } // held until the line ends
+      if (nl < 0) {
+        this.buf = line.slice(from);
+        return out;
+      } // held until the line ends
       const held = line.slice(from);
       if (!ECHO_LINE.test(held.slice(at - from))) out += held + '\n';
       else if (from) out += '\n';
@@ -36,17 +45,24 @@ export class EchoFilter {
     }
   }
   /** At the end of a turn: what's held goes out, unless it's an echo. */
-  flush() { const b = this.buf; this.buf = ''; return ECHO_LINE.test(b) ? '' : b; }
+  flush() {
+    const b = this.buf;
+    this.buf = '';
+    return ECHO_LINE.test(b) ? '' : b;
+  }
   #echoAt(line, open) {
     const i = line.indexOf('[called ');
     if (i >= 0) return i;
     const t = line.replace(/^[ \t]+/, '');
     if (ECHO_STARTS.some((s) => s !== '[called ' && t.startsWith(s))) return line.length - t.length;
     // An unfinished line that could still become one: hold its tail.
-    if (open) for (const s of ECHO_STARTS) for (let k = Math.min(s.length - 1, line.length); k > 0; k--) {
-      const tail = line.slice(line.length - k);
-      if (s.startsWith(tail) && (s === '[called ' || !line.slice(0, line.length - k).trim())) return line.length - k;
-    }
+    if (open)
+      for (const s of ECHO_STARTS)
+        for (let k = Math.min(s.length - 1, line.length); k > 0; k--) {
+          const tail = line.slice(line.length - k);
+          if (s.startsWith(tail) && (s === '[called ' || !line.slice(0, line.length - k).trim()))
+            return line.length - k;
+        }
     return -1;
   }
 }
@@ -59,18 +75,24 @@ export class EchoFilter {
 const HEADING = /^[A-Z][a-z]+ing(?: [^*\n]{1,80})?$/;
 const BODY_MAX = 4000;
 const PLANS = ['I ', "I'", 'I\u2019', 'My ', 'The user'];
-function planning(b) { // → 1 when the prose under a heading opens like Gemini's planning, 0 when not, -1 while unsure
+function planning(b) {
+  // → 1 when the prose under a heading opens like Gemini's planning, 0 when not, -1 while unsure
   if (PLANS.some((p) => b.startsWith(p))) return 1;
   return PLANS.some((p) => p.startsWith(b)) ? -1 : 0;
 }
-function summaryHead(b) { // → the length of a summary heading at b's start, 0 when it isn't one, -1 while it could be
-  const lead = b.length - b.replace(/^\s+/, '').length, s = b.slice(lead);
+function summaryHead(b) {
+  // → the length of a summary heading at b's start, 0 when it isn't one, -1 while it could be
+  const lead = b.length - b.replace(/^\s+/, '').length,
+    s = b.slice(lead);
   if (s.length < 2) return '**'.startsWith(s) ? -1 : 0;
   if (!s.startsWith('**')) return 0;
   const close = s.indexOf('**', 2);
   if (close < 0) {
     const h = s.slice(2).replace(/\*$/, '');
-    return h.length <= 90 && (/^(?:[A-Z][a-z]*)?$/.test(h) || /^[A-Z][a-z]+ing(?: [^*\n]*)?$/.test(h)) ? -1 : 0;
+    return h.length <= 90 &&
+      (/^(?:[A-Z][a-z]*)?$/.test(h) || /^[A-Z][a-z]+ing(?: [^*\n]*)?$/.test(h))
+      ? -1
+      : 0;
   }
   if (!HEADING.test(s.slice(2, close))) return 0;
   const rest = s.slice(close + 2);
@@ -78,7 +100,10 @@ function summaryHead(b) { // → the length of a summary heading at b's start, 0
   return rest.startsWith('\n\n') && rest[2] !== '\n' ? lead + close + 4 : 0;
 }
 export class ThoughtFilter {
-  constructor() { this.buf = ''; this.state = 'start'; } // start (a turn's first text), body (in a summary), pass
+  constructor() {
+    this.buf = '';
+    this.state = 'start';
+  } // start (a turn's first text), body (in a summary), pass
   push(text) {
     if (this.state === 'pass') return text;
     this.buf += text;
@@ -87,25 +112,45 @@ export class ThoughtFilter {
       if (this.state === 'start') {
         const n = summaryHead(this.buf);
         if (n < 0) return out;
-        if (n === 0) { this.state = 'pass'; out += this.buf; this.buf = ''; return out; }
-        this.state = 'body'; this.held = this.buf.slice(0, n); this.buf = this.buf.slice(n);
+        if (n === 0) {
+          this.state = 'pass';
+          out += this.buf;
+          this.buf = '';
+          return out;
+        }
+        this.state = 'body';
+        this.held = this.buf.slice(0, n);
+        this.buf = this.buf.slice(n);
       }
       const plan = planning(this.buf);
       if (plan < 0) return out;
       const para = this.buf.search(/\n\n[^\n]/); // a second paragraph before any gap: an answer, not a summary
       const gap = this.buf.indexOf('\n\n\n');
-      if (!plan || (para >= 0 && (gap < 0 || para < gap))) { this.state = 'pass'; out += this.held + this.buf; this.buf = ''; this.held = ''; return out; }
-      if (gap < 0) {
-        if (this.held.length + this.buf.length > BODY_MAX) { this.state = 'pass'; out += this.held + this.buf; this.buf = ''; }
+      if (!plan || (para >= 0 && (gap < 0 || para < gap))) {
+        this.state = 'pass';
+        out += this.held + this.buf;
+        this.buf = '';
+        this.held = '';
         return out;
       }
-      this.buf = this.buf.slice(gap + 3).replace(/^\n+/, ''); this.state = 'start'; // dropped: look for another one
+      if (gap < 0) {
+        if (this.held.length + this.buf.length > BODY_MAX) {
+          this.state = 'pass';
+          out += this.held + this.buf;
+          this.buf = '';
+        }
+        return out;
+      }
+      this.buf = this.buf.slice(gap + 3).replace(/^\n+/, '');
+      this.state = 'start'; // dropped: look for another one
     }
   }
   /** At the end of a model turn: what's held goes out (a heading with no summary gap was a real answer). */
   flush() {
     const b = (this.state === 'body' ? this.held : '') + this.buf;
-    this.buf = ''; this.held = ''; this.state = 'start';
+    this.buf = '';
+    this.held = '';
+    this.state = 'start';
     return b;
   }
 }
@@ -135,7 +180,8 @@ export class ReplyStream {
     let keep = '';
     if (open >= 0 && this.pending.length - open <= LONGEST) {
       const tail = this.pending.slice(open + 1).toLowerCase();
-      if (!tail.includes(']') && EMOTES.some((e) => e.startsWith(tail))) keep = this.pending.slice(open);
+      if (!tail.includes(']') && EMOTES.some((e) => e.startsWith(tail)))
+        keep = this.pending.slice(open);
     }
     this.visible(this.pending.slice(0, this.pending.length - keep.length));
     this.pending = keep;
@@ -146,7 +192,10 @@ export class ReplyStream {
     this.turn += text;
     if (this.prev && !this.started) {
       // Still matching what was said last turn: hold it until it diverges.
-      if (this.prev.startsWith(norm(this.turn))) { this.held += text; return; }
+      if (this.prev.startsWith(norm(this.turn))) {
+        this.held += text;
+        return;
+      }
       text = this.held + text;
       this.held = '';
     }
@@ -174,9 +223,16 @@ export class ReplyStream {
     this.started = false;
   }
 
-  finish() { this.flushPending(); this.held = ''; }
+  finish() {
+    this.flushPending();
+    this.held = '';
+  }
 
   flushPending() {
-    if (this.pending) { const p = this.pending; this.pending = ''; this.visible(p); }
+    if (this.pending) {
+      const p = this.pending;
+      this.pending = '';
+      this.visible(p);
+    }
   }
 }

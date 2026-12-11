@@ -5,16 +5,41 @@
 import { isChitchat, jobKinds, parseSpec } from './route.mjs';
 
 export const SUBAGENTS = [
-  { id: 'scout', label: 'Scout', type: 'researcher', hint: 'Web research.',
-    role: 'You are the Scout: you find things out. Search widely, open the sources, cross-check, and report what is true with where it came from. Say plainly what you could not confirm.' },
-  { id: 'builder', label: 'Builder', type: 'maker', hint: 'Code, pages and scripts.',
-    role: 'You are the Builder: you make working things. Write the code or page, run it, fix what breaks, and hand back something that works rather than a plan.' },
-  { id: 'writer', label: 'Writer', type: 'maker', hint: 'Documents, slides and copy.',
-    role: 'You are the Writer: you produce finished text. Match the tone and length asked for, keep every name, number and quote as given, and hand back the finished piece.' },
-  { id: 'reviewer', label: 'Reviewer', type: 'researcher', hint: 'Checks work for mistakes.',
-    role: 'You are the Reviewer: you check work. Read it carefully, run what can be run, and report real problems first, with where they are and how to fix them. Do not rewrite what is fine.' },
-  { id: 'tidier', label: 'Tidier', type: 'organizer', hint: 'Sorts, renames and moves files.',
-    role: 'You are the Tidier: you put files in order. Propose one clear structure, move and rename with care, never delete, and say what went where.' },
+  {
+    id: 'scout',
+    label: 'Scout',
+    type: 'researcher',
+    hint: 'Web research.',
+    role: 'You are the Scout: you find things out. Search widely, open the sources, cross-check, and report what is true with where it came from. Say plainly what you could not confirm.',
+  },
+  {
+    id: 'builder',
+    label: 'Builder',
+    type: 'maker',
+    hint: 'Code, pages and scripts.',
+    role: 'You are the Builder: you make working things. Write the code or page, run it, fix what breaks, and hand back something that works rather than a plan.',
+  },
+  {
+    id: 'writer',
+    label: 'Writer',
+    type: 'maker',
+    hint: 'Documents, slides and copy.',
+    role: 'You are the Writer: you produce finished text. Match the tone and length asked for, keep every name, number and quote as given, and hand back the finished piece.',
+  },
+  {
+    id: 'reviewer',
+    label: 'Reviewer',
+    type: 'researcher',
+    hint: 'Checks work for mistakes.',
+    role: 'You are the Reviewer: you check work. Read it carefully, run what can be run, and report real problems first, with where they are and how to fix them. Do not rewrite what is fine.',
+  },
+  {
+    id: 'tidier',
+    label: 'Tidier',
+    type: 'organizer',
+    hint: 'Sorts, renames and moves files.',
+    role: 'You are the Tidier: you put files in order. Propose one clear structure, move and rename with care, never delete, and say what went where.',
+  },
 ];
 export const SUBAGENT_IDS = SUBAGENTS.map((s) => s.id);
 export const MAX_AT_ONCE = 3;
@@ -29,10 +54,13 @@ export const JOB_OF = { scout: 'web', builder: 'code', reviewer: 'code', tidier:
 export function activeCrew(crew, canRun = () => true, heavy = null) {
   const out = [];
   for (const s of SUBAGENTS) {
-    const own = parseSpec(crew?.[s.id]), kind = JOB_OF[s.id], mine = own && canRun(own.provider, own.model);
+    const own = parseSpec(crew?.[s.id]),
+      kind = JOB_OF[s.id],
+      mine = own && canRun(own.provider, own.model);
     const h = !mine && heavy && kind ? parseSpec(heavy[kind]) : null;
     if (mine) out.push({ ...s, spec: own, slot: `sub_${s.id}`, via: 'own' });
-    else if (h && canRun(h.provider, h.model)) out.push({ ...s, spec: h, slot: kind, via: 'hybrid' });
+    else if (h && canRun(h.provider, h.model))
+      out.push({ ...s, spec: h, slot: kind, via: 'hybrid' });
   }
   return out;
 }
@@ -41,7 +69,11 @@ export function activeCrew(crew, canRun = () => true, heavy = null) {
 export function findSubagent(name, crew) {
   const n = String(name ?? '').toLowerCase();
   if (!n.trim()) return null;
-  return crew.find((s) => n === s.id || new RegExp(`\\b${s.id}\\b`).test(n) || n.includes(s.label.toLowerCase())) ?? null;
+  return (
+    crew.find(
+      (s) => n === s.id || new RegExp(`\\b${s.id}\\b`).test(n) || n.includes(s.label.toLowerCase()),
+    ) ?? null
+  );
 }
 
 /** The brief a specialist gets: its role first, then the brief the chat wrote (which opens with the user's own words). */
@@ -53,17 +85,21 @@ export const DELEGATE_MODES = ['ask', 'auto'];
  *  background work; 'auto': it may also hand off long or separable work by itself (and still does when asked). */
 export function crewText(crew, nameOf = (spec) => spec, mode = 'ask') {
   if (!crew.length) return '';
-  const when = mode === 'auto'
-    ? 'Proactive delegation is on: besides when they ask, hand work to a specialist on your own when it is long, hands-off or has separate parts (research, building, writing, reviewing, tidying), and not when it is a quick answer or needs the screen. This replaces the rule about asking first; the launch on screen is your reply, so say nothing more.'
-    : 'Delegate only when they ask for an agent or for work in the background.';
+  const when =
+    mode === 'auto'
+      ? 'Proactive delegation is on: besides when they ask, hand work to a specialist on your own when it is long, hands-off or has separate parts (research, building, writing, reviewing, tidying), and not when it is a quick answer or needs the screen. This replaces the rule about asking first; the launch on screen is your reply, so say nothing more.'
+      : 'Delegate only when they ask for an agent or for work in the background.';
   return `Subagents (specialists you can hand work to: send_agent with subagent set to one of these; each runs on its own model, in the background, and you may start up to ${MAX_AT_ONCE} at once for separate parts of one request). ${when}\n${crew.map((s) => `- ${s.id}: ${s.hint} (${nameOf(s.spec)})`).join('\n')}`;
 }
 
 // Words that point at a specialist beyond the job kind (route.mjs jobKinds says web or code).
 const ROLE_WORDS = {
-  reviewer: /\b(review|proofread|audit|double.?check|look over|check (?:my|the|this) (?:code|work|draft|essay|doc))\b/i,
-  tidier: /\b(tidy|organi[sz]e|rename|clean up|sort)\b[^.?!]{0,40}\b(files?|folders?|downloads|desktop|photos|pictures)\b/i,
-  writer: /\b(write|draft|compose)\b[^.?!]{0,40}\b(essay|report|article|email|letter|post|slides?|deck|document|doc|proposal|summary|blog)\b|\b(slides?|slide deck|presentation)\b/i,
+  reviewer:
+    /\b(review|proofread|audit|double.?check|look over|check (?:my|the|this) (?:code|work|draft|essay|doc))\b/i,
+  tidier:
+    /\b(tidy|organi[sz]e|rename|clean up|sort)\b[^.?!]{0,40}\b(files?|folders?|downloads|desktop|photos|pictures)\b/i,
+  writer:
+    /\b(write|draft|compose)\b[^.?!]{0,40}\b(essay|report|article|email|letter|post|slides?|deck|document|doc|proposal|summary|blog)\b|\b(slides?|slide deck|presentation)\b/i,
 };
 
 /** For proactive delegation: the specialist a request looks like work for, from its words (no model call), or null.
@@ -74,7 +110,8 @@ export function specialistFor(text, crew, jobs = jobKinds) {
   const kinds = jobs(t);
   if (kinds.includes('computer') || kinds.includes('draw')) return null;
   const by = (id) => crew.find((s) => s.id === id) ?? null;
-  for (const id of ['reviewer', 'tidier', 'writer']) if (ROLE_WORDS[id].test(t) && by(id)) return by(id);
+  for (const id of ['reviewer', 'tidier', 'writer'])
+    if (ROLE_WORDS[id].test(t) && by(id)) return by(id);
   if (kinds.includes('web') && by('scout')) return by('scout');
   if (kinds.includes('code') && by('builder')) return by('builder');
   return null;
@@ -84,5 +121,7 @@ export function specialistFor(text, crew, jobs = jobKinds) {
 export function delegateNote(text, crew, mode, jobs = jobKinds) {
   if (mode !== 'auto') return '';
   const s = specialistFor(text, crew, jobs);
-  return s ? `(This looks like work for the ${s.label} subagent: unless it is a quick answer, call send_agent with subagent "${s.id}" and its own complete prompt.)` : '';
+  return s
+    ? `(This looks like work for the ${s.label} subagent: unless it is a quick answer, call send_agent with subagent "${s.id}" and its own complete prompt.)`
+    : '';
 }

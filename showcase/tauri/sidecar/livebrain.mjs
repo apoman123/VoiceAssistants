@@ -20,17 +20,40 @@ export function liveDeclarations(tools, slow = SLOW_TOOLS) {
   const functionDeclarations = [];
   for (const t of tools) {
     let schema;
-    try { schema = resolveToolSchema(t); } catch { continue; } // unconvertible schema: left out
-    functionDeclarations.push({ name: t.name, description: t.description, parametersJsonSchema: schema, ...(slow.has(t.name) ? { behavior: 'NON_BLOCKING' } : {}) });
+    try {
+      schema = resolveToolSchema(t);
+    } catch {
+      continue;
+    } // unconvertible schema: left out
+    functionDeclarations.push({
+      name: t.name,
+      description: t.description,
+      parametersJsonSchema: schema,
+      ...(slow.has(t.name) ? { behavior: 'NON_BLOCKING' } : {}),
+    });
   }
   return [{ functionDeclarations }];
 }
 
-const stripNulls = (v) => (Array.isArray(v) ? v.map(stripNulls)
-  : v !== null && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([, x]) => x !== null).map(([k, x]) => [k, stripNulls(x)])) : v);
+const stripNulls = (v) =>
+  Array.isArray(v)
+    ? v.map(stripNulls)
+    : v !== null && typeof v === 'object'
+      ? Object.fromEntries(
+          Object.entries(v)
+            .filter(([, x]) => x !== null)
+            .map(([k, x]) => [k, stripNulls(x)]),
+        )
+      : v;
 const parse = (tool, args) => {
-  try { return tool.parameters.parse(args); } catch (first) {
-    try { return tool.parameters.parse(stripNulls(args)); } catch { throw first; }
+  try {
+    return tool.parameters.parse(args);
+  } catch (first) {
+    try {
+      return tool.parameters.parse(stripNulls(args));
+    } catch {
+      throw first;
+    }
   }
 };
 
@@ -38,7 +61,9 @@ const parse = (tool, args) => {
 export const langLine = (code) => {
   if (!code || code === 'auto') return '';
   let name = code;
-  try { name = new Intl.DisplayNames(['en'], { type: 'language' }).of(code) || code; } catch {}
+  try {
+    name = new Intl.DisplayNames(['en'], { type: 'language' }).of(code) || code;
+  } catch {}
   return `\nThey've set their language to ${name}: reply in it unless they speak another.`;
 };
 
@@ -49,11 +74,20 @@ export const langLine = (code) => {
  * is named in the prompt. Native-audio Live models take their language from the conversation and the system
  * instruction (the Live API guide), so it isn't sent as speechConfig.languageCode.
  */
-export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speechLang = 'auto', ...liveOpts }) {
+export function createLiveBrain({
+  emit,
+  tools,
+  system,
+  slow = SLOW_TOOLS,
+  speechLang = 'auto',
+  ...liveOpts
+}) {
   const running = new Map(); // call id → AbortController
   const held = []; // agent news waiting for a quiet moment
   const quiet = () => live.state === 'listening' && !running.size;
-  const flush = () => { while (held.length && quiet()) live.pushNote(held.shift()); };
+  const flush = () => {
+    while (held.length && quiet()) live.pushNote(held.shift());
+  };
   const live = createLive({
     ...liveOpts,
     systemInstruction: () => `${val(system) ?? ''}\n\n${LIVE_GUIDANCE}${langLine(val(speechLang))}`,
@@ -71,11 +105,16 @@ export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speech
   // separately, so a slow one never holds back what Gemini is waiting on. toolEnd fires as the answer goes out. A
   // cancelled call is dropped at once (its tool may ignore the abort) and gets no answer.
   function batch(calls) {
-    for (const group of [calls.filter((c) => !slow.has(c.name)), calls.filter((c) => slow.has(c.name))]) if (group.length) answer(group);
+    for (const group of [
+      calls.filter((c) => !slow.has(c.name)),
+      calls.filter((c) => slow.has(c.name)),
+    ])
+      if (group.length) answer(group);
   }
   async function answer(group) {
     const done = (await Promise.all(group.map(run))).filter(Boolean);
-    for (const { id, name, ok, response } of done) emit({ type: 'toolEnd', id, name, ok, output: response.output ?? response.error });
+    for (const { id, name, ok, response } of done)
+      emit({ type: 'toolEnd', id, name, ok, output: response.output ?? response.error });
     if (done.length) live.respond(done.map(({ id, name, response }) => ({ id, name, response })));
     flush();
   }
@@ -84,17 +123,30 @@ export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speech
     const ac = new AbortController();
     running.set(id, ac);
     emit({ type: 'tool', id, name, args });
-    const cancelled = new Promise((res) => ac.signal.addEventListener('abort', () => res(null), { once: true }));
+    const cancelled = new Promise((res) =>
+      ac.signal.addEventListener('abort', () => res(null), { once: true }),
+    );
     const work = (async () => {
-      let response, ok = false;
+      let response,
+        ok = false;
       try {
         const tool = val(tools).find((t) => t.name === name);
-        if (!tool) throw new Error(unknownToolMessage(name, val(tools).map((t) => t.name)));
+        if (!tool)
+          throw new Error(
+            unknownToolMessage(
+              name,
+              val(tools).map((t) => t.name),
+            ),
+          );
         const raw = await tool.execute(parse(tool, args), { signal: ac.signal, toolCallId: id });
-        const content = typeof raw === 'string' ? raw : raw?.content ?? '';
+        const content = typeof raw === 'string' ? raw : (raw?.content ?? '');
         const parts = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
-        for (const b of parts) if (b.type === 'image' && !ac.signal.aborted) live.pushImage(b.data, b.mediaType);
-        const text = parts.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
+        for (const b of parts)
+          if (b.type === 'image' && !ac.signal.aborted) live.pushImage(b.data, b.mediaType);
+        const text = parts
+          .filter((b) => b.type === 'text')
+          .map((b) => b.text)
+          .join('\n');
         response = { output: text };
         ok = true;
       } catch (err) {
@@ -110,7 +162,9 @@ export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speech
   }
 
   return {
-    get state() { return live.state; },
+    get state() {
+      return live.state;
+    },
     start: () => live.start(),
     stop() {
       live.stop();
@@ -120,7 +174,10 @@ export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speech
     /** True when nothing is going on in the call: she isn't talking or thinking and no tool is running. */
     quiet,
     /** A background agent's news (newsDesk's enqueue text): into the call now if quiet, else at the next quiet moment. */
-    news(text) { held.push(String(text)); flush(); },
+    news(text) {
+      held.push(String(text));
+      flush();
+    },
     pushAudio: (pcm) => live.pushAudio(pcm),
     pushImage: (data, mimeType) => live.pushImage(data, mimeType),
   };

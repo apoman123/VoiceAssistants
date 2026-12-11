@@ -13,8 +13,14 @@ const KEYS = [
   [/\bgh[pousr]_[A-Za-z0-9]{20,}/g, '<key>'],
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '<token>'],
   [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}/gi, '$1 <token>'],
-  [/([?&](?:key|token|access_token|refresh_token|api_key|apikey|code|sig|signature)=)[^&\s"']+/gi, '$1<redacted>'],
-  [/("(?:[A-Za-z_]*(?:key|token|secret|password)[A-Za-z_]*)"\s*:\s*)"[^"]{6,}"/gi, '$1"<redacted>"'],
+  [
+    /([?&](?:key|token|access_token|refresh_token|api_key|apikey|code|sig|signature)=)[^&\s"']+/gi,
+    '$1<redacted>',
+  ],
+  [
+    /("(?:[A-Za-z_]*(?:key|token|secret|password)[A-Za-z_]*)"\s*:\s*)"[^"]{6,}"/gi,
+    '$1"<redacted>"',
+  ],
   [/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '<email>'],
 ];
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -24,25 +30,38 @@ export function redact(text, { home = os.homedir(), user = safeUser() } = {}) {
   let s = String(text);
   if (home && home.length > 3) {
     // As written, with forward slashes, and JSON-escaped (Windows paths in logged JSON).
-    for (const h of new Set([home, home.replace(/\\/g, '/'), home.replace(/\\/g, '\\\\')])) s = s.replace(new RegExp(escapeRe(h), 'gi'), '~');
+    for (const h of new Set([home, home.replace(/\\/g, '/'), home.replace(/\\/g, '\\\\')]))
+      s = s.replace(new RegExp(escapeRe(h), 'gi'), '~');
   }
   for (const [re, to] of KEYS) s = s.replace(re, to);
-  if (user && user.length > 2) s = s.replace(new RegExp(`(?<![A-Za-z0-9])${escapeRe(user)}(?![A-Za-z0-9])`, 'gi'), '<user>');
+  if (user && user.length > 2)
+    s = s.replace(new RegExp(`(?<![A-Za-z0-9])${escapeRe(user)}(?![A-Za-z0-9])`, 'gi'), '<user>');
   return s;
 }
 
 /** Only the keys and tokens: for text that's kept and used again (a learned skill), where an address may be the point. */
-export const redactKeys = (text) => KEYS.slice(0, -1).reduce((s, [re, to]) => s.replace(re, to), String(text));
+export const redactKeys = (text) =>
+  KEYS.slice(0, -1).reduce((s, [re, to]) => s.replace(re, to), String(text));
 
 function safeUser() {
-  try { return os.userInfo().username; } catch { return ''; }
+  try {
+    return os.userInfo().username;
+  } catch {
+    return '';
+  }
 }
 
 /** The settings, minus anything secret or personal (keys, tokens, names, emails). */
 export function scrubConfig(value, key = '') {
   if (Array.isArray(value)) return value.map((v) => scrubConfig(v, key));
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrubConfig(v, k)]));
-  if (typeof value === 'string' && /key|token|secret|password|auth|cookie|name$|email/i.test(key) && !/^keys?$/i.test(key)) return value ? '<redacted>' : '';
+  if (value && typeof value === 'object')
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrubConfig(v, k)]));
+  if (
+    typeof value === 'string' &&
+    /key|token|secret|password|auth|cookie|name$|email/i.test(key) &&
+    !/^keys?$/i.test(key)
+  )
+    return value ? '<redacted>' : '';
   return value;
 }
 
@@ -56,7 +75,8 @@ export async function tail(file, max) {
     const buf = Buffer.alloc(size - start);
     await fh.read(buf, 0, buf.length, start);
     let text = buf.toString('utf8');
-    if (start > 0) text = `[… ${Math.round(start / 1024)} KB of older lines left out …]\n${text.slice(text.indexOf('\n') + 1)}`;
+    if (start > 0)
+      text = `[… ${Math.round(start / 1024)} KB of older lines left out …]\n${text.slice(text.indexOf('\n') + 1)}`;
     return text;
   } catch {
     return '';
@@ -65,14 +85,16 @@ export async function tail(file, max) {
   }
 }
 
-const line = (title) => `\n${'-'.repeat(8)} ${title} ${'-'.repeat(Math.max(4, 72 - title.length))}\n`;
+const line = (title) =>
+  `\n${'-'.repeat(8)} ${title} ${'-'.repeat(Math.max(4, 72 - title.length))}\n`;
 const show = (v) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2));
 
 /** The report as text: a header, then each section ([title, text or object]) in order, all of it redacted. */
 export function buildReport({ now = new Date(), version = '0.0.0', sections = [] }, scrub = {}) {
-  let out = `Jarvis diagnostics\nMade ${now.toISOString()} by Jarvis ${version}.\n`
-    + 'Send this file to the Jarvis developer: attach it to a GitHub issue (github.com/EricTechPro/jarvis/issues) or send it directly.\n'
-    + 'Keys, tokens, emails, your home folder and user name have been removed. Look it over before sending if you like.\n';
+  let out =
+    `Jarvis diagnostics\nMade ${now.toISOString()} by Jarvis ${version}.\n` +
+    'Send this file to the Jarvis developer: attach it to a GitHub issue (github.com/EricTechPro/jarvis/issues) or send it directly.\n' +
+    'Keys, tokens, emails, your home folder and user name have been removed. Look it over before sending if you like.\n';
   for (const [title, body] of sections) {
     const text = body == null || body === '' ? '(none)' : show(body);
     out += line(title) + text.replace(/\s+$/, '') + '\n';
@@ -83,16 +105,24 @@ export function buildReport({ now = new Date(), version = '0.0.0', sections = []
 /** Runs a command and returns what it printed (or why it couldn't), never throwing. */
 export function run(cmd, args, timeout = 8000) {
   return new Promise((resolve) => {
-    execFile(cmd, args, { timeout, maxBuffer: 4 << 20, windowsHide: true }, (err, stdout, stderr) => {
-      const out = `${stdout ?? ''}${stderr ? `\n${stderr}` : ''}`.trim();
-      resolve(err && !out ? `(couldn't run ${cmd}: ${err.code ?? err.message})` : out);
-    });
+    execFile(
+      cmd,
+      args,
+      { timeout, maxBuffer: 4 << 20, windowsHide: true },
+      (err, stdout, stderr) => {
+        const out = `${stdout ?? ''}${stderr ? `\n${stderr}` : ''}`.trim();
+        resolve(err && !out ? `(couldn't run ${cmd}: ${err.code ?? err.message})` : out);
+      },
+    );
   });
 }
 
 /** The newest activity logs (YYYY-MM-DD.log), oldest first, sharing `budget` bytes with the newest given most. */
 export async function activityLogs(dir, budget) {
-  const names = (await fs.readdir(dir).catch(() => [])).filter((f) => /^\d{4}-\d{2}-\d{2}\.log$/.test(f)).sort().reverse();
+  const names = (await fs.readdir(dir).catch(() => []))
+    .filter((f) => /^\d{4}-\d{2}-\d{2}\.log$/.test(f))
+    .sort()
+    .reverse();
   const out = [];
   let left = budget;
   for (const f of names) {
@@ -107,16 +137,24 @@ export async function activityLogs(dir, budget) {
 /** Where the report goes: Downloads, else the Desktop, else the home folder. */
 export async function reportDir(home = os.homedir()) {
   for (const d of [path.join(home, 'Downloads'), path.join(home, 'Desktop')]) {
-    if (await fs.stat(d).then((s) => s.isDirectory(), () => false)) return d;
+    if (
+      await fs.stat(d).then(
+        (s) => s.isDirectory(),
+        () => false,
+      )
+    )
+      return d;
   }
   return home;
 }
 
-export const reportName = (now = new Date()) => `jarvis-diagnostics-${now.toISOString().slice(0, 19).replace(/[T:]/g, '-')}.log`;
+export const reportName = (now = new Date()) =>
+  `jarvis-diagnostics-${now.toISOString().slice(0, 19).replace(/[T:]/g, '-')}.log`;
 
 /** Shows the saved file in Finder, Explorer or the file manager. */
 export function reveal(file) {
   if (process.platform === 'darwin') execFile('open', ['-R', file], () => {});
-  else if (process.platform === 'win32') execFile('explorer.exe', [`/select,"${file}"`], { windowsVerbatimArguments: true }, () => {});
+  else if (process.platform === 'win32')
+    execFile('explorer.exe', [`/select,"${file}"`], { windowsVerbatimArguments: true }, () => {});
   else execFile('xdg-open', [path.dirname(file)], () => {});
 }

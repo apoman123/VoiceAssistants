@@ -24,14 +24,46 @@ export const GEMINI_PITCH = 1.06;
 export const GEMINI_PACE = 'speaking quickly';
 export const GEMINI_DEFAULT_VOICE = 'Kore';
 // Each look's own Gemini voice until the user picks another for it (as each has its own Fish Audio voice).
-export const GEMINI_LOOK_VOICES = { jarvis: 'Charon', glayos: 'Erinome', ultren: 'Algenib', sarah: 'Sulafat', adrian: 'Achird', rita: 'Despina' };
+export const GEMINI_LOOK_VOICES = {
+  jarvis: 'Charon',
+  glayos: 'Erinome',
+  ultren: 'Algenib',
+  sarah: 'Sulafat',
+  adrian: 'Achird',
+  rita: 'Despina',
+};
 // The prebuilt voices and how Google describes each (AI Studio speech generation docs, Nov 2026).
 export const GEMINI_VOICES = [
-  ['Zephyr', 'Bright'], ['Puck', 'Upbeat'], ['Charon', 'Informative'], ['Kore', 'Firm'], ['Fenrir', 'Excitable'], ['Leda', 'Youthful'],
-  ['Orus', 'Firm'], ['Aoede', 'Breezy'], ['Callirrhoe', 'Easy-going'], ['Autonoe', 'Bright'], ['Enceladus', 'Breathy'], ['Iapetus', 'Clear'],
-  ['Umbriel', 'Easy-going'], ['Algieba', 'Smooth'], ['Despina', 'Smooth'], ['Erinome', 'Clear'], ['Algenib', 'Gravelly'], ['Rasalgethi', 'Informative'],
-  ['Laomedeia', 'Upbeat'], ['Achernar', 'Soft'], ['Alnilam', 'Firm'], ['Schedar', 'Even'], ['Gacrux', 'Mature'], ['Pulcherrima', 'Forward'],
-  ['Achird', 'Friendly'], ['Zubenelgenubi', 'Casual'], ['Vindemiatrix', 'Gentle'], ['Sadachbia', 'Lively'], ['Sadaltager', 'Knowledgeable'], ['Sulafat', 'Warm'],
+  ['Zephyr', 'Bright'],
+  ['Puck', 'Upbeat'],
+  ['Charon', 'Informative'],
+  ['Kore', 'Firm'],
+  ['Fenrir', 'Excitable'],
+  ['Leda', 'Youthful'],
+  ['Orus', 'Firm'],
+  ['Aoede', 'Breezy'],
+  ['Callirrhoe', 'Easy-going'],
+  ['Autonoe', 'Bright'],
+  ['Enceladus', 'Breathy'],
+  ['Iapetus', 'Clear'],
+  ['Umbriel', 'Easy-going'],
+  ['Algieba', 'Smooth'],
+  ['Despina', 'Smooth'],
+  ['Erinome', 'Clear'],
+  ['Algenib', 'Gravelly'],
+  ['Rasalgethi', 'Informative'],
+  ['Laomedeia', 'Upbeat'],
+  ['Achernar', 'Soft'],
+  ['Alnilam', 'Firm'],
+  ['Schedar', 'Even'],
+  ['Gacrux', 'Mature'],
+  ['Pulcherrima', 'Forward'],
+  ['Achird', 'Friendly'],
+  ['Zubenelgenubi', 'Casual'],
+  ['Vindemiatrix', 'Gentle'],
+  ['Sadachbia', 'Lively'],
+  ['Sadaltager', 'Knowledgeable'],
+  ['Sulafat', 'Warm'],
 ].map(([id, style]) => ({ id, style }));
 // Sentences being made at once. Eight at a time went through fine, but the free tier's limits aren't published.
 const MAX_IN_FLIGHT = 3;
@@ -42,11 +74,22 @@ const MAX_IN_FLIGHT = 3;
 const LEAD = /^\s*\[([a-z]+(?:[ ,-]+[a-z]+){0,3})\]\s*/; // a free description at the start ("[quietly proud]")
 const NOT_STYLE = new Set([...VOICE_CUES.sounds, ...VOICE_CUES.effects, 'emphasis']);
 export const GEMINI_TAGS = {
-  laughing: 'laugh', chuckling: 'giggle', sobbing: 'sob', 'crying loudly': 'cry', sighing: 'sigh', groaning: 'groan',
-  panting: 'pant', gasping: 'gasp', yawning: 'yawn', 'clear throat': 'throat-clearing', break: 'short pause', 'long-break': 'long pause',
+  laughing: 'laugh',
+  chuckling: 'giggle',
+  sobbing: 'sob',
+  'crying loudly': 'cry',
+  sighing: 'sigh',
+  groaning: 'groan',
+  panting: 'pant',
+  gasping: 'gasp',
+  yawning: 'yawn',
+  'clear throat': 'throat-clearing',
+  break: 'short pause',
+  'long-break': 'long pause',
 };
 export function plain(text) {
-  let s = String(text ?? ''), style = null;
+  let s = String(text ?? ''),
+    style = null;
   const cue = (c) => {
     const tag = GEMINI_TAGS[c.toLowerCase()];
     if (tag) return `<${tag}> `;
@@ -55,13 +98,30 @@ export function plain(text) {
   };
   const lead = s.match(LEAD);
   if (lead) s = cue(lead[1]) + s.slice(lead[0].length);
-  s = s.replace(CUE, (m) => cue(m.slice(1, -1))).replace(/\s{2,}/g, ' ').trim();
+  s = s
+    .replace(CUE, (m) => cue(m.slice(1, -1)))
+    .replace(/\s{2,}/g, ' ')
+    .trim();
   return { text: s, style };
 }
 
-export const speechRequest = (text, { voice = GEMINI_DEFAULT_VOICE, model = GEMINI_MODEL, style = null } = {}) => ({
+export const speechRequest = (
+  text,
+  { voice = GEMINI_DEFAULT_VOICE, model = GEMINI_MODEL, style = null } = {},
+) => ({
   model,
-  input: [{ type: 'user_input', content: [{ type: 'text', text, ...(style ? { annotations: [{ type: 'speech_metadata', style }] } : {}) }] }],
+  input: [
+    {
+      type: 'user_input',
+      content: [
+        {
+          type: 'text',
+          text,
+          ...(style ? { annotations: [{ type: 'speech_metadata', style }] } : {}),
+        },
+      ],
+    },
+  ],
   response_format: { type: 'audio' },
   generation_config: { speech_config: [{ voice }] },
   stream: true,
@@ -70,9 +130,13 @@ export const speechRequest = (text, { voice = GEMINI_DEFAULT_VOICE, model = GEMI
 /** Is the key good? Never throws. Same answer shape as fishAccount; Gemini has no credit to read. */
 export async function geminiAccount(key, { fetchImpl = fetch, timeout = 6000 } = {}) {
   try {
-    const r = await fetchImpl(`${GEMINI_API}/models?pageSize=1`, { headers: { 'x-goog-api-key': key }, signal: AbortSignal.timeout(timeout) });
+    const r = await fetchImpl(`${GEMINI_API}/models?pageSize=1`, {
+      headers: { 'x-goog-api-key': key },
+      signal: AbortSignal.timeout(timeout),
+    });
     // A bad key is a 400 ("API_KEY_INVALID"), not a 401; this request has nothing else that could be invalid.
-    if (r.status === 400 || r.status === 401 || r.status === 403) return { ok: false, reason: 'key' };
+    if (r.status === 400 || r.status === 401 || r.status === 403)
+      return { ok: false, reason: 'key' };
     if (!r.ok) return { ok: false, reason: 'network' };
     return { ok: true, credit: null };
   } catch {
@@ -87,8 +151,28 @@ export async function geminiAccount(key, { fetchImpl = fetch, timeout = 6000 } =
  * It never says a failure is the key's fault: a 400 is also what an unknown voice gets. The speaker checks.
  */
 export class GeminiVoice {
-  constructor({ key, voice = GEMINI_DEFAULT_VOICE, model = GEMINI_MODEL, fetchImpl = fetch, onAudio, onEnd, onError, audioTimeout = 8000, maxInFlight = MAX_IN_FLIGHT }) {
-    Object.assign(this, { key, voice, model, fetchImpl, onAudio, onEnd, onError, audioTimeout, maxInFlight });
+  constructor({
+    key,
+    voice = GEMINI_DEFAULT_VOICE,
+    model = GEMINI_MODEL,
+    fetchImpl = fetch,
+    onAudio,
+    onEnd,
+    onError,
+    audioTimeout = 8000,
+    maxInFlight = MAX_IN_FLIGHT,
+  }) {
+    Object.assign(this, {
+      key,
+      voice,
+      model,
+      fetchImpl,
+      onAudio,
+      onEnd,
+      onError,
+      audioTimeout,
+      maxInFlight,
+    });
     this.jobs = []; // one per sentence, in the order said: { text, style, chunks, state: waiting → running → done }
     this.head = 0; // the sentence whose audio is being handed on now
     this.state = 'open'; // open → ending → done
@@ -96,7 +180,9 @@ export class GeminiVoice {
     this.stopper = new AbortController();
   }
 
-  open() { return this; } // nothing to connect ahead of time
+  open() {
+    return this;
+  } // nothing to connect ahead of time
 
   say(text) {
     if (this.state !== 'open') return;
@@ -112,43 +198,77 @@ export class GeminiVoice {
     this.drain();
   }
 
-  abort() { this.close(); }
+  abort() {
+    this.close();
+  }
 
   // Start the sentences that are waiting, up to the limit.
   pump() {
     let running = this.jobs.filter((j) => j.state === 'running').length;
     for (const j of this.jobs) {
       if (running >= this.maxInFlight) break;
-      if (j.state === 'waiting') { running++; this.run(j); }
+      if (j.state === 'waiting') {
+        running++;
+        this.run(j);
+      }
     }
   }
 
   async run(job) {
     job.state = 'running';
-    const arm = () => { clearTimeout(job.timer); job.timer = setTimeout(() => this.fail(new Error('Gemini stopped sending audio')), this.audioTimeout); };
+    const arm = () => {
+      clearTimeout(job.timer);
+      job.timer = setTimeout(
+        () => this.fail(new Error('Gemini stopped sending audio')),
+        this.audioTimeout,
+      );
+    };
     arm();
     try {
       const r = await this.fetchImpl(`${GEMINI_API}/interactions`, {
-        method: 'POST', headers: { 'x-goog-api-key': this.key, 'content-type': 'application/json' },
-        body: JSON.stringify(speechRequest(job.text, { voice: this.voice, model: this.model, style: [job.style, GEMINI_PACE].filter(Boolean).join(', ') })), signal: this.stopper.signal,
+        method: 'POST',
+        headers: { 'x-goog-api-key': this.key, 'content-type': 'application/json' },
+        body: JSON.stringify(
+          speechRequest(job.text, {
+            voice: this.voice,
+            model: this.model,
+            style: [job.style, GEMINI_PACE].filter(Boolean).join(', '),
+          }),
+        ),
+        signal: this.stopper.signal,
       });
       if (!r.ok) {
-        const said = (await r.text().catch(() => '')).match(/"message"\s*:\s*"((?:\\.|[^"\\])*)"/)?.[1];
-        throw Object.assign(new Error(r.status === 429 ? 'Gemini is rate limiting (the free allowance may be used up for now)' : `Gemini: ${said ?? `error ${r.status}`}`), { status: r.status });
+        const said = (await r.text().catch(() => '')).match(
+          /"message"\s*:\s*"((?:\\.|[^"\\])*)"/,
+        )?.[1];
+        throw Object.assign(
+          new Error(
+            r.status === 429
+              ? 'Gemini is rate limiting (the free allowance may be used up for now)'
+              : `Gemini: ${said ?? `error ${r.status}`}`,
+          ),
+          { status: r.status },
+        );
       }
       const text = new TextDecoder();
-      let rest = '', got = false;
+      let rest = '',
+        got = false;
       const line = (l) => {
         // Server-sent events: only the "data:" lines matter ("event:" repeats what's in them; "[DONE]" ends it).
         const s = l.replace(/^data:\s*/, '').trim();
         if (s[0] !== '{') return;
         let m;
-        try { m = JSON.parse(s); } catch { return; }
+        try {
+          m = JSON.parse(s);
+        } catch {
+          return;
+        }
         if (m.error) throw new Error(`Gemini: ${m.error.message ?? 'error'}`);
         if (m.delta?.type !== 'audio' || !m.delta.data) return;
         const pcm = this.whole(job, Buffer.from(m.delta.data, 'base64'));
         if (!pcm.length) return;
-        got = true; arm();
+        got = true;
+        arm();
         job.chunks.push(pcm);
         this.drain();
       };
@@ -174,17 +294,29 @@ export class GeminiVoice {
   drain() {
     while (this.state !== 'done' && this.head < this.jobs.length) {
       const j = this.jobs[this.head];
-      for (const pcm of j.chunks.splice(0)) { this.heard = true; this.onAudio?.(pcm); }
+      for (const pcm of j.chunks.splice(0)) {
+        this.heard = true;
+        this.onAudio?.(pcm);
+      }
       if (j.state !== 'done') return;
       this.head++;
     }
-    if (this.state === 'ending') { this.close(); this.onEnd?.(); }
+    if (this.state === 'ending') {
+      this.close();
+      this.onEnd?.();
+    }
   }
 
   // PCM samples are 2 bytes; a chunk can end mid-sample, so carry the odd byte into the sentence's next one.
   whole(job, b) {
-    if (job.odd != null) { b = Buffer.concat([Buffer.from([job.odd]), b]); job.odd = null; }
-    if (b.length % 2) { job.odd = b[b.length - 1]; b = b.subarray(0, b.length - 1); }
+    if (job.odd != null) {
+      b = Buffer.concat([Buffer.from([job.odd]), b]);
+      job.odd = null;
+    }
+    if (b.length % 2) {
+      job.odd = b[b.length - 1];
+      b = b.subarray(0, b.length - 1);
+    }
     return b;
   }
 

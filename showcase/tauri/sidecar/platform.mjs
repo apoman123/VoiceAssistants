@@ -3,7 +3,10 @@
 
 /** The prompt's platform line. "darwin" alone left the model using PC habits on a Mac (Cmd+End, cat -A), and the
  *  same goes the other way on Windows (Cmd, ls, grep). */
-export function platformLine(platform, { macVersion = '', arch = '', release = '', session = '', desktop = '', distro = '' } = {}) {
+export function platformLine(
+  platform,
+  { macVersion = '', arch = '', release = '', session = '', desktop = '', distro = '' } = {},
+) {
   if (platform === 'darwin') {
     return `Platform: macOS${macVersion ? ` ${macVersion}` : ''} on ${arch === 'arm64' ? 'Apple silicon' : 'Intel'}. Use Mac keys: Cmd, not Ctrl; the end and start of a document are Cmd+Down and Cmd+Up, of a line Cmd+Right and Cmd+Left (Home and End don't move the cursor in most Mac apps). Shell commands are the macOS (BSD) versions, not GNU: no cat -A, grep -P, date -d or sed -i without ''.`;
   }
@@ -24,7 +27,9 @@ export function platformLine(platform, { macVersion = '', arch = '', release = '
 /** Linux: "x11" or "wayland". The app says which (JARVIS_SESSION); run without it, the same signs the app reads. */
 export function linuxSession(env = process.env) {
   if (env.JARVIS_SESSION === 'x11' || env.JARVIS_SESSION === 'wayland') return env.JARVIS_SESSION;
-  return String(env.XDG_SESSION_TYPE ?? '').toLowerCase() === 'wayland' || env.WAYLAND_DISPLAY ? 'wayland' : 'x11';
+  return String(env.XDG_SESSION_TYPE ?? '').toLowerCase() === 'wayland' || env.WAYLAND_DISPLAY
+    ? 'wayland'
+    : 'x11';
 }
 
 /** Whether the app can see the pointer and clicks over other apps: draw beats that wait for a click or hover,
@@ -37,18 +42,44 @@ export const hasHotkeys = (platform, session) => platform !== 'linux' || session
 
 /** The pairs offered for the talk keys (held to talk), the default first: the setup guide's lists. On a PC no Win key
  *  (letting go of it opens Start) and no Alt+Shift (it switches keyboard layout). */
-export const talkChords = (platform) => (platform === 'darwin'
-  ? [['control', 'option'], ['option', 'command'], ['control', 'command'], ['control', 'shift'], ['option', 'shift']]
-  : [['control', 'option'], ['control', 'shift']]);
+export const talkChords = (platform) =>
+  platform === 'darwin'
+    ? [
+        ['control', 'option'],
+        ['option', 'command'],
+        ['control', 'command'],
+        ['control', 'shift'],
+        ['option', 'shift'],
+      ]
+    : [
+        ['control', 'option'],
+        ['control', 'shift'],
+      ];
 
 /** The pairs offered for the type-to-ask shortcut (a quick tap of two modifier keys), the default first. The setup
  *  guide's rule for the talk keys: on a PC no Win key (it opens Start) and no Alt+Shift (it switches keyboard layout). */
-export const writeChords = (platform) => (platform === 'darwin'
-  ? [['option', 'command'], ['control', 'command'], ['control', 'option'], ['control', 'shift'], ['option', 'shift']]
-  : [['control', 'shift'], ['control', 'option']]);
+export const writeChords = (platform) =>
+  platform === 'darwin'
+    ? [
+        ['option', 'command'],
+        ['control', 'command'],
+        ['control', 'option'],
+        ['control', 'shift'],
+        ['option', 'shift'],
+      ]
+    : [
+        ['control', 'shift'],
+        ['control', 'option'],
+      ];
 
 /** Two modifier pairs are the same keys, whichever order they're written in. */
-export const samePair = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === 2 && b.length === 2 && a.every((m) => b.includes(m)) && b.every((m) => a.includes(m));
+export const samePair = (a, b) =>
+  Array.isArray(a) &&
+  Array.isArray(b) &&
+  a.length === 2 &&
+  b.length === 2 &&
+  a.every((m) => b.includes(m)) &&
+  b.every((m) => a.includes(m));
 
 /** The type-to-ask pair in use: the saved one when it's on offer and isn't the talk pair, else the first on offer that
  *  isn't. So a config from before this shortcut, or a talk pair already set to its default, still gets one.
@@ -56,7 +87,11 @@ export const samePair = (a, b) => Array.isArray(a) && Array.isArray(b) && a.leng
 export function writeChord(platform, talk, saved) {
   if (saved === 'off') return null;
   const offered = writeChords(platform);
-  return offered.find((c) => samePair(c, saved) && !samePair(c, talk)) ?? offered.find((c) => !samePair(c, talk)) ?? offered[0];
+  return (
+    offered.find((c) => samePair(c, saved) && !samePair(c, talk)) ??
+    offered.find((c) => !samePair(c, talk)) ??
+    offered[0]
+  );
 }
 
 /** The highlight keys (held to circle part of the screen, macOS only for now): the saved pair, else Control+Command,
@@ -65,19 +100,26 @@ export function writeChord(platform, talk, saved) {
 export function highlightChord(platform, talk, write, saved) {
   if (platform !== 'darwin' || saved === 'off') return null;
   const valid = talkChords(platform).filter((c) => samePair(c, saved));
-  return [...valid, ['control', 'command'], ['option', 'shift']].find((c) => !samePair(c, talk) && !samePair(c, write)) ?? null;
+  return (
+    [...valid, ['control', 'command'], ['option', 'shift']].find(
+      (c) => !samePair(c, talk) && !samePair(c, write),
+    ) ?? null
+  );
 }
 
 /** The voice helper's mic list ({"type":"mics"}), checked: up to 40 mics with a string id, names and ids cut short, and
  *  the one automatic uses now (macOS: the built-in mic while the default is a Bluetooth headset). */
 export function cleanMics(m) {
-  const list = (Array.isArray(m?.list) ? m.list : []).filter((x) => typeof x?.id === 'string' && x.id)
-    .map((x) => ({ id: x.id.slice(0, 300), name: String(x.name || x.id).slice(0, 120) })).slice(0, 40);
+  const list = (Array.isArray(m?.list) ? m.list : [])
+    .filter((x) => typeof x?.id === 'string' && x.id)
+    .map((x) => ({ id: x.id.slice(0, 300), name: String(x.name || x.id).slice(0, 120) }))
+    .slice(0, 40);
   return { list, auto: String(m?.auto || m?.default || '').slice(0, 300) };
 }
 
 /** Voice in: Apple's speech on macOS, Parakeet on the PC on Windows and Linux. */
-export const hasVoice = (platform) => platform === 'darwin' || platform === 'win32' || platform === 'linux';
+export const hasVoice = (platform) =>
+  platform === 'darwin' || platform === 'win32' || platform === 'linux';
 
 /** The speech model has to be downloaded first (Parakeet): Windows and Linux. */
 export const needsVoiceModel = (platform) => platform === 'win32' || platform === 'linux';
@@ -91,7 +133,8 @@ export const hasHands = (platform, hands) => platform === 'darwin' || !!hands;
 
 /** Ask About an Area (the snap shortcut and menu item): the helper's area selection, on macOS and Windows.
  *  Linux has no hands helper yet, so none of the three below. */
-export const canSnap = (platform, hands) => platform === 'darwin' || (platform === 'win32' && !!hands);
+export const canSnap = (platform, hands) =>
+  platform === 'darwin' || (platform === 'win32' && !!hands);
 
 /** Circling something while holding the talk keys: the voice helper draws it, on macOS and Windows. */
 export const canCircle = (platform) => platform === 'darwin' || platform === 'win32';
@@ -107,7 +150,7 @@ export function micTrouble(platform, reason, detail = '') {
     case 'blocked':
       return win
         ? 'Windows won\'t let me use the microphone. In the Privacy settings I just opened, turn on microphone access and "Let desktop apps access your microphone". If they\'re on already, antivirus or work settings may be blocking it.'
-        : 'The system won\'t let me use the microphone. Check your privacy and sound settings, then try again.';
+        : "The system won't let me use the microphone. Check your privacy and sound settings, then try again.";
     case 'lost':
       return 'The microphone cut out: it was unplugged, the input changed, or a Bluetooth headset switched modes. Try again.';
     case 'failed':

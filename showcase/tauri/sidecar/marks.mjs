@@ -7,11 +7,15 @@ const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 /** 'dot' | 'circle' | 'scribble' | 'underline' | 'line' | 'curve' */
 export function shapeOf(pts) {
   if (!pts?.length) return null;
-  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
-  const w = Math.max(...xs) - Math.min(...xs), h = Math.max(...ys) - Math.min(...ys);
+  const xs = pts.map((p) => p[0]),
+    ys = pts.map((p) => p[1]);
+  const w = Math.max(...xs) - Math.min(...xs),
+    h = Math.max(...ys) - Math.min(...ys);
   const diag = Math.hypot(w, h);
   if (diag < 12) return 'dot';
-  let len = 0, turns = 0, prev = null;
+  let len = 0,
+    turns = 0,
+    prev = null;
   for (let i = 1; i < pts.length; i++) {
     len += dist(pts[i - 1], pts[i]);
     const dx = pts[i][0] - pts[i - 1][0];
@@ -34,20 +38,31 @@ export function placeOf([x, y], [rx, ry, rw, rh]) {
   return `the ${[row, col].filter(Boolean).join(' ') || 'middle'}`;
 }
 
-const centre = (pts) => [pts.reduce((s, p) => s + p[0], 0) / pts.length, pts.reduce((s, p) => s + p[1], 0) / pts.length];
+const centre = (pts) => [
+  pts.reduce((s, p) => s + p[0], 0) / pts.length,
+  pts.reduce((s, p) => s + p[1], 0) / pts.length,
+];
 
 /** One sentence for the model about the marks, in drawing order. */
 export function describeMarks(strokes, rect) {
-  const parts = (strokes ?? []).filter((s) => s?.length).slice(0, 8).map((pts) => {
-    const shape = shapeOf(pts), where = placeOf(centre(pts), rect);
-    if (shape === 'dot') return `tapped ${where}`;
-    if (shape === 'circle') return `circled something at ${where}`;
-    if (shape === 'scribble') return `scribbled over something at ${where}`;
-    if (shape === 'underline') return `underlined something at ${where}`;
-    if (shape === 'line') return `drew a line from ${placeOf(pts[0], rect)} to ${placeOf(pts[pts.length - 1], rect)}`;
-    return `drew around ${where}`;
-  });
+  const parts = (strokes ?? [])
+    .filter((s) => s?.length)
+    .slice(0, 8)
+    .map((pts) => {
+      const shape = shapeOf(pts),
+        where = placeOf(centre(pts), rect);
+      if (shape === 'dot') return `tapped ${where}`;
+      if (shape === 'circle') return `circled something at ${where}`;
+      if (shape === 'scribble') return `scribbled over something at ${where}`;
+      if (shape === 'underline') return `underlined something at ${where}`;
+      if (shape === 'line')
+        return `drew a line from ${placeOf(pts[0], rect)} to ${placeOf(pts[pts.length - 1], rect)}`;
+      return `drew around ${where}`;
+    });
   if (!parts.length) return '';
-  const said = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')}, then ${parts[parts.length - 1]}`;
+  const said =
+    parts.length === 1
+      ? parts[0]
+      : `${parts.slice(0, -1).join(', ')}, then ${parts[parts.length - 1]}`;
   return `My pen marks are drawn on it in teal: I ${said}. That's what I mean.`;
 }

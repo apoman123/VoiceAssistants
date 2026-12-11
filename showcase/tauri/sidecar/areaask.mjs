@@ -9,12 +9,22 @@ export const LISTEN_MS = 12_000;
  * ends the wait; drop() clears it. listen: opens the mic hands-free; ask: the field; enqueue: sends the typed
  * question with the area's image. → 'spoken', 'typed' or 'dropped' (Escape).
  */
-export async function listenThenAsk({ pending, drop, voice, listen, ask, enqueue, ms = LISTEN_MS, step = 150 }) {
+export async function listenThenAsk({
+  pending,
+  drop,
+  voice,
+  listen,
+  ask,
+  enqueue,
+  ms = LISTEN_MS,
+  step = 150,
+}) {
   if (voice) {
     pending().waitingVoice = true;
     listen();
     const t0 = Date.now();
-    while (pending()?.waitingVoice && Date.now() - t0 < ms) await new Promise((r) => setTimeout(r, step));
+    while (pending()?.waitingVoice && Date.now() - t0 < ms)
+      await new Promise((r) => setTimeout(r, step));
     if (!pending()) return 'spoken';
     pending().waitingVoice = false;
   }

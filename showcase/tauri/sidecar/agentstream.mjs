@@ -9,10 +9,16 @@ export function agentEvents(stream) {
 /** Calls onStall once nothing has arrived for `ms`. A tool running (it may be waiting on the user) pauses it. */
 export function stallWatch(ms, onStall) {
   const tools = new Set();
-  let timer = null, done = false;
+  let timer = null,
+    done = false;
   const arm = () => {
-    clearTimeout(timer); timer = null;
-    if (!done && !tools.size) timer = setTimeout(() => { done = true; onStall(); }, ms);
+    clearTimeout(timer);
+    timer = null;
+    if (!done && !tools.size)
+      timer = setTimeout(() => {
+        done = true;
+        onStall();
+      }, ms);
   };
   arm();
   return {
@@ -21,6 +27,9 @@ export function stallWatch(ms, onStall) {
       else if (e?.type === 'tool_call_end') tools.delete(e.toolCallId);
       arm();
     },
-    stop() { done = true; clearTimeout(timer); },
+    stop() {
+      done = true;
+      clearTimeout(timer);
+    },
   };
 }

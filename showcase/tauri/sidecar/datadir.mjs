@@ -5,7 +5,22 @@
 // JARVIS_DATA_DIR (tests and benchmarks) stands in for the home folder, so they exercise the same migration.
 // Before the rename the folder was ~/Roamies: the first run after the update renames it to ~/Jarvis (only when there's
 // no ~/Jarvis yet); if that rename fails, this run keeps using ~/Roamies and the next one tries again.
-import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  closeSync,
+  copyFileSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -27,8 +42,12 @@ export const OLD_ROOT_NAME = 'Roamies';
  * use this run: the new one, or the old one if the rename failed (or `agent`, which never moves anything, finds only
  * the old one).
  */
-export function moveOldRoot(base, { agent = false, log = (m) => console.error(`[datadir] ${m}`) } = {}) {
-  const root = path.join(base, 'Jarvis'), oldRoot = path.join(base, OLD_ROOT_NAME);
+export function moveOldRoot(
+  base,
+  { agent = false, log = (m) => console.error(`[datadir] ${m}`) } = {},
+) {
+  const root = path.join(base, 'Jarvis'),
+    oldRoot = path.join(base, OLD_ROOT_NAME);
   if (existsSync(root) || !isDir(oldRoot)) return root;
   if (agent) return oldRoot;
   try {
@@ -44,11 +63,30 @@ export function moveOldRoot(base, { agent = false, log = (m) => console.error(`[
 /** Every path, new and old: `base` holds Jarvis/, `old` holds the old sidekick/ and sidekick.json. `root`, when given,
  *  is the folder to use instead of <base>/Jarvis (the old ~/Roamies, while it can't be renamed). */
 export function layout(base, old, root = path.join(base, 'Jarvis')) {
-  return { root, dir: path.join(root, 'Data'), config: path.join(root, 'Data', 'settings.json'), oldDir: path.join(old, 'sidekick'), oldConfig: path.join(old, 'sidekick.json') };
+  return {
+    root,
+    dir: path.join(root, 'Data'),
+    config: path.join(root, 'Data', 'settings.json'),
+    oldDir: path.join(old, 'sidekick'),
+    oldConfig: path.join(old, 'sidekick.json'),
+  };
 }
 
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === 'EPERM';
+  }
+};
+const isDir = (p) => {
+  try {
+    return statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+};
 
 // Files to bring across, as [from, to-relative-to-Data]; models/ is renamed across afterwards instead.
 function plan(L) {
@@ -56,13 +94,18 @@ function plan(L) {
   const walk = (from, rel) => {
     for (const e of readdirSync(from, { withFileTypes: true })) {
       if (SKIP(e.name) || (!rel && e.name === 'models')) continue;
-      const src = path.join(from, e.name), dst = rel ? path.join(rel, e.name) : e.name;
-      if (e.isDirectory()) { out.push([src, dst, true]); walk(src, dst); } else if (e.isFile()) out.push([src, dst, false]);
+      const src = path.join(from, e.name),
+        dst = rel ? path.join(rel, e.name) : e.name;
+      if (e.isDirectory()) {
+        out.push([src, dst, true]);
+        walk(src, dst);
+      } else if (e.isFile()) out.push([src, dst, false]);
     }
   };
   if (isDir(L.oldDir)) walk(L.oldDir, '');
   if (existsSync(L.oldConfig)) out.push([L.oldConfig, 'settings.json', false]);
-  if (existsSync(`${L.oldConfig}.bak`)) out.push([`${L.oldConfig}.bak`, 'settings.json.bak', false]);
+  if (existsSync(`${L.oldConfig}.bak`))
+    out.push([`${L.oldConfig}.bak`, 'settings.json.bak', false]);
   return out;
 }
 
@@ -71,18 +114,34 @@ function copyOne(src, dst) {
   chmodSync(dst, 0o600); // the store keeps every data file private
   const st = statSync(src);
   const fd = openSync(dst, 'r+');
-  try { fsyncSync(fd); } finally { closeSync(fd); }
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
   utimesSync(dst, st.atime, st.mtime);
 }
 
-const parses = (file) => { try { JSON.parse(readFileSync(file, 'utf8')); return true; } catch { return false; } };
+const parses = (file) => {
+  try {
+    JSON.parse(readFileSync(file, 'utf8'));
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 function verify(files, tmp) {
   for (const [src, rel, dir] of files) {
     const dst = path.join(tmp, rel);
-    if (dir) { if (!isDir(dst)) throw new Error(`${rel} is missing from the copy`); continue; }
-    if (!existsSync(dst) || statSync(dst).size !== statSync(src).size) throw new Error(`${rel} didn't copy whole`);
-    if ((rel === 'memory.json' || rel === 'settings.json') && parses(src) && !parses(dst)) throw new Error(`${rel} doesn't read back`);
+    if (dir) {
+      if (!isDir(dst)) throw new Error(`${rel} is missing from the copy`);
+      continue;
+    }
+    if (!existsSync(dst) || statSync(dst).size !== statSync(src).size)
+      throw new Error(`${rel} didn't copy whole`);
+    if ((rel === 'memory.json' || rel === 'settings.json') && parses(src) && !parses(dst))
+      throw new Error(`${rel} doesn't read back`);
   }
 }
 
@@ -92,7 +151,13 @@ function verify(files, tmp) {
  * `agent` (a background agent's process) never migrates, it follows whatever the main process left.
  * `afterCopy(tmp)` is for tests.
  */
-export function migrateData({ base = baseDir(), old = oldBase(), agent = false, log = (m) => console.error(`[datadir] ${m}`), afterCopy } = {}) {
+export function migrateData({
+  base = baseDir(),
+  old = oldBase(),
+  agent = false,
+  log = (m) => console.error(`[datadir] ${m}`),
+  afterCopy,
+} = {}) {
   const L = layout(base, old, moveOldRoot(base, { agent, log }));
   const paths = { root: L.root, dir: L.dir, config: L.config, legacy: false, migrated: false };
   const hasOld = isDir(L.oldDir) || existsSync(L.oldConfig);
@@ -104,14 +169,16 @@ export function migrateData({ base = baseDir(), old = oldBase(), agent = false, 
     mkdirSync(L.root, { recursive: true });
     for (const n of readdirSync(L.root)) {
       const m = TMP.exec(n);
-      if (m && (Number(m[1]) === process.pid || !alive(Number(m[1])))) rmSync(path.join(L.root, n), { recursive: true, force: true });
+      if (m && (Number(m[1]) === process.pid || !alive(Number(m[1]))))
+        rmSync(path.join(L.root, n), { recursive: true, force: true });
     }
     tmp = path.join(L.root, `.Data-${process.pid}.tmp`);
     mkdirSync(tmp, { mode: 0o700 });
     const files = plan(L);
     for (const [src, rel, dir] of files) {
       const dst = path.join(tmp, rel);
-      if (dir) mkdirSync(dst, { recursive: true, mode: 0o700 }); else copyOne(src, dst);
+      if (dir) mkdirSync(dst, { recursive: true, mode: 0o700 });
+      else copyOne(src, dst);
     }
     afterCopy?.(tmp);
     verify(files, tmp);
@@ -124,12 +191,21 @@ export function migrateData({ base = baseDir(), old = oldBase(), agent = false, 
   }
   const models = path.join(L.oldDir, 'models');
   if (isDir(models)) {
-    try { renameSync(models, path.join(L.dir, 'models')); } catch (e) { log(`left the speech model in ${models} (it downloads again if needed): ${e.message}`); }
+    try {
+      renameSync(models, path.join(L.dir, 'models'));
+    } catch (e) {
+      log(`left the speech model in ${models} (it downloads again if needed): ${e.message}`);
+    }
   }
   if (isDir(L.oldDir)) {
     try {
-      writeFileSync(path.join(L.oldDir, 'MOVED.txt'), `Jarvis now keeps its data in ${L.dir}\n(settings are ${L.config}).\n\nThis folder and ${L.oldConfig} are the copy from before the move,\nkept in case you go back to an older version. You can delete them.\n`);
-    } catch (e) { log(`couldn't write MOVED.txt: ${e.message}`); }
+      writeFileSync(
+        path.join(L.oldDir, 'MOVED.txt'),
+        `Jarvis now keeps its data in ${L.dir}\n(settings are ${L.config}).\n\nThis folder and ${L.oldConfig} are the copy from before the move,\nkept in case you go back to an older version. You can delete them.\n`,
+      );
+    } catch (e) {
+      log(`couldn't write MOVED.txt: ${e.message}`);
+    }
   }
   log(`moved data to ${L.dir}`);
   return { ...paths, migrated: true };
@@ -139,7 +215,8 @@ const cache = new Map();
 /** Paths for the current home (or JARVIS_DATA_DIR), migrating on first use; resolved once per folder. */
 export function dataPaths(env = process.env) {
   const base = baseDir(env);
-  if (!cache.has(base)) cache.set(base, migrateData({ base, old: oldBase(env), agent: !!env.JARVIS_AGENT }));
+  if (!cache.has(base))
+    cache.set(base, migrateData({ base, old: oldBase(env), agent: !!env.JARVIS_AGENT }));
   return cache.get(base);
 }
 
