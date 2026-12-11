@@ -20,12 +20,42 @@ const cases = [
 for (const [who, want, why] of cases) assert.equal(brainName(who), want, why);
 
 // Where the full name comes from: id -F on macOS, the passwd GECOS field on Linux, USERNAME on Windows.
-const run = (out) => (cmd, args) => { run.calls.push([cmd, ...args].join(' ')); return out[cmd] ?? null; };
+const run = (out) => (cmd, args) => {
+  run.calls.push([cmd, ...args].join(' '));
+  return out[cmd] ?? null;
+};
 run.calls = [];
-assert.deepEqual(accountNames({ platform: 'darwin', user: 'erictech', env: {}, run: run({ id: 'EricTech\n' }) }), { full: 'EricTech', user: 'erictech' });
+assert.deepEqual(
+  accountNames({ platform: 'darwin', user: 'erictech', env: {}, run: run({ id: 'EricTech\n' }) }),
+  { full: 'EricTech', user: 'erictech' },
+);
 assert.ok(run.calls.includes('id -F'), 'macOS asks id -F');
-assert.deepEqual(accountNames({ platform: 'linux', user: 'sam', env: {}, run: run({ getent: 'sam:x:1000:1000:Sam Lee,,,:/home/sam:/bin/bash\n' }) }), { full: 'Sam Lee', user: 'sam' }, 'Linux: the GECOS name, before its first comma');
+assert.deepEqual(
+  accountNames({
+    platform: 'linux',
+    user: 'sam',
+    env: {},
+    run: run({ getent: 'sam:x:1000:1000:Sam Lee,,,:/home/sam:/bin/bash\n' }),
+  }),
+  { full: 'Sam Lee', user: 'sam' },
+  'Linux: the GECOS name, before its first comma',
+);
 assert.ok(run.calls.includes('getent passwd sam'), 'Linux asks getent passwd');
-assert.deepEqual(accountNames({ platform: 'win32', user: 'x', env: { USERNAME: 'Kim' }, run: run({}) }), { full: 'Kim', user: 'x' }, 'Windows: USERNAME');
-assert.deepEqual(accountNames({ platform: 'darwin', user: 'sam', env: {}, run: () => { throw new Error('no id'); } }), { full: '', user: 'sam' }, 'a failing command just gives no full name');
+assert.deepEqual(
+  accountNames({ platform: 'win32', user: 'x', env: { USERNAME: 'Kim' }, run: run({}) }),
+  { full: 'Kim', user: 'x' },
+  'Windows: USERNAME',
+);
+assert.deepEqual(
+  accountNames({
+    platform: 'darwin',
+    user: 'sam',
+    env: {},
+    run: () => {
+      throw new Error('no id');
+    },
+  }),
+  { full: '', user: 'sam' },
+  'a failing command just gives no full name',
+);
 console.log('brainname: "<First> OS" default name ok');

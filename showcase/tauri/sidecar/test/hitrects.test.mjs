@@ -6,12 +6,21 @@ import vm from 'node:vm';
 const noop = () => {};
 const window = {};
 vm.runInNewContext(fs.readFileSync(new URL('../../../jarvis/core.js', import.meta.url), 'utf8'), {
-  window, Math, Map, performance, matchMedia: () => ({ matches: false, addEventListener: noop }), addEventListener: noop, document: { addEventListener: noop },
+  window,
+  Math,
+  Map,
+  performance,
+  matchMedia: () => ({ matches: false, addEventListener: noop }),
+  addEventListener: noop,
+  document: { addEventListener: noop },
 });
 const { hitRects } = window.Jarvis;
 const plain = (a) => Array.from(a);
 const inRect = (r) => (x, y) => x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3];
-const covers = (rects, x, y) => { for (let i = 0; i < rects.length; i += 4) if (inRect(rects.slice(i, i + 4))(x, y)) return true; return false; };
+const covers = (rects, x, y) => {
+  for (let i = 0; i < rects.length; i += 4) if (inRect(rects.slice(i, i + 4))(x, y)) return true;
+  return false;
+};
 
 // Nothing clickable: no rectangles, so every click passes through.
 assert.deepEqual(plain(hitRects(() => false, [0, 0, 400, 300])), []);
@@ -20,7 +29,11 @@ assert.deepEqual(plain(hitRects(() => false, [0, 0, 400, 300])), []);
 {
   const r = plain(hitRects(inRect([120, 60, 96, 48]), [0, 0, 400, 300], 12, 8));
   assert.deepEqual(r, [112, 52, 112, 64]);
-  assert.deepEqual(plain(hitRects(inRect([120, 60, 96, 48]), [0, 0, 400, 300], 12, 0)), [120, 60, 96, 48], 'no pad: exactly the block');
+  assert.deepEqual(
+    plain(hitRects(inRect([120, 60, 96, 48]), [0, 0, 400, 300], 12, 0)),
+    [120, 60, 96, 48],
+    'no pad: exactly the block',
+  );
 }
 
 // A circle (Jarvis) is covered everywhere, and nothing far from it is.
@@ -28,8 +41,20 @@ assert.deepEqual(plain(hitRects(() => false, [0, 0, 400, 300])), []);
   const circle = (x, y) => Math.hypot(x - 200, y - 150) < 40;
   const r = plain(hitRects(circle, [100, 50, 200, 200]));
   assert.ok(r.length % 4 === 0 && r.length >= 4);
-  for (let a = 0; a < Math.PI * 2; a += 0.1) for (const d of [0, 20, 39]) assert.ok(covers(r, 200 + Math.cos(a) * d, 150 + Math.sin(a) * d), `inside at ${a.toFixed(1)}, ${d}`);
-  for (const [x, y] of [[200, 80], [200, 222], [130, 150], [272, 150], [110, 60]]) assert.ok(!covers(r, x, y), `${x},${y} stays click-through`);
+  for (let a = 0; a < Math.PI * 2; a += 0.1)
+    for (const d of [0, 20, 39])
+      assert.ok(
+        covers(r, 200 + Math.cos(a) * d, 150 + Math.sin(a) * d),
+        `inside at ${a.toFixed(1)}, ${d}`,
+      );
+  for (const [x, y] of [
+    [200, 80],
+    [200, 222],
+    [130, 150],
+    [272, 150],
+    [110, 60],
+  ])
+    assert.ok(!covers(r, x, y), `${x},${y} stays click-through`);
 }
 
 // Two things side by side stay two rectangles: the gap between them passes clicks through.

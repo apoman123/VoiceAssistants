@@ -4,7 +4,11 @@ import { cleanWakeName, wakeName } from '../wakename.mjs';
 
 assert.deepEqual(cleanWakeName('Friday'), { ok: true, name: 'Friday' });
 assert.deepEqual(cleanWakeName('  friday '), { ok: true, name: 'Friday' });
-assert.deepEqual(cleanWakeName('Hey Friday'), { ok: true, name: 'Friday' }, 'the greeting is dropped');
+assert.deepEqual(
+  cleanWakeName('Hey Friday'),
+  { ok: true, name: 'Friday' },
+  'the greeting is dropped',
+);
 assert.deepEqual(cleanWakeName('hi, NOVA'), { ok: true, name: 'Nova' });
 assert.equal(cleanWakeName('Zoë').ok, false, 'under 4 letters');
 assert.deepEqual(cleanWakeName('Chloë'), { ok: true, name: 'Chloë' }, 'letters beyond English');

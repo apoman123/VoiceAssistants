@@ -9,30 +9,52 @@ import path from 'node:path';
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-datadir-test-'));
 process.env.JARVIS_DATA_DIR = path.join(TMP, 'import');
 process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
-const { migrateData, moveOldRoot, dataPaths, DATA_DIR, CONFIG_PATH, JARVIS_DIR } = await import('../datadir.mjs');
+const { migrateData, moveOldRoot, dataPaths, DATA_DIR, CONFIG_PATH, JARVIS_DIR } =
+  await import('../datadir.mjs');
 
-assert.equal(JARVIS_DIR, path.join(TMP, 'import', 'Jarvis'), 'JARVIS_DATA_DIR stands in for the home folder');
+assert.equal(
+  JARVIS_DIR,
+  path.join(TMP, 'import', 'Jarvis'),
+  'JARVIS_DATA_DIR stands in for the home folder',
+);
 assert.equal(DATA_DIR, path.join(TMP, 'import', 'Jarvis', 'Data'));
 assert.equal(CONFIG_PATH, path.join(DATA_DIR, 'settings.json'));
 
 let n = 0;
 const setup = (files = {}) => {
-  const home = path.join(TMP, `h${n++}`), old = path.join(home, '.gg');
+  const home = path.join(TMP, `h${n++}`),
+    old = path.join(home, '.gg');
   for (const [rel, text] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(old, rel)), { recursive: true });
     fs.writeFileSync(path.join(old, rel), text);
   }
   fs.mkdirSync(home, { recursive: true });
   const logs = [];
-  return { home, old, logs, run: (o = {}) => migrateData({ base: home, old, log: (m) => logs.push(m), ...o }) };
+  return {
+    home,
+    old,
+    logs,
+    run: (o = {}) => migrateData({ base: home, old, log: (m) => logs.push(m), ...o }),
+  };
 };
-const memory = JSON.stringify({ version: 1, commitments: [{ id: 'c1', text: 'call mum' }], facts: [{ id: 'f1', text: 'likes tea' }] });
+const memory = JSON.stringify({
+  version: 1,
+  commitments: [{ id: 'c1', text: 'call mum' }],
+  facts: [{ id: 'f1', text: 'likes tea' }],
+});
 const settings = JSON.stringify({ onboarded: true, provider: 'anthropic' });
 const full = {
-  'sidekick.json': settings, 'sidekick.json.bak': settings,
-  'sidekick/memory.json': memory, 'sidekick/memory.json.bak': memory, 'sidekick/usage.jsonl': '{"t":1}\n',
-  'sidekick/sessions/20261118-101010-abcdef.json': '{"messages":[]}', 'sidekick/logs/2026-11-18.log': 'a line\n',
-  'sidekick/beats/tour.json': '{}', 'sidekick/jobs.json': '[]', 'sidekick/.DS_Store': 'x', 'sidekick/memory.json.1.tmp': 'half',
+  'sidekick.json': settings,
+  'sidekick.json.bak': settings,
+  'sidekick/memory.json': memory,
+  'sidekick/memory.json.bak': memory,
+  'sidekick/usage.jsonl': '{"t":1}\n',
+  'sidekick/sessions/20261118-101010-abcdef.json': '{"messages":[]}',
+  'sidekick/logs/2026-11-18.log': 'a line\n',
+  'sidekick/beats/tour.json': '{}',
+  'sidekick/jobs.json': '[]',
+  'sidekick/.DS_Store': 'x',
+  'sidekick/memory.json.1.tmp': 'half',
   'sidekick/models/parakeet/vocab.txt': 'words',
 };
 
@@ -40,45 +62,93 @@ const full = {
 {
   const t = setup();
   const p = t.run();
-  assert.deepEqual([p.dir, p.legacy, p.migrated], [path.join(t.home, 'Jarvis', 'Data'), false, false]);
-  assert.ok(!fs.existsSync(path.join(t.home, 'Jarvis')), 'nothing is created until something is saved');
+  assert.deepEqual(
+    [p.dir, p.legacy, p.migrated],
+    [path.join(t.home, 'Jarvis', 'Data'), false, false],
+  );
+  assert.ok(
+    !fs.existsSync(path.join(t.home, 'Jarvis')),
+    'nothing is created until something is saved',
+  );
 }
 
 // A full move: everything copied, settings renamed, junk skipped, the model renamed across, originals kept.
 {
   const t = setup(full);
   const p = t.run();
-  assert.equal(p.migrated, true); assert.equal(p.legacy, false);
+  assert.equal(p.migrated, true);
+  assert.equal(p.legacy, false);
   const D = p.dir;
   assert.equal(p.config, path.join(D, 'settings.json'));
-  assert.equal(fs.readFileSync(path.join(D, 'settings.json'), 'utf8'), settings, 'sidekick.json becomes settings.json');
+  assert.equal(
+    fs.readFileSync(path.join(D, 'settings.json'), 'utf8'),
+    settings,
+    'sidekick.json becomes settings.json',
+  );
   assert.equal(fs.readFileSync(path.join(D, 'settings.json.bak'), 'utf8'), settings);
   assert.equal(fs.readFileSync(path.join(D, 'memory.json'), 'utf8'), memory);
-  for (const rel of ['memory.json.bak', 'usage.jsonl', 'sessions/20261118-101010-abcdef.json', 'logs/2026-11-18.log', 'beats/tour.json', 'jobs.json']) {
+  for (const rel of [
+    'memory.json.bak',
+    'usage.jsonl',
+    'sessions/20261118-101010-abcdef.json',
+    'logs/2026-11-18.log',
+    'beats/tour.json',
+    'jobs.json',
+  ]) {
     assert.equal(fs.readFileSync(path.join(D, rel), 'utf8'), full[`sidekick/${rel}`], rel);
   }
-  assert.ok(!fs.existsSync(path.join(D, '.DS_Store')) && !fs.existsSync(path.join(D, 'memory.json.1.tmp')), 'junk stays behind');
-  assert.equal(fs.readFileSync(path.join(D, 'models', 'parakeet', 'vocab.txt'), 'utf8'), 'words', 'the speech model comes across');
+  assert.ok(
+    !fs.existsSync(path.join(D, '.DS_Store')) && !fs.existsSync(path.join(D, 'memory.json.1.tmp')),
+    'junk stays behind',
+  );
+  assert.equal(
+    fs.readFileSync(path.join(D, 'models', 'parakeet', 'vocab.txt'), 'utf8'),
+    'words',
+    'the speech model comes across',
+  );
   assert.ok(!fs.existsSync(path.join(t.old, 'sidekick', 'models')), 'renamed, not copied');
-  assert.equal(fs.readFileSync(path.join(t.old, 'sidekick', 'memory.json'), 'utf8'), memory, 'the old copy is kept');
+  assert.equal(
+    fs.readFileSync(path.join(t.old, 'sidekick', 'memory.json'), 'utf8'),
+    memory,
+    'the old copy is kept',
+  );
   assert.equal(fs.readFileSync(path.join(t.old, 'sidekick.json'), 'utf8'), settings);
   const moved = fs.readFileSync(path.join(t.old, 'sidekick', 'MOVED.txt'), 'utf8');
-  assert.match(moved, /Jarvis now keeps its data in/); assert.ok(moved.includes(D)); assert.match(moved, /You can delete them/);
-  assert.deepEqual(fs.readdirSync(path.join(t.home, 'Jarvis')), ['Data'], 'no temporary folder left');
-  if (process.platform !== 'win32') assert.equal((fs.statSync(path.join(D, 'memory.json')).mode & 0o777).toString(8), '600', 'still private');
+  assert.match(moved, /Jarvis now keeps its data in/);
+  assert.ok(moved.includes(D));
+  assert.match(moved, /You can delete them/);
+  assert.deepEqual(
+    fs.readdirSync(path.join(t.home, 'Jarvis')),
+    ['Data'],
+    'no temporary folder left',
+  );
+  if (process.platform !== 'win32')
+    assert.equal(
+      (fs.statSync(path.join(D, 'memory.json')).mode & 0o777).toString(8),
+      '600',
+      'still private',
+    );
 
   // Running again changes nothing, even after the old copy changes.
-  fs.writeFileSync(path.join(t.old, 'sidekick', 'memory.json'), '{"version":1,"commitments":[],"facts":[]}');
+  fs.writeFileSync(
+    path.join(t.old, 'sidekick', 'memory.json'),
+    '{"version":1,"commitments":[],"facts":[]}',
+  );
   const again = t.run();
   assert.deepEqual([again.dir, again.migrated, again.legacy], [D, false, false]);
-  assert.equal(fs.readFileSync(path.join(D, 'memory.json'), 'utf8'), memory, 'Data/ is never overwritten');
+  assert.equal(
+    fs.readFileSync(path.join(D, 'memory.json'), 'utf8'),
+    memory,
+    'Data/ is never overwritten',
+  );
 }
 
 // Only settings (no sidekick folder yet), or only the folder: each moves alone.
 {
   const t = setup({ 'sidekick.json': settings });
   const p = t.run();
-  assert.ok(p.migrated); assert.equal(fs.readFileSync(p.config, 'utf8'), settings);
+  assert.ok(p.migrated);
+  assert.equal(fs.readFileSync(p.config, 'utf8'), settings);
   assert.ok(!fs.existsSync(path.join(t.old, 'sidekick')), 'no old folder appears for MOVED.txt');
   const u = setup({ 'sidekick/memory.json': memory });
   assert.equal(fs.readFileSync(path.join(u.run().dir, 'memory.json'), 'utf8'), memory);
@@ -87,15 +157,32 @@ const full = {
 // A copy that doesn't check out: the temporary folder goes, this run uses the old place, and the next run tries again.
 {
   const t = setup(full);
-  const p = t.run({ afterCopy: (tmp) => fs.writeFileSync(path.join(tmp, 'memory.json'), '{"version":1') });
-  assert.equal(p.legacy, true); assert.equal(p.migrated, false);
-  assert.equal(p.dir, path.join(t.old, 'sidekick')); assert.equal(p.config, path.join(t.old, 'sidekick.json'));
-  assert.deepEqual(fs.readdirSync(path.join(t.home, 'Jarvis')), [], 'the temporary folder is removed and Data/ never appears');
-  assert.ok(fs.existsSync(path.join(t.old, 'sidekick', 'models')) && !fs.existsSync(path.join(t.old, 'sidekick', 'MOVED.txt')), 'the old place is untouched');
+  const p = t.run({
+    afterCopy: (tmp) => fs.writeFileSync(path.join(tmp, 'memory.json'), '{"version":1'),
+  });
+  assert.equal(p.legacy, true);
+  assert.equal(p.migrated, false);
+  assert.equal(p.dir, path.join(t.old, 'sidekick'));
+  assert.equal(p.config, path.join(t.old, 'sidekick.json'));
+  assert.deepEqual(
+    fs.readdirSync(path.join(t.home, 'Jarvis')),
+    [],
+    'the temporary folder is removed and Data/ never appears',
+  );
+  assert.ok(
+    fs.existsSync(path.join(t.old, 'sidekick', 'models')) &&
+      !fs.existsSync(path.join(t.old, 'sidekick', 'MOVED.txt')),
+    'the old place is untouched',
+  );
   assert.match(t.logs.join('\n'), /couldn't move data .*didn't copy whole/);
-  const missing = setup(full).run({ afterCopy: (tmp) => fs.rmSync(path.join(tmp, 'sessions'), { recursive: true }) });
+  const missing = setup(full).run({
+    afterCopy: (tmp) => fs.rmSync(path.join(tmp, 'sessions'), { recursive: true }),
+  });
   assert.equal(missing.legacy, true, 'a missing folder fails the check');
-  const bad = setup(full).run({ afterCopy: (tmp) => fs.writeFileSync(path.join(tmp, 'settings.json'), 'x'.repeat(Buffer.byteLength(settings))) });
+  const bad = setup(full).run({
+    afterCopy: (tmp) =>
+      fs.writeFileSync(path.join(tmp, 'settings.json'), 'x'.repeat(Buffer.byteLength(settings))),
+  });
   assert.equal(bad.legacy, true, 'settings that no longer parse fail the check');
   assert.ok(t.run().migrated, 'the next launch tries again');
 }
@@ -109,8 +196,10 @@ const full = {
 // Temporary folders left by a crash are cleared first; a live process's is left alone.
 {
   const t = setup(full);
-  const dead = path.join(t.home, 'Jarvis', '.Data-999999999.tmp'), live = path.join(t.home, 'Jarvis', `.Data-${process.ppid}.tmp`);
-  fs.mkdirSync(path.join(dead, 'sessions'), { recursive: true }); fs.writeFileSync(path.join(dead, 'memory.json'), 'half');
+  const dead = path.join(t.home, 'Jarvis', '.Data-999999999.tmp'),
+    live = path.join(t.home, 'Jarvis', `.Data-${process.ppid}.tmp`);
+  fs.mkdirSync(path.join(dead, 'sessions'), { recursive: true });
+  fs.writeFileSync(path.join(dead, 'memory.json'), 'half');
   fs.mkdirSync(live, { recursive: true });
   assert.ok(t.run().migrated);
   assert.ok(!fs.existsSync(dead), 'a crashed copy is cleared');
@@ -121,7 +210,8 @@ const full = {
 {
   const t = setup(full);
   const p = t.run({ agent: true });
-  assert.equal(p.legacy, true); assert.ok(!fs.existsSync(path.join(t.home, 'Jarvis')));
+  assert.equal(p.legacy, true);
+  assert.ok(!fs.existsSync(path.join(t.home, 'Jarvis')));
   t.run();
   assert.equal(t.run({ agent: true }).legacy, false, 'and the new place once it exists');
 }
@@ -133,7 +223,8 @@ const full = {
   fs.writeFileSync(path.join(base, 'sidekick', 'memory.json'), memory);
   fs.writeFileSync(path.join(base, 'sidekick.json'), settings);
   const p = dataPaths({ JARVIS_DATA_DIR: base });
-  assert.equal(p.dir, path.join(base, 'Jarvis', 'Data')); assert.ok(p.migrated);
+  assert.equal(p.dir, path.join(base, 'Jarvis', 'Data'));
+  assert.ok(p.migrated);
   assert.equal(fs.readFileSync(path.join(p.dir, 'settings.json'), 'utf8'), settings);
   assert.equal(dataPaths({ JARVIS_DATA_DIR: base }), p, 'resolved once');
 }
@@ -146,8 +237,12 @@ const full = {
   fs.writeFileSync(path.join(oldRoot, 'Data', 'settings.json'), settings);
   const p = t.run();
   assert.equal(p.root, path.join(t.home, 'Jarvis'));
-  assert.equal(fs.readFileSync(path.join(p.dir, 'settings.json'), 'utf8'), settings, 'settings came along');
-  assert.ok(fs.existsSync(path.join(p.root, 'Agents', 'site')), 'and the agents\' folders');
+  assert.equal(
+    fs.readFileSync(path.join(p.dir, 'settings.json'), 'utf8'),
+    settings,
+    'settings came along',
+  );
+  assert.ok(fs.existsSync(path.join(p.root, 'Agents', 'site')), "and the agents' folders");
   assert.ok(!fs.existsSync(oldRoot), 'the old folder is gone (renamed, not copied)');
   assert.ok(t.logs.some((m) => /moved .*Roamies to .*Jarvis/.test(m)));
   assert.equal(t.run().root, p.root, 'running again changes nothing');
@@ -156,13 +251,25 @@ const full = {
   const t = setup();
   fs.mkdirSync(path.join(t.home, 'Roamies', 'Data'), { recursive: true });
   fs.mkdirSync(path.join(t.home, 'Jarvis', 'Data'), { recursive: true });
-  assert.equal(moveOldRoot(t.home, { log: () => {} }), path.join(t.home, 'Jarvis'), 'an existing ~/Jarvis wins');
+  assert.equal(
+    moveOldRoot(t.home, { log: () => {} }),
+    path.join(t.home, 'Jarvis'),
+    'an existing ~/Jarvis wins',
+  );
   assert.ok(fs.existsSync(path.join(t.home, 'Roamies')), 'and the old one is left alone');
 }
 {
   const t = setup();
   fs.mkdirSync(path.join(t.home, 'Roamies', 'Data'), { recursive: true });
-  assert.equal(moveOldRoot(t.home, { agent: true }), path.join(t.home, 'Roamies'), 'a background agent never moves it');
-  assert.equal(moveOldRoot(path.join(t.home, 'nowhere'), { log: () => {} }), path.join(t.home, 'nowhere', 'Jarvis'), 'no old folder: the new place');
+  assert.equal(
+    moveOldRoot(t.home, { agent: true }),
+    path.join(t.home, 'Roamies'),
+    'a background agent never moves it',
+  );
+  assert.equal(
+    moveOldRoot(path.join(t.home, 'nowhere'), { log: () => {} }),
+    path.join(t.home, 'nowhere', 'Jarvis'),
+    'no old folder: the new place',
+  );
 }
 console.log('datadir tests: passed');

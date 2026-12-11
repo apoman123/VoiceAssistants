@@ -15,43 +15,98 @@ const SIDEKICK = fileURLToPath(new URL('../sidekick.mjs', import.meta.url));
 function start(home) {
   const data = path.join(home, 'data');
   const env = { ...process.env, HOME: home, USERPROFILE: home, JARVIS_DATA_DIR: data };
-  for (const k of Object.keys(env)) if (/_API_KEY$|^JARVIS_HANDS$|^JARVIS_AGENT$/.test(k)) delete env[k];
+  for (const k of Object.keys(env))
+    if (/_API_KEY$|^JARVIS_HANDS$|^JARVIS_AGENT$/.test(k)) delete env[k];
   const child = spawn(process.execPath, [SIDEKICK], { env, stdio: ['pipe', 'pipe', 'pipe'] });
-  const out = [], waiters = [];
-  let buf = '', err = '';
-  child.stderr.on('data', (d) => { err += d; });
+  const out = [],
+    waiters = [];
+  let buf = '',
+    err = '';
+  child.stderr.on('data', (d) => {
+    err += d;
+  });
   child.stdout.on('data', (d) => {
     buf += d;
     let i;
     while ((i = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, i); buf = buf.slice(i + 1);
-      let m; try { m = JSON.parse(line); } catch { continue; }
+      const line = buf.slice(0, i);
+      buf = buf.slice(i + 1);
+      let m;
+      try {
+        m = JSON.parse(line);
+      } catch {
+        continue;
+      }
       out.push(m);
-      for (const w of [...waiters]) if (w.pred(m)) { waiters.splice(waiters.indexOf(w), 1); w.res(m); }
+      for (const w of [...waiters])
+        if (w.pred(m)) {
+          waiters.splice(waiters.indexOf(w), 1);
+          w.res(m);
+        }
     }
   });
   const next = (pred, what, from = out.length, ms = 15000) => {
     const seen = out.slice(from).find(pred);
     if (seen) return Promise.resolve(seen);
     return new Promise((res, rej) => {
-      const t = setTimeout(() => rej(new Error(`timed out waiting for ${what}\nstderr:\n${err.slice(-2000)}`)), ms);
-      waiters.push({ pred, res: (m) => { clearTimeout(t); res(m); } });
+      const t = setTimeout(
+        () => rej(new Error(`timed out waiting for ${what}\nstderr:\n${err.slice(-2000)}`)),
+        ms,
+      );
+      waiters.push({
+        pred,
+        res: (m) => {
+          clearTimeout(t);
+          res(m);
+        },
+      });
     });
   };
   const send = (m) => child.stdin.write(`${JSON.stringify(m)}\n`);
   return {
     send,
-    config: () => JSON.parse(fs.readFileSync(path.join(data, 'Jarvis', 'Data', 'settings.json'), 'utf8')),
-    async hello() { const from = out.length; send({ type: 'ob_hello' }); return (await next((m) => m.type === 'onboard' && m.msg?.kind === 'state', 'state', from)).msg; },
+    config: () =>
+      JSON.parse(fs.readFileSync(path.join(data, 'Jarvis', 'Data', 'settings.json'), 'utf8')),
+    async hello() {
+      const from = out.length;
+      send({ type: 'ob_hello' });
+      return (await next((m) => m.type === 'onboard' && m.msg?.kind === 'state', 'state', from))
+        .msg;
+    },
     // Sends one ob_brain and resolves with the guide's answer (kind 'brain').
-    async brain(m) { const from = out.length; send({ type: 'ob_brain', ...m }); return (await next((x) => x.type === 'onboard' && x.msg?.kind === 'brain', 'brain reply', from)).msg; },
-    async stop() { child.stdin.end(); child.kill(); await new Promise((r) => (child.exitCode != null ? r() : child.once('exit', r))); },
+    async brain(m) {
+      const from = out.length;
+      send({ type: 'ob_brain', ...m });
+      return (
+        await next((x) => x.type === 'onboard' && x.msg?.kind === 'brain', 'brain reply', from)
+      ).msg;
+    },
+    async stop() {
+      child.stdin.end();
+      child.kill();
+      await new Promise((r) => (child.exitCode != null ? r() : child.once('exit', r)));
+    },
   };
 }
 const settle = (ms = 300) => new Promise((r) => setTimeout(r, ms));
 async function saved(s, pred, what) {
-  for (let i = 0; i < 200; i++) { try { if (pred(s.config())) return s.config(); } catch {} await settle(50); }
-  assert.fail(`${what}: ${JSON.stringify((() => { try { return s.config(); } catch { return null; } })())}`);
+  for (let i = 0; i < 200; i++) {
+    try {
+      if (pred(s.config())) return s.config();
+    } catch {}
+    await settle(50);
+  }
+  assert.fail(
+    `${what}: ${JSON.stringify(
+      (() => {
+        try {
+          return s.config();
+        } catch {
+          return null;
+        }
+      })(),
+    )}`,
+  );
 }
 // The default folder's name comes from this account (brainname.test.mjs has the cases): "EricTech OS" on Eric's Mac.
 const NAME = brainName(accountNames({ user: os.userInfo().username }));
@@ -61,7 +116,8 @@ const homes = [];
 try {
   // The default: a fresh home (no Desktop folder yet) gets ~/Desktop/<First> OS, made in full, and it's saved.
   {
-    const home = tmp(); homes.push(home);
+    const home = tmp();
+    homes.push(home);
     const dir = path.join(home, 'Desktop', NAME);
     const s = start(home);
     const st = await s.hello();
@@ -70,8 +126,15 @@ try {
     const r = await s.brain({ choice: 'desktop' });
     assert.equal(r.ok, true, `the default one is made (${r.error ?? ''})`);
     assert.equal(r.root, dir);
-    for (const d of ['_raw', '_context', '_research', 'projects', '.agents/skills']) assert.ok(fs.statSync(path.join(dir, d)).isDirectory(), `${d}/ is made`);
-    for (const f of ['AGENTS.md', '_context/index.md', '_context/source-map.md', 'projects/index.md']) assert.ok(fs.statSync(path.join(dir, f)).isFile(), `${f} is made`);
+    for (const d of ['_raw', '_context', '_research', 'projects', '.agents/skills'])
+      assert.ok(fs.statSync(path.join(dir, d)).isDirectory(), `${d}/ is made`);
+    for (const f of [
+      'AGENTS.md',
+      '_context/index.md',
+      '_context/source-map.md',
+      'projects/index.md',
+    ])
+      assert.ok(fs.statSync(path.join(dir, f)).isFile(), `${f} is made`);
     const c = await saved(s, (x) => x.secondBrain?.root === dir, 'secondBrain.root is saved');
     assert.equal(c.secondBrain.context, path.join(dir, '_context'));
     assert.equal((await s.hello()).brain.root, dir, 'the guide now sees it as set');
@@ -83,11 +146,30 @@ try {
     fs.rmSync(path.join(dir, 'projects'), { recursive: true });
     const again = await s.brain({ choice: 'desktop' });
     assert.equal(again.ok, true);
-    assert.equal(fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf8'), '# Mine\n', 'AGENTS.md is never written over');
-    assert.equal(fs.readFileSync(path.join(dir, '_context', 'index.md'), 'utf8'), '# My index\n', 'nor the index');
-    assert.equal(fs.readFileSync(path.join(dir, '_raw', 'note.md'), 'utf8'), 'keep me', 'their own files stay');
-    assert.ok(fs.statSync(path.join(dir, 'projects', 'index.md')).isFile(), 'the missing projects/ is filled back in');
-    assert.deepEqual(again.made.map((p) => path.relative(dir, p)).sort(), ['projects', path.join('projects', 'index.md')], 'and only that is made');
+    assert.equal(
+      fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf8'),
+      '# Mine\n',
+      'AGENTS.md is never written over',
+    );
+    assert.equal(
+      fs.readFileSync(path.join(dir, '_context', 'index.md'), 'utf8'),
+      '# My index\n',
+      'nor the index',
+    );
+    assert.equal(
+      fs.readFileSync(path.join(dir, '_raw', 'note.md'), 'utf8'),
+      'keep me',
+      'their own files stay',
+    );
+    assert.ok(
+      fs.statSync(path.join(dir, 'projects', 'index.md')).isFile(),
+      'the missing projects/ is filled back in',
+    );
+    assert.deepEqual(
+      again.made.map((p) => path.relative(dir, p)).sort(),
+      ['projects', path.join('projects', 'index.md')],
+      'and only that is made',
+    );
     const third = await s.brain({ choice: 'desktop' });
     assert.deepEqual(third.made, [], 'a third run makes nothing');
     await s.stop();
@@ -96,7 +178,8 @@ try {
   // One already on the Desktop, laid out its own way: it's reused, its folders found by name, and only
   // the missing pieces added (no _context beside its Wiki).
   {
-    const home = tmp(); homes.push(home);
+    const home = tmp();
+    homes.push(home);
     const dir = path.join(home, 'Desktop', NAME);
     fs.mkdirSync(path.join(dir, 'Wiki'), { recursive: true });
     fs.writeFileSync(path.join(dir, 'CLAUDE.md'), '# Rules\n');
@@ -104,11 +187,24 @@ try {
     await s.hello();
     const r = await s.brain({ choice: 'desktop' });
     assert.equal(r.ok, true);
-    assert.ok(!fs.existsSync(path.join(dir, '_context')), 'no second context folder beside its Wiki');
+    assert.ok(
+      !fs.existsSync(path.join(dir, '_context')),
+      'no second context folder beside its Wiki',
+    );
     assert.ok(fs.statSync(path.join(dir, 'Wiki', 'index.md')).isFile(), 'its Wiki gets the index');
-    assert.ok(fs.statSync(path.join(dir, '_raw')).isDirectory(), 'and the missing folders are made');
-    assert.equal(fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8'), '# Rules\n', 'its own files are left alone');
-    assert.ok(!fs.existsSync(path.join(dir, 'AGENTS.md')), 'no AGENTS.md is added over its CLAUDE.md rules');
+    assert.ok(
+      fs.statSync(path.join(dir, '_raw')).isDirectory(),
+      'and the missing folders are made',
+    );
+    assert.equal(
+      fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8'),
+      '# Rules\n',
+      'its own files are left alone',
+    );
+    assert.ok(
+      !fs.existsSync(path.join(dir, 'AGENTS.md')),
+      'no AGENTS.md is added over its CLAUDE.md rules',
+    );
     const c = await saved(s, (x) => x.secondBrain?.root === dir, 'the reused one is saved');
     assert.equal(c.secondBrain.context, path.join(dir, 'Wiki'));
     await s.stop();
@@ -117,7 +213,8 @@ try {
   // Use an existing folder: the chosen one is checked and saved as is (nothing made in it); a bad one is refused.
   // Skip saves nothing.
   {
-    const home = tmp(); homes.push(home);
+    const home = tmp();
+    homes.push(home);
     const notes = path.join(home, 'Documents', 'Notes');
     fs.mkdirSync(notes, { recursive: true });
     const s = start(home);
@@ -125,7 +222,13 @@ try {
     const skip = await s.brain({ choice: 'skip' });
     assert.equal(skip.ok, true, 'Skip is fine');
     await settle();
-    const before = (() => { try { return s.config().secondBrain ?? null; } catch { return null; } })(); // no settings.json yet is fine too
+    const before = (() => {
+      try {
+        return s.config().secondBrain ?? null;
+      } catch {
+        return null;
+      }
+    })(); // no settings.json yet is fine too
     assert.equal(before, null, 'Skip saves nothing');
     assert.ok(!fs.existsSync(path.join(home, 'Desktop', NAME)), 'and makes nothing');
     const bad = await s.brain({ choice: 'existing', root: os.tmpdir() });
@@ -145,8 +248,11 @@ try {
   // Continue on the same folder keeps the locations picked by hand on the Second brain page, even one outside the
   // root that can't be found again by name. Choosing a different folder starts that one fresh.
   {
-    const home = tmp(); homes.push(home);
-    const notes = path.join(home, 'Notes'), wiki = path.join(home, 'Documents', 'Wiki'), other = path.join(home, 'Other');
+    const home = tmp();
+    homes.push(home);
+    const notes = path.join(home, 'Notes'),
+      wiki = path.join(home, 'Documents', 'Wiki'),
+      other = path.join(home, 'Other');
     for (const d of [notes, wiki, other]) fs.mkdirSync(d, { recursive: true });
     const settings = path.join(home, 'data', 'Jarvis', 'Data', 'settings.json');
     fs.mkdirSync(path.dirname(settings), { recursive: true });

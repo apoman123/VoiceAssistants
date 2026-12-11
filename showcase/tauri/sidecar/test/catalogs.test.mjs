@@ -8,9 +8,34 @@ import { CATALOG_PROVIDERS, REFRESH_MS, RETRY_MS, createCatalogs } from '../cata
 import { flushWrites } from '../store.mjs';
 
 const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jarvis-catalogs-'));
-const row = (id, o = {}) => ({ id, name: id, description: 'x'.repeat(500), context_length: 200_000, supported_parameters: ['tools'], architecture: { input_modalities: ['text', 'image'] }, ...o });
-const routerBody = { data: [row('anthropic/claude-x'), row('google/gemini-y'), row('meta/no-tools', { supported_parameters: [] })] };
-const codeBody = (ids) => ({ object: 'list', data: ids.map((id) => ({ id, name: id, type: 'chat', api: { 'chat-completions': {} }, capabilities: { tools: { supported: true } }, limit: { context: 200_000 }, cost: { text: { input: { price: 1 } } } })) });
+const row = (id, o = {}) => ({
+  id,
+  name: id,
+  description: 'x'.repeat(500),
+  context_length: 200_000,
+  supported_parameters: ['tools'],
+  architecture: { input_modalities: ['text', 'image'] },
+  ...o,
+});
+const routerBody = {
+  data: [
+    row('anthropic/claude-x'),
+    row('google/gemini-y'),
+    row('meta/no-tools', { supported_parameters: [] }),
+  ],
+};
+const codeBody = (ids) => ({
+  object: 'list',
+  data: ids.map((id) => ({
+    id,
+    name: id,
+    type: 'chat',
+    api: { 'chat-completions': {} },
+    capabilities: { tools: { supported: true } },
+    limit: { context: 200_000 },
+    cost: { text: { input: { price: 1 } } },
+  })),
+});
 
 let t = 1_000_000;
 const calls = [];
@@ -33,23 +58,43 @@ assert.ok(builtIn.length >= 1, 'gg-core ships at least one OpenRouter model');
 let c = make();
 await c.load();
 assert.equal(await c.refreshStale(['openrouter']), false);
-assert.deepEqual(getModelsForProvider('openrouter').map((m) => m.id), builtIn);
+assert.deepEqual(
+  getModelsForProvider('openrouter').map((m) => m.id),
+  builtIn,
+);
 
 // Online: OpenRouter's whole tool-capable list replaces the built-in one, read with the key from its endpoint.
 answers = { 'https://openrouter.ai/api/v1/models': { body: routerBody } };
 calls.length = 0;
-assert.equal(await c.refreshStale(['openrouter']), false, 'a failed read waits before trying again');
+assert.equal(
+  await c.refreshStale(['openrouter']),
+  false,
+  'a failed read waits before trying again',
+);
 assert.equal(calls.length, 0);
 t += RETRY_MS;
 assert.equal(await c.refreshStale(['openrouter']), true);
-assert.deepEqual(calls, [{ url: 'https://openrouter.ai/api/v1/models', auth: 'Bearer sk-or-test' }]);
-assert.deepEqual(getModelsForProvider('openrouter').map((m) => m.id), ['anthropic/claude-x', 'google/gemini-y'], 'models that cannot call tools are left out');
+assert.deepEqual(calls, [
+  { url: 'https://openrouter.ai/api/v1/models', auth: 'Bearer sk-or-test' },
+]);
+assert.deepEqual(
+  getModelsForProvider('openrouter').map((m) => m.id),
+  ['anthropic/claude-x', 'google/gemini-y'],
+  'models that cannot call tools are left out',
+);
 assert.equal(getModel('anthropic/claude-x').provider, 'openrouter');
 await flushWrites();
 const saved = JSON.parse(await fs.readFile(path.join(dir, 'openrouter-models.json'), 'utf8'));
 assert.equal(saved.url, 'https://openrouter.ai/api/v1/models');
-assert.deepEqual(saved.body.data.map((r) => r.id), ['anthropic/claude-x', 'google/gemini-y'], 'the cache keeps only usable rows');
-assert.ok(saved.body.data.every((r) => !('description' in r)), 'without descriptions');
+assert.deepEqual(
+  saved.body.data.map((r) => r.id),
+  ['anthropic/claude-x', 'google/gemini-y'],
+  'the cache keeps only usable rows',
+);
+assert.ok(
+  saved.body.data.every((r) => !('description' in r)),
+  'without descriptions',
+);
 
 // Fresh: not read again until it's stale; providers that aren't connected are never read.
 calls.length = 0;
@@ -68,14 +113,20 @@ setProviderCatalog('openrouter', undefined);
 answers = {};
 c = make();
 await c.load();
-assert.deepEqual(getModelsForProvider('openrouter').map((m) => m.id), ['anthropic/claude-x', 'google/gemini-y']);
+assert.deepEqual(
+  getModelsForProvider('openrouter').map((m) => m.id),
+  ['anthropic/claude-x', 'google/gemini-y'],
+);
 
 // A key on another endpoint: the cache describes another server, so it isn't used.
 setProviderCatalog('openrouter', undefined);
 creds = { accessToken: 'k', baseUrl: 'https://proxy.example/v1/' };
 c = make();
 await c.load();
-assert.deepEqual(getModelsForProvider('openrouter').map((m) => m.id), builtIn);
+assert.deepEqual(
+  getModelsForProvider('openrouter').map((m) => m.id),
+  builtIn,
+);
 creds = { accessToken: 'sk-or-test', baseUrl: 'https://openrouter.ai/api/v1' };
 
 // OpenCode: each plan's public list, no key sent; read again once it's six hours old.
@@ -86,7 +137,10 @@ await c.load();
 calls.length = 0;
 assert.equal(await c.refreshStale(['opencode']), true);
 assert.deepEqual(calls, [{ url: zen, auth: null }]);
-assert.deepEqual(getModelsForProvider('opencode').map((m) => m.id), ['opencode/kimi-k3', 'opencode/qwen3.8-max', 'opencode/mistral-large-4']);
+assert.deepEqual(
+  getModelsForProvider('opencode').map((m) => m.id),
+  ['opencode/kimi-k3', 'opencode/qwen3.8-max', 'opencode/mistral-large-4'],
+);
 calls.length = 0;
 t += REFRESH_MS;
 await c.refreshStale(['opencode']);

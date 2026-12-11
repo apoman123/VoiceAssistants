@@ -5,7 +5,10 @@ import { geminiConnect, reasonFor } from '../live.mjs';
 {
   let seen = null;
   class FakeGenAI {
-    constructor(opts) { seen = opts; this.live = { connect: async (p) => ({ p }) }; }
+    constructor(opts) {
+      seen = opts;
+      this.live = { connect: async (p) => ({ p }) };
+    }
   }
   const params = { model: 'm' };
   const out = await geminiConnect('k', async () => ({ GoogleGenAI: FakeGenAI }))(params);

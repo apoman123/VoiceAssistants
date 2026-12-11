@@ -22,15 +22,28 @@ assert.equal(out.length, msgs.length, 'trimming drops no message');
 assert.equal(out[1].content[0].content, big, 'the brief tool result stays whole');
 for (let i = 2; i < 8; i++) {
   const c = out[i].content[0].content;
-  assert.ok(c.startsWith('x'.repeat(300)) && c.includes('trimmed to save space') && c.length < 400, `old result ${i} shrank`);
+  assert.ok(
+    c.startsWith('x'.repeat(300)) && c.includes('trimmed to save space') && c.length < 400,
+    `old result ${i} shrank`,
+  );
 }
 assert.equal(out[8].content, big, 'an assistant message is never trimmed');
-for (let i = msgs.length - 12; i < msgs.length; i++) assert.equal(out[i].content[0].content, big, `latest result ${i} stays whole`);
+for (let i = msgs.length - 12; i < msgs.length; i++)
+  assert.equal(out[i].content[0].content, big, `latest result ${i} stays whole`);
 assert.equal(msgs[2].content[0].content, big, 'the original run is not mutated');
 
 // Images count toward the budget (about 6,000 each) and a short text part is left as it is.
-const img = { role: 'tool', content: [{ id: 'i', content: [{ type: 'image' }, { type: 'text', text: 'ok' }] }] };
-const withImg = [{ role: 'user', content: 'b' }, img, img, img, ...Array.from({ length: 12 }, () => ({ role: 'user', content: 'u' }))];
+const img = {
+  role: 'tool',
+  content: [{ id: 'i', content: [{ type: 'image' }, { type: 'text', text: 'ok' }] }],
+};
+const withImg = [
+  { role: 'user', content: 'b' },
+  img,
+  img,
+  img,
+  ...Array.from({ length: 12 }, () => ({ role: 'user', content: 'u' })),
+];
 assert.equal(trimRun(withImg, 20_000), withImg, 'three images and short text fit 20k');
 const t = trimRun(withImg, 10_000);
 assert.equal(t[2].content[0].content, 'ok', 'an old image result collapses to its text');

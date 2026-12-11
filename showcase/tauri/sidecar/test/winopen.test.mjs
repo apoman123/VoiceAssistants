@@ -7,6 +7,7 @@ if (process.platform !== 'win32') {
   console.log('winopen tests: skipped (Windows only)');
 } else {
   const r = await winOpen('Jarvis No Such App 7f3a');
-  assert.ok(r.err, 'fails'); assert.match(r.stderr, /Unable to find application/);
+  assert.ok(r.err, 'fails');
+  assert.match(r.stderr, /Unable to find application/);
   console.log('winopen tests: passed');
 }

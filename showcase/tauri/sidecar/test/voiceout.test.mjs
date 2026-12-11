@@ -9,32 +9,81 @@ const src = fs.readFileSync(new URL('../../../jarvis/voice-out.js', import.meta.
 const chunk = Buffer.alloc(4410 * 2).toString('base64'); // 0.1 s at 44.1 kHz
 // A player with its own clock; starts: when each chunk was scheduled to play.
 function player(linux) {
-  const clock = { t: 0 }, starts = [];
+  const clock = { t: 0 },
+    starts = [];
   class AudioContext {
-    constructor() { this.state = 'running'; this.destination = {}; }
-    get currentTime() { return clock.t; }
+    constructor() {
+      this.state = 'running';
+      this.destination = {};
+    }
+    get currentTime() {
+      return clock.t;
+    }
     resume() {}
-    createGain() { return { gain: { value: 1, cancelScheduledValues: noop, setValueAtTime: noop, linearRampToValueAtTime: noop }, connect: noop }; }
-    createAnalyser() { return { connect: noop, getFloatTimeDomainData: noop }; }
-    createBuffer(_c, n, rate) { return { duration: n / rate, getChannelData: () => new Float32Array(n) }; }
-    createBufferSource() { return { connect: noop, stop: noop, start(at) { starts.push({ at, d: this.buffer.duration }); } }; }
+    createGain() {
+      return {
+        gain: {
+          value: 1,
+          cancelScheduledValues: noop,
+          setValueAtTime: noop,
+          linearRampToValueAtTime: noop,
+        },
+        connect: noop,
+      };
+    }
+    createAnalyser() {
+      return { connect: noop, getFloatTimeDomainData: noop };
+    }
+    createBuffer(_c, n, rate) {
+      return { duration: n / rate, getChannelData: () => new Float32Array(n) };
+    }
+    createBufferSource() {
+      return {
+        connect: noop,
+        stop: noop,
+        start(at) {
+          starts.push({ at, d: this.buffer.duration });
+        },
+      };
+    }
   }
   const window = { Jarvis: {}, ...(linux ? { JARVIS_LINUX: 'x11' } : {}) };
-  vm.runInNewContext(src, { window, AudioContext, Float32Array, Math, Set, atob: (s) => Buffer.from(s, 'base64').toString('latin1') });
+  vm.runInNewContext(src, {
+    window,
+    AudioContext,
+    Float32Array,
+    Math,
+    Set,
+    atob: (s) => Buffer.from(s, 'base64').toString('latin1'),
+  });
   const out = window.Jarvis.voiceOut;
-  const at = (t, id) => { clock.t = t; out.handle({ id, rate: 44100, pcm: chunk }); return starts.at(-1).at - t; };
+  const at = (t, id) => {
+    clock.t = t;
+    out.handle({ id, rate: 44100, pcm: chunk });
+    return starts.at(-1).at - t;
+  };
   // Silence between chunks, from the nth one on.
-  const gaps = (from) => { let g = 0; for (let i = from + 1; i < starts.length; i++) g += Math.max(0, starts[i].at - (starts[i - 1].at + starts[i - 1].d)); return g; };
+  const gaps = (from) => {
+    let g = 0;
+    for (let i = from + 1; i < starts.length; i++)
+      g += Math.max(0, starts[i].at - (starts[i - 1].at + starts[i - 1].d));
+    return g;
+  };
   return { out, at, gaps, starts };
 }
-const bursty = (p, id, t0) => { for (let i = 0; i < 40; i++) p.at(t0 + i * 0.1 + (i % 2 ? 0.25 : 0), id); };
+const bursty = (p, id, t0) => {
+  for (let i = 0; i < 40; i++) p.at(t0 + i * 0.1 + (i % 2 ? 0.25 : 0), id);
+};
 
-{ // On time, back to back: no gaps, and the cushion stays small.
+{
+  // On time, back to back: no gaps, and the cushion stays small.
   const p = player(true);
   for (let i = 0; i < 10; i++) p.at(i * 0.1, 'a');
-  assert.ok(p.gaps(0) < 1e-9); assert.equal(p.out.lead(), 0.12);
+  assert.ok(p.gaps(0) < 1e-9);
+  assert.equal(p.out.lead(), 0.12);
 }
-{ // Linux, in bursts (real time on average, every other chunk 0.25 s late): the cushion grows, so most of it joins up.
+{
+  // Linux, in bursts (real time on average, every other chunk 0.25 s late): the cushion grows, so most of it joins up.
   const p = player(true);
   bursty(p, 'b', 0);
   assert.ok(p.gaps(0) < 0.8, `bursty stream: ${p.gaps(0).toFixed(2)} s of gaps in 4 s`); // a fixed 0.12 s cushion leaves ~7 s
@@ -48,11 +97,13 @@ const bursty = (p, id, t0) => { for (let i = 0; i < 40; i++) p.at(t0 + i * 0.1 +
   for (const [i, id] of ['d', 'e', 'f'].entries()) p.at(30 + i * 5, id);
   assert.ok(p.out.lead() < grown);
 }
-{ // Elsewhere: the same bursts are scheduled exactly as before (a fixed 0.12 s cushion).
+{
+  // Elsewhere: the same bursts are scheduled exactly as before (a fixed 0.12 s cushion).
   const p = player(false);
   let end = 0;
   for (let i = 0; i < 40; i++) {
-    const t = i * 0.1 + (i % 2 ? 0.25 : 0), want = Math.max(end, t + 0.12);
+    const t = i * 0.1 + (i % 2 ? 0.25 : 0),
+      want = Math.max(end, t + 0.12);
     assert.ok(Math.abs(p.at(t, 'b') + t - want) < 1e-9, `chunk ${i} as before`);
     end = want + 0.1;
   }

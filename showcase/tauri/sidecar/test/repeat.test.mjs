@@ -6,13 +6,18 @@ import os from 'node:os';
 import path from 'node:path';
 process.env.TZ = 'America/New_York'; // has daylight saving, so wall-clock times are tested across a change
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-repeat-test-'));
-process.env.HOME = TMP; process.env.USERPROFILE = TMP; delete process.env.JARVIS_DATA_DIR;
+process.env.HOME = TMP;
+process.env.USERPROFILE = TMP;
+delete process.env.JARVIS_DATA_DIR;
 process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
 const S = await import('../store.mjs');
 assert.ok(S.DIR.startsWith(TMP), 'store must live under the test HOME');
 
 const at = (y, mo, d, h = 9, mi = 0) => new Date(y, mo - 1, d, h, mi).getTime();
-const local = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`; };
+const local = (ms) => {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+};
 
 // ---------- parsing ----------
 {
@@ -51,17 +56,40 @@ const local = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${d.g
   const next = (t, start, after) => local(S.nextOccurrence(S.parseRepeat(t).rule, start, after));
   const mon = at(2026, 11, 9); // Monday 9 Nov 2026, 9:00
   assert.equal(next('daily', mon, mon), '2026-11-10 9:00');
-  assert.equal(next('daily', mon, mon - 1), '2026-11-9 9:00', 'the start itself counts when it is still ahead');
-  assert.equal(next('daily', mon, at(2026, 11, 20, 12)), '2026-11-21 9:00', 'jumps straight past many missed days');
-  assert.equal(next('weekdays', mon, at(2026, 11, 13, 10)), '2026-11-16 9:00', 'Friday after 9 → Monday');
+  assert.equal(
+    next('daily', mon, mon - 1),
+    '2026-11-9 9:00',
+    'the start itself counts when it is still ahead',
+  );
+  assert.equal(
+    next('daily', mon, at(2026, 11, 20, 12)),
+    '2026-11-21 9:00',
+    'jumps straight past many missed days',
+  );
+  assert.equal(
+    next('weekdays', mon, at(2026, 11, 13, 10)),
+    '2026-11-16 9:00',
+    'Friday after 9 → Monday',
+  );
   assert.equal(next('mon,thu', mon, mon), '2026-11-12 9:00');
   assert.equal(next('weekly', mon, mon), '2026-11-16 9:00');
   assert.equal(next('every 2 weeks', mon, at(2026, 11, 17)), '2026-11-23 9:00');
   assert.equal(next('every 3 days', mon, at(2026, 11, 10)), '2026-11-12 9:00');
-  assert.equal(S.nextOccurrence(S.parseRepeat('every 2 hours').rule, mon, mon + 5 * 36e5), mon + 6 * 36e5);
+  assert.equal(
+    S.nextOccurrence(S.parseRepeat('every 2 hours').rule, mon, mon + 5 * 36e5),
+    mon + 6 * 36e5,
+  );
   // Daylight saving ends 1 Nov 2026 in New York: 9:00 stays 9:00 (a fixed 24 h step would give 8:00).
-  assert.equal(next('daily', at(2026, 10, 31), at(2026, 10, 31)), '2026-11-1 9:00', 'across the clock change');
-  assert.equal(next('daily', at(2026, 3, 7), at(2026, 3, 7, 10)), '2026-3-8 9:00', 'across the spring change');
+  assert.equal(
+    next('daily', at(2026, 10, 31), at(2026, 10, 31)),
+    '2026-11-1 9:00',
+    'across the clock change',
+  );
+  assert.equal(
+    next('daily', at(2026, 3, 7), at(2026, 3, 7, 10)),
+    '2026-3-8 9:00',
+    'across the spring change',
+  );
   // Monthly on the 31st: clamps in short months, comes back to the 31st after.
   const jan31 = at(2027, 1, 31);
   assert.equal(next('monthly', jan31, jan31), '2027-2-28 9:00');
@@ -79,10 +107,17 @@ const local = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${d.g
   const r = await S.addCommitment('Drink water', start, 'reminder', 'every 2 hours');
   assert.equal(r.repeat, 'every 2 hours');
   let fired = await S.takeDueReminders();
-  assert.deepEqual(fired.map((c) => c.id), [r.id], 'fires');
+  assert.deepEqual(
+    fired.map((c) => c.id),
+    [r.id],
+    'fires',
+  );
   assert.equal(fired[0].next, start + 2 * H, 'reports where it moved on to');
   let c = S.openCommitments().find((x) => x.id === r.id);
-  assert.ok(c && c.status === 'open' && c.due === start + 2 * H && !c.remindedAt, 'still open, at its next time');
+  assert.ok(
+    c && c.status === 'open' && c.due === start + 2 * H && !c.remindedAt,
+    'still open, at its next time',
+  );
   assert.equal(S.nextDue(), start + 2 * H, 'the timer sleeps until then');
   // Asleep for 9 hours: it fires once, not four times, and moves past now.
   fired = await S.takeDueReminders(start + 9 * H);
@@ -94,12 +129,24 @@ const local = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${d.g
   assert.ok(!S.openCommitments().some((x) => x.id === r.id), 'dropped ends the series');
 
   // A repeating commitment: nudged once, moves on when done; skipped days catch up and nudge again.
-  const mon9 = at(2026, 11, 9), now0 = mon9 + 60e3;
+  const mon9 = at(2026, 11, 9),
+    now0 = mon9 + 60e3;
   const g = await S.addCommitment('Gym', mon9, 'commitment', 'weekdays');
   fired = await S.takeDueReminders(now0);
-  assert.deepEqual(fired.map((x) => x.id), [g.id]);
-  assert.equal((await S.takeDueReminders(now0 + 60e3)).length, 0, 'not nagged twice for the same time');
-  assert.equal(S.nextDue(), at(2026, 11, 10), 'wakes again at the next time if it is still not done');
+  assert.deepEqual(
+    fired.map((x) => x.id),
+    [g.id],
+  );
+  assert.equal(
+    (await S.takeDueReminders(now0 + 60e3)).length,
+    0,
+    'not nagged twice for the same time',
+  );
+  assert.equal(
+    S.nextDue(),
+    at(2026, 11, 10),
+    'wakes again at the next time if it is still not done',
+  );
   // Not done Monday or Tuesday; on Wednesday at 10 it catches up to Wednesday 9:00 and nudges again.
   fired = await S.takeDueReminders(at(2026, 11, 11, 10));
   assert.equal(fired.length, 1);
@@ -111,7 +158,9 @@ const local = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${d.g
   assert.equal(done.status, 'open');
   assert.equal(local(done.due), '2026-11-12 9:00');
   assert.equal(done.timesDone, 1);
-  const saved = JSON.parse(fs.readFileSync(path.join(S.DIR, 'memory.json'), 'utf8')).commitments.find((x) => x.id === g.id);
+  const saved = JSON.parse(
+    fs.readFileSync(path.join(S.DIR, 'memory.json'), 'utf8'),
+  ).commitments.find((x) => x.id === g.id);
   assert.ok(!('advanced' in saved), 'the result flag is not written to disk');
   // Done early (Thursday's, ticked off on Wednesday night) → Friday, not Thursday again.
   const early = await S.updateCommitment(g.id, { status: 'done', now: at(2026, 11, 11, 22) });
@@ -134,7 +183,10 @@ const local = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${d.g
   // Plain one-off reminders behave as before.
   const one = await S.addCommitment('One-off', Date.now() - 1000, 'reminder');
   await S.takeDueReminders();
-  assert.ok(!S.openCommitments().some((x) => x.id === one.id), 'a one-off reminder still clears itself');
+  assert.ok(
+    !S.openCommitments().some((x) => x.id === one.id),
+    'a one-off reminder still clears itself',
+  );
   await S.flushWrites();
   console.log('repeat series tests: passed');
 }

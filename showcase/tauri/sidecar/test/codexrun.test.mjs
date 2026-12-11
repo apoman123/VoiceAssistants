@@ -22,25 +22,64 @@ let model = 'gpt-5.5';
 const events = [];
 let onEnd = null;
 const mgr = createAgents({
-  fork, root: agentsRoot(), userName: 'Ken', home: tmp, runner: fileURLToPath(new URL('../agentrun.mjs', import.meta.url)), safety: { checkRead, checkWrite, checkOpen },
-  config: { model: async () => ({ provider: 'codex', model, route: 'codex', codex: { bin: process.execPath, args: [fake] } }), creds: async () => ({}), allowActions: () => true, image: () => null, open: async () => {}, reveal: async () => {} },
-  ui: ({ e }) => { events.push(e); if (e.type === 'done' || e.type === 'fail' || e.type === 'gone') onEnd?.(e); },
+  fork,
+  root: agentsRoot(),
+  userName: 'Ken',
+  home: tmp,
+  runner: fileURLToPath(new URL('../agentrun.mjs', import.meta.url)),
+  safety: { checkRead, checkWrite, checkOpen },
+  config: {
+    model: async () => ({
+      provider: 'codex',
+      model,
+      route: 'codex',
+      codex: { bin: process.execPath, args: [fake] },
+    }),
+    creds: async () => ({}),
+    allowActions: () => true,
+    image: () => null,
+    open: async () => {},
+    reveal: async () => {},
+  },
+  ui: ({ e }) => {
+    events.push(e);
+    if (e.type === 'done' || e.type === 'fail' || e.type === 'gone') onEnd?.(e);
+  },
 });
-const ended = () => new Promise((resolve, reject) => {
-  const t = setTimeout(() => reject(new Error(`no result in 20 s: ${JSON.stringify(events.map((e) => e.type))}`)), 20_000);
-  onEnd = (e) => { clearTimeout(t); onEnd = null; resolve(e); };
-});
-const codexLog = () => fs.readFileSync(process.env.FAKE_CODEX_LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+const ended = () =>
+  new Promise((resolve, reject) => {
+    const t = setTimeout(
+      () => reject(new Error(`no result in 20 s: ${JSON.stringify(events.map((e) => e.type))}`)),
+      20_000,
+    );
+    onEnd = (e) => {
+      clearTimeout(t);
+      onEnd = null;
+      resolve(e);
+    };
+  });
+const codexLog = () =>
+  fs
+    .readFileSync(process.env.FAKE_CODEX_LOG, 'utf8')
+    .trim()
+    .split('\n')
+    .map((l) => JSON.parse(l));
 
 // Done: it plans, writes through our write_file (safety.mjs), and finishes through our finish tool.
 let done = ended();
 const a = await mgr.start({ type: 'maker', title: 'A note', brief: 'Write a short note.' });
 let end = await done;
 assert.equal(end.type, 'done', end.agent.reason);
-assert.ok(events.some((e) => e.type === 'update' && e.agent.step === 'Writing the note'), 'its plan line reached the row');
+assert.ok(
+  events.some((e) => e.type === 'update' && e.agent.step === 'Writing the note'),
+  'its plan line reached the row',
+);
 assert.equal(fs.readFileSync(path.join(a.dir, 'files', 'note.md'), 'utf8'), '# Hi\n');
 assert.equal(end.agent.result.outcome, 'Wrote a short note.');
-assert.deepEqual(end.agent.result.files.map((f) => f.rel), ['files/note.md']);
+assert.deepEqual(
+  end.agent.result.files.map((f) => f.rel),
+  ['files/note.md'],
+);
 const state = JSON.parse(fs.readFileSync(path.join(a.dir, '.agent.json'), 'utf8'));
 assert.deepEqual(state.tokens, { in: 1200, out: 80 });
 const log = codexLog();
@@ -48,21 +87,51 @@ const { argv } = log[0];
 // How it was run: headless JSON, our model, in its folder, Codex's own shell off. A maker (the Builder's type) with
 // actions allowed can write, but only in its own folder: workspace-write with -C its folder, no /tmp, no $TMPDIR and
 // no network.
-const CONFINED = ['sandbox_workspace_write.exclude_slash_tmp=true', 'sandbox_workspace_write.exclude_tmpdir_env_var=true', 'sandbox_workspace_write.network_access=false', 'sandbox_workspace_write.writable_roots=[]'];
+const CONFINED = [
+  'sandbox_workspace_write.exclude_slash_tmp=true',
+  'sandbox_workspace_write.exclude_tmpdir_env_var=true',
+  'sandbox_workspace_write.network_access=false',
+  'sandbox_workspace_write.writable_roots=[]',
+];
 assert.deepEqual(argv.slice(0, 2), ['exec', '--json']);
 assert.equal(argv[argv.indexOf('-m') + 1], 'gpt-5.5');
 assert.equal(argv[argv.indexOf('-C') + 1], a.dir);
-assert.equal(argv[argv.indexOf('--sandbox') + 1], 'workspace-write', 'a maker gets the write sandbox');
+assert.equal(
+  argv[argv.indexOf('--sandbox') + 1],
+  'workspace-write',
+  'a maker gets the write sandbox',
+);
 for (const c of CONFINED) assert.ok(argv.includes(c), `confined to its folder: ${c}`);
 assert.ok(argv.includes('--skip-git-repo-check'));
 // Every Codex built-in that could reach files, commands, the web or other apps is switched off, and only those.
 assert.deepEqual(argv.filter((x) => x.startsWith('features.')).sort(), [
-  'features.apps=false', 'features.browser_use=false', 'features.computer_use=false', 'features.image_generation=false',
-  'features.multi_agent=false', 'features.plugins=false', 'features.shell_tool=false',
-  'features.tool_search_always_defer_mcp_tools=false', 'features.unified_exec=false', 'features.view_image=false',
+  'features.apps=false',
+  'features.browser_use=false',
+  'features.computer_use=false',
+  'features.image_generation=false',
+  'features.multi_agent=false',
+  'features.plugins=false',
+  'features.shell_tool=false',
+  'features.tool_search_always_defer_mcp_tools=false',
+  'features.unified_exec=false',
+  'features.view_image=false',
 ]);
 assert.ok(argv.includes('web_search="disabled"'));
-assert.deepEqual([...log[1].tools].sort(), ['finish', 'list_files', 'plan', 'read_file', 'run_command', 'search_files', 'web_fetch', 'web_search', 'write_file'], 'only its own tools, plus plan and finish');
+assert.deepEqual(
+  [...log[1].tools].sort(),
+  [
+    'finish',
+    'list_files',
+    'plan',
+    'read_file',
+    'run_command',
+    'search_files',
+    'web_fetch',
+    'web_search',
+    'write_file',
+  ],
+  'only its own tools, plus plan and finish',
+);
 assert.match(log[1].input, /Brief from Ken:\nWrite a short note\./);
 assert.ok(log[1].input.includes(`Your folder is ${a.dir}.`), 'our agent prompt goes in');
 assert.equal(log[2].write.isError, undefined, 'write_file worked');
@@ -85,17 +154,37 @@ assert.equal(log[2].write.isError, undefined, 'write_file worked');
   process.env.FAKE_CODEX_GO = path.join(tmp, 'go');
   done = ended();
   await mgr.start({ type: 'maker', title: 'Two turns', brief: 'Write a short note.' });
-  await new Promise((resolve) => { const t = setInterval(() => { if (events.some((e) => e.type === 'update' && e.agent.step === 'First turn')) { clearInterval(t); resolve(); } }, 50); });
+  await new Promise((resolve) => {
+    const t = setInterval(() => {
+      if (events.some((e) => e.type === 'update' && e.agent.step === 'First turn')) {
+        clearInterval(t);
+        resolve();
+      }
+    }, 50);
+  });
   mgr.setAllow(false);
   await new Promise((r) => setTimeout(r, 200)); // the worker has the message before the turn ends
   fs.writeFileSync(process.env.FAKE_CODEX_GO, '');
   end = await done;
   assert.equal(end.type, 'done', end.agent.reason);
-  const runs = codexLog().filter((l) => l.argv).map((l) => l.argv);
+  const runs = codexLog()
+    .filter((l) => l.argv)
+    .map((l) => l.argv);
   assert.equal(runs.length, 2, 'two codex turns');
-  assert.equal(runs[0][runs[0].indexOf('--sandbox') + 1], 'workspace-write', 'the first turn could write');
-  assert.equal(runs[1][runs[1].indexOf('--sandbox') + 1], 'read-only', 'after actions were turned off: read-only');
-  assert.ok(!runs[1].some((x) => x.startsWith('sandbox_workspace_write.')), 'and nothing about writing');
+  assert.equal(
+    runs[0][runs[0].indexOf('--sandbox') + 1],
+    'workspace-write',
+    'the first turn could write',
+  );
+  assert.equal(
+    runs[1][runs[1].indexOf('--sandbox') + 1],
+    'read-only',
+    'after actions were turned off: read-only',
+  );
+  assert.ok(
+    !runs[1].some((x) => x.startsWith('sandbox_workspace_write.')),
+    'and nothing about writing',
+  );
   mgr.setAllow(true);
   delete process.env.FAKE_CODEX_GO;
 }
@@ -115,7 +204,14 @@ fs.rmSync(process.env.FAKE_CODEX_LOG);
 model = 'gpt-slow';
 done = ended();
 const c = await mgr.start({ type: 'maker', title: 'Slow job', brief: 'Take your time.' });
-await new Promise((resolve) => { const t = setInterval(() => { if (events.some((e) => e.type === 'update' && e.agent.step === 'Working for a long time')) { clearInterval(t); resolve(); } }, 50); });
+await new Promise((resolve) => {
+  const t = setInterval(() => {
+    if (events.some((e) => e.type === 'update' && e.agent.step === 'Working for a long time')) {
+      clearInterval(t);
+      resolve();
+    }
+  }, 50);
+});
 const { pid } = codexLog()[0];
 mgr.stop(c.id);
 end = await done;
@@ -128,14 +224,28 @@ if (process.platform !== 'win32') {
 }
 
 // The engine's availability on the Subagents page: missing, signed out, ready.
-assert.deepEqual(await probeCodex({ bin: path.join(tmp, 'no-codex-here') }), { ok: false, reason: 'Codex CLI not found. Install it: npm i -g @openai/codex' });
+assert.deepEqual(await probeCodex({ bin: path.join(tmp, 'no-codex-here') }), {
+  ok: false,
+  reason: 'Codex CLI not found. Install it: npm i -g @openai/codex',
+});
 process.env.FAKE_CODEX_SIGNED_OUT = '1';
-assert.deepEqual(await probeCodex({ bin: process.execPath, args: [fake] }), { ok: false, reason: 'Codex is signed out. Run codex login in a terminal.' });
+assert.deepEqual(await probeCodex({ bin: process.execPath, args: [fake] }), {
+  ok: false,
+  reason: 'Codex is signed out. Run codex login in a terminal.',
+});
 delete process.env.FAKE_CODEX_SIGNED_OUT;
 // Ready: the models offered are the ones this account's catalog lists (codex debug models, visibility "list"), in
 // its order; hidden ones aren't offered.
 const ready = await probeCodex({ bin: process.execPath, args: [fake] });
-assert.deepEqual(ready, { ok: true, version: '0.155.1', models: [{ id: 'gpt-6-astra', name: 'GPT-6-Astra' }, { id: 'gpt-5.6-sol', name: 'GPT-5.6-Sol' }, { id: 'gpt-5.5', name: 'GPT-5.5' }] });
+assert.deepEqual(ready, {
+  ok: true,
+  version: '0.155.1',
+  models: [
+    { id: 'gpt-6-astra', name: 'GPT-6-Astra' },
+    { id: 'gpt-5.6-sol', name: 'GPT-5.6-Sol' },
+    { id: 'gpt-5.5', name: 'GPT-5.5' },
+  ],
+});
 assert.deepEqual(codexModels(ready), ready.models);
 // No catalog from this Codex: the built-in list, which leaves out gpt-5.5 (not on every account).
 process.env.FAKE_CODEX_NO_MODELS = '1';
