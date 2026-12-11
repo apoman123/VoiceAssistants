@@ -19,8 +19,8 @@
     "coverage": "c8 --all --src . --exclude \"test/**\" --exclude \"bench/**\" --exclude \"node_modules/**\" --exclude \"beats/**\" --exclude \"dist/**\" --reporter=text-summary --reporter=json-summary node test/run.mjs"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.321",
-    "@google/genai": "3.6.1",
+    "@anthropic-ai/claude-agent-sdk": "0.3.339",
+    "@google/genai": "3.8.0",
     "@kenkaiiii/gg-agent": "5.108.0",
     "@kenkaiiii/gg-ai": "5.108.0",
     "@kenkaiiii/gg-core": "5.108.0",
