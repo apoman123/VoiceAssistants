@@ -26,7 +26,13 @@ cd .. && ./build.sh dev                 # web files + sidecar + debug `cargo bui
 ./build.sh                              # release bundle for this OS (signs on macOS if a Developer ID is in the keychain)
 ```
 
-There is no linter configured yet.
+There is no ESLint ruleset yet. Formatting is enforced with Prettier (config in the
+repo-root `.prettierrc.json`, ignores in `.prettierignore`): from `showcase/tauri/sidecar`,
+`npm run format` rewrites first-party JS (sidecar modules, tests, `showcase/jarvis`,
+`showcase/panel`, `showcase/onboarding`) and `npm run format:check` verifies it (the
+check CI can run). Style: 2-space indent, single quotes, semicolons, trailing commas,
+100-column width (a deliberate deviation from the 80-column Google limit: the dense
+regexes here do not wrap meaningfully). See `docs/CODE_QUALITY_PLAN.md`.
 
 Releases: bump the version in `tauri.conf.json`, `Cargo.toml` and `Cargo.lock`, then push a matching `v*` tag (or run
 `.github/workflows/release.yml` by hand). It builds a macOS DMG (Apple silicon and Intel), an unsigned Windows installer

@@ -1,0 +1,6 @@
+# Ignore patterns for `npm run format` / `format:check` (cwd = this folder).
+node_modules/
+dist/
+coverage/
+beats/
+package-lock.json

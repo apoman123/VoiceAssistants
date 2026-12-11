@@ -1,0 +1,20 @@
+# Dependencies and build output
+node_modules/
+dist/
+target/
+coverage/
+
+# Generated / binary / vendor content
+slides/
+docs/art/
+*.pcm
+*.gif
+*.png
+*.ico
+*.icns
+*.tiff
+package-lock.json
+Cargo.lock
+
+# Upstream deck assets
+showcase/tauri/sidecar/beats/
