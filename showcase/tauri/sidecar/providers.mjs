@@ -13,6 +13,7 @@ import path from 'node:path';
 
 // Its folder (~/.gg) is made first: since data moved to ~/Jarvis nothing else makes it, and saving a key on a fresh
 // install failed on the lock file beside auth.json (E30, #121, #123).
+/** AuthStorage for `file`, making its folder first. */
 export function openAuth(file) {
   const auth = new AuthStorage(file);
   mkdirSync(path.dirname(auth.path), { recursive: true });

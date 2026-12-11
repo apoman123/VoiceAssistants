@@ -30,11 +30,13 @@
   // audio. Placed in time by how much of the reply has played (pauses for tools don't count) and how fast it talks.
   const feels = new Map();
   let sched = []; // the reply's chunks: [start, duration]
+  /** Marks a reply as over, keeping the set bounded. */
   const isOver = (x) => {
     over.add(x);
     if (over.size > 20) over.delete(over.values().next().value);
   };
 
+  /** The shared AudioContext, created with its meter chain on first use. */
   const ctx = () => {
     if (!ac) {
       // Fish sends 44.1 kHz; a context at the same rate avoids resampling every chunk (older WebKit can't set it).
@@ -55,6 +57,7 @@
     return ac;
   };
 
+  /** Decodes base64 16-bit mono PCM into an AudioBuffer at the given rate. */
   const pcm = (b64, rate) => {
     const raw = atob(b64),
       n = raw.length >> 1,
@@ -69,6 +72,7 @@
     return b;
   };
 
+  /** Stops playback at once, fading the output out over 40 ms. */
   const stop = () => {
     if (id) isOver(id);
     id = null;
@@ -89,6 +93,7 @@
     }
   };
 
+  /** Schedules one PCM chunk to play after the last, cushioned against late arrivals. */
   const play = (m) => {
     const a = ctx();
     if (m.id !== id) {
@@ -129,6 +134,7 @@
   };
 
   R.voiceOut = {
+    /** Routes one voice message: stop, feel, end, or an audio chunk. */
     handle(m) {
       if (m.stop) return stop();
       if ('feel' in m) {
@@ -148,10 +154,13 @@
       }
       if (m.pcm) play(m);
     },
+    /** Whether a reply is still sounding. */
     playing: () =>
       !!ac && ac.state === 'running' && live.length > 0 && ac.currentTime < endAt + 0.05,
+    /** How fast the voice talks (characters per second), learned from whole replies. */
     cps: () => rate,
     // The feeling in what's being said right now (null: none, or nothing playing).
+    /** The feeling of the part of the reply being said right now, or null. */
     feel() {
       const list = feels.get(id);
       if (!list || !this.playing()) return null;
@@ -169,12 +178,15 @@
       }
       return f;
     },
+    /** The current cushion before a reply's first chunk. */
     lead: () => lead,
     // That reply has nothing left to play: its end arrived (or it was stopped), and nothing is still sounding.
+    /** Whether that reply has nothing left to play. */
     finished(rid) {
       return !this.playing() && (!rid || over.has(rid));
     },
     // Smoothed RMS, roughly 0 (quiet) to 1 (loud speech).
+    /** The smoothed loudness of the playing voice, roughly 0 to 1. */
     level() {
       if (!this.playing()) return (lv = 0);
       meter.getFloatTimeDomainData(buf);
@@ -185,6 +197,7 @@
     },
     // The voice itself as it plays: the analyser's latest window of samples (-1..1), or null when silent. Shared
     // buffer, read it before the next call. For drawing a true waveform of what's being said (notch.js).
+    /** The analyser's latest window of samples, or null when silent. */
     samples() {
       if (!this.playing()) return null;
       meter.getFloatTimeDomainData(buf);
@@ -193,6 +206,7 @@
     stop,
     // Make the audio context ahead of the first reply (host.js calls it when a request starts), so the first
     // chunk doesn't pay for creating it.
+    /** Creates the audio context ahead of the first reply. */
     warm() {
       try {
         ctx();

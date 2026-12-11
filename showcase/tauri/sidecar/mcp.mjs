@@ -13,7 +13,9 @@ import { DIR, readJson, writeJson } from './store.mjs';
 
 export const SECRET_MARK = '@jarvis-secret'; // an env or header value kept in the secret store
 // The mark saved before the rename: still read as one, so kept keys keep working.
+/** True for the secret mark (the current one or the pre-rename one). */
 export const isSecretMark = (v) => v === SECRET_MARK || v === '@roamies-secret';
+/** The tool-name prefix Claude Code gives a server's tools. */
 const PREFIX = (server) => `mcp__${server}__`;
 
 /** Where other apps keep their MCP lists: GG Coder's, and Claude Desktop's. */
@@ -65,6 +67,7 @@ export function toConfig(name, e = {}) {
 export const whereOf = (e) => (e.url ? e.url : [e.command, ...(e.args ?? [])].join(' '));
 
 // manager: gg's MCPClientManager (a fake in tests). secrets: { get, set, delete } from secrets.mjs.
+/** The saved MCP servers, their connections, and the tools they expose. */
 export function createMcp({
   file = path.join(DIR, 'mcp.json'),
   secrets,
@@ -76,16 +79,21 @@ export function createMcp({
   const live = new Map(); // name → { ok, tools, error, requiresAuth, needsKey }
   let mgr = manager,
     started = null;
+  /** The gg MCPClientManager, loaded on first need. */
   const getManager = async () => (mgr ??= await loadManager());
+  /** The saved mcp.json, or an empty one. */
   const read = () => {
     const j = readJson(file, { backup: true });
     return j && typeof j.mcpServers === 'object' && j.mcpServers ? j : { mcpServers: {} };
   };
+  /** Saves mcp.json (with backup). */
   const write = (j) => writeJson(file, j, { backup: true });
+  /** The secret-store name for one of a server's env or header values. */
   const secretName = (server, key) =>
     `mcp-${createHash('sha256').update(`${server}\0${key}`).digest('hex').slice(0, 16)}`;
 
   // The entry with its kept secrets filled in; `missing` names the ones the store doesn't have.
+  /** The entry with its kept secrets filled in, plus the ones missing. */
   async function resolved(name, entry) {
     const cfg = toConfig(name, entry),
       missing = [];
@@ -99,6 +107,7 @@ export function createMcp({
     }
     return { cfg, missing };
   }
+  /** Connects one server (or drops it when disabled) and records how it went. */
   async function connect(name, entry) {
     const m = await getManager();
     if (live.has(name)) await m.disconnect(name).catch(() => {});
@@ -199,6 +208,7 @@ export function createMcp({
     return connect(name, entry);
   }
 
+  /** Removes a server, its kept secrets and its connection. */
   async function remove(name) {
     const j = read(),
       e = j.mcpServers[name];
@@ -214,6 +224,7 @@ export function createMcp({
     return true;
   }
 
+  /** Turns a server on or off, connecting or disconnecting it. */
   async function setEnabled(name, on) {
     const j = read(),
       e = j.mcpServers[name];
@@ -354,6 +365,7 @@ export function createMcp({
 }
 
 // gg's client, loaded only when a connection is first needed.
+/** gg's MCPClientManager, loaded only when a connection is first needed. */
 async function defaultManager() {
   const { MCPClientManager } = await import('@kenkaiiii/ggcoder/mcp');
   return new MCPClientManager();
@@ -363,7 +375,9 @@ async function defaultManager() {
 // A fixed set (never one tool per server), so the tool list, and with it the prompt cache and the Claude Code
 // bridge, stays the same whatever is connected. ask: the input bubble (the chat input); keys typed there go
 // straight to the secret store and never into the conversation.
+/** The string cut to n characters with an ellipsis. */
 const clipText = (s, n) => (s.length > n ? `${s.slice(0, n)}…` : s);
+/** The chat's fixed tools for managing and calling MCP connections. */
 export function createMcpTools({
   mcp,
   ask,
@@ -375,12 +389,14 @@ export function createMcpTools({
   keyStore = 'secret store',
   checkCall,
 }) {
+  /** Asks the user yes/no, unless Allow prompts are skipped and it is not always asked. */
   const confirm = async (question, ctx, always = false) => {
     if (!always && skipAllow()) return true;
     return isYes(
       await ask({ placeholder: question, choices: ['Allow', "Don't allow"] }, ctx?.signal),
     );
   };
+  /** Asks for a key in the masked input bubble and returns it. */
   const askKey = async (label, server, ctx) => {
     const v = await ask(
       {

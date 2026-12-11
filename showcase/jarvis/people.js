@@ -14,6 +14,7 @@
 // mouths for that size.
 (() => {
   const R = window.Jarvis;
+  /** Clamps v to the range [a, b]. */
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
   const LV = {
     h: 1,
@@ -894,6 +895,7 @@
   };
 
   // A grid of levels around the figure. -1 is empty; fig marks the figure itself (outlined).
+  /** A grid of levels around the figure; -1 is empty, fig marks figure cells. */
   const grid = (x0, y0, w, h) => ({
     x0,
     y0,
@@ -902,11 +904,13 @@
     lv: new Int8Array(w * h).fill(-1),
     fig: new Uint8Array(w * h),
   });
+  /** The grid index of cell (gx, gy), or -1 when outside. */
   const at = (G, gx, gy) => {
     const x = gx - G.x0,
       y = gy - G.y0;
     return x < 0 || y < 0 || x >= G.w || y >= G.h ? -1 : y * G.w + x;
   };
+  /** Sets a cell's level; fig marks it as part of the figure. */
   const set = (G, gx, gy, l, fig = 0) => {
     const i = at(G, gx, gy);
     if (i >= 0) {
@@ -914,23 +918,27 @@
       if (fig) G.fig[i] = 1;
     }
   };
+  /** A cell's level, or -1 when outside. */
   const get = (G, gx, gy) => {
     const i = at(G, gx, gy);
     return i < 0 ? -1 : G.lv[i];
   };
   // Stamps rows of '0'-'4' ('.' leaves the cell) with their top-left at (gx, gy), or mirrored with their top-right there.
+  /** Stamps rows of '0'-'4' at (gx, gy), mirrored or not; '.' leaves the cell. */
   const stamp = (G, rows, gx, gy, mirror = false) =>
     rows.forEach((row, j) => {
       for (let i = 0; i < row.length; i++)
         if (row[i] !== '.') set(G, mirror ? gx - i : gx + i, gy + j, +row[i]);
     });
   // Dark cells all round the figure: anything empty next to a figure cell (not along the faded bottom).
+  /** Fills empty cells next to the figure with the darkest level. */
   function outline(G, ok) {
     const out = [];
     for (let y = 0; y < G.h; y++)
       for (let x = 0; x < G.w; x++) {
         const i = y * G.w + x;
         if (G.lv[i] >= 0) continue;
+        /** Whether a figure cell sits at this offset from (x, y). */
         const n = (dx, dy) => {
           const xx = x + dx,
             yy = y + dy;
@@ -940,6 +948,7 @@
       }
     for (const i of out) G.lv[i] = 0;
   }
+  /** Writes every lit cell of the grid through the kit's put. */
   const flush = (k, G) => {
     for (let y = 0; y < G.h; y++)
       for (let x = 0; x < G.w; x++) {
@@ -947,6 +956,7 @@
         if (l >= 0) k.put(G.x0 + x, G.y0 + y, l);
       }
   };
+  /** One step of a damped spring toward want, kept in st. */
   const spring = (st, want, k, c) => {
     const s = (st.swing ??= { x: 0, v: 0 }),
       dt = Math.min(0.05, st.dt ?? 0.016);
@@ -955,8 +965,10 @@
     return s.x;
   };
 
+  /** The look and drawing methods for one character. */
   const person = (who) => ({
     // Talking: the real voice when it's playing, else a made-up level while it talks.
+    /** The mouth level right now: the real voice, else a made-up one while talking. */
     level(st) {
       if (st.mode === 'talk' && st.voice != null) return clamp(st.voice * 1.4, 0, 1);
       if (st.mode === 'talk')
@@ -964,10 +976,12 @@
       return 0;
     },
     // The body: cx, cy (cells) the body point, rad its radius in cells. k: { put, L, th }.
+    /** Draws the body at (cx, cy); rad is its radius in cells. */
     body(k, cx, cy, rad, st) {
       flush(k, this.draw(k, Math.round(cx), Math.round(cy), st, rad >= 9 ? 'L' : 'S'));
     },
     // Pointer form: a pixel arrow tip at the hotspot (hx, hy), the head beside it.
+    /** Draws the pointer form: an arrow tip at the hotspot, the head beside it. */
     cursor(k, cx, cy, hx, hy, st) {
       const G = this.draw(k, cx + 2, cy + 2, st, 'X');
       const ARROW = ['4', '44', '444', '4444', '44', '.4'];
@@ -978,6 +992,7 @@
       flush(k, G);
     },
 
+    /** Composes one frame of the character into a grid of levels. */
     draw(k, cx, cy, st, size) {
       const a = ART[who][size],
         t = st.t,
@@ -1028,6 +1043,7 @@
       return G;
     },
 
+    /** Draws the eyes, brows, blush and mouth over the body grid. */
     face(c) {
       const { G, a, x, y, st, size, lvl } = c;
       const lx = Math.round(clamp(st.look[0], -1, 1) * (size === 'L' ? 1.2 : 0.6)),
@@ -1102,6 +1118,7 @@
       stamp(G, M, x + lx - Math.floor((M[0].length - 1) / 2), y + a.mouth + Math.max(0, ly));
     },
 
+    /** Draws the over-layer bits, the earring and the sleeping z. */
     extra(c) {
       const { G, a, x, y, st, t, size } = c;
       for (const [j, i, str, both] of a.over ?? [])

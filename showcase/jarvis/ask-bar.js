@@ -12,6 +12,7 @@
     BELOW = 8,
     BEHIND = 8;
   // Where its top-left goes for a cursor [x, y], its size [w, h] and the room it may use { l, t, r, b }.
+  /** Where the bar's top-left goes for a cursor, its size and the room it may use. */
   R.askBarPlace = (cursor, size, bounds) => {
     const [cx, cy] = cursor,
       [w, h] = size;
@@ -71,6 +72,7 @@
     cursor = null,
     openedAt = 0,
     cb = {};
+  /** The screen area the bar may use, inset from the safe area. */
   const bounds = () => {
     const S = R.safe ?? { top: 0, right: 0, bottom: 0, left: 0 };
     return {
@@ -80,17 +82,22 @@
       b: innerHeight - S.bottom - 8,
     };
   };
+  /** Moves the bar to a point. */
   const put = (p) => {
     at = p;
     el.style.transform = `translate(${p[0]}px, ${p[1]}px)`;
   };
+  /** Whether a point is inside the bar. */
   const over = (x, y) => x >= at[0] && x <= at[0] + size[0] && y >= at[1] && y <= at[1] + size[1];
   // It holds still while the cursor is on it (so it can be clicked); else it's beside the cursor.
+  /** Whether the bar holds still instead of following the cursor. */
   const held = () => !cursor || over(cursor[0], cursor[1]);
+  /** Re-places the bar beside the cursor when it isn't held. */
   const follow = () => {
     if (!held()) put(R.askBarPlace(cursor, size, bounds()));
   };
   // One line, growing to five as you type (then it scrolls).
+  /** Grows the field from one line to five and keeps it on screen. */
   const fit = () => {
     ta.style.height = `${LINE}px`;
     const full = ta.scrollHeight;
@@ -106,6 +113,7 @@
       ]);
     else follow();
   };
+  /** Creates the bar's DOM and wires its input, blur and pointer handlers. */
   const build = () => {
     el = document.createElement('div');
     el.className = 'ab';
@@ -148,12 +156,15 @@
   };
 
   const api = {
+    /** Whether the bar is open. */
     get isOpen() {
       return on;
     },
+    /** What's typed in the field now. */
     get value() {
       return ta ? ta.value : '';
     },
+    /** Shows the bar at the cursor, ready for the keys. */
     open({
       placeholder = '',
       value = '',
@@ -184,10 +195,12 @@
       return api;
     },
     // The cursor moved (every sample the host gets).
+    /** Takes a cursor sample and follows it while open. */
     ptr(x, y) {
       cursor = [x, y];
       if (on) follow();
     },
+    /** Gives the field the keys, selecting a restored draft once. */
     focus() {
       if (!on) return;
       ta.focus({ preventScroll: true });
@@ -196,6 +209,7 @@
         ta.select();
       }
     },
+    /** Hides the bar, keeping what was typed for next time. */
     close() {
       if (!el || !on) return;
       on = false;
@@ -207,7 +221,9 @@
     },
   };
   R.askBar = api;
+  /** Whether the cursor is over the open bar. */
   R.askBarHit = (x, y) => on && over(x, y);
   // Where it is, as [x, y, w, h] (null when closed): part of the window's click shape on Linux (host.js).
+  /** Where the bar is as [x, y, w, h], or null when closed. */
   R.askBarRect = () => (on ? [at[0], at[1], size[0], size[1]] : null);
 })();

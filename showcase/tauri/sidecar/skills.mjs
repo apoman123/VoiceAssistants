@@ -26,6 +26,7 @@ export const slugOf = (name) =>
     .slice(0, 48)
     .replace(/-+$/, '');
 
+/** The string on one line, cut to n characters. */
 const oneLine = (s, n) =>
   String(s ?? '')
     .replace(/\s+/g, ' ')
@@ -60,18 +61,23 @@ export function parseSkillFile(text, fallback = '') {
     steps: String(m ? m[2] : text).trim(),
   };
 }
+/** A skill as SKILL.md text: front matter plus steps. */
 export const skillText = ({ name, description, steps }) =>
   `---\nname: ${JSON.stringify(oneLine(name, 60))}\ndescription: ${JSON.stringify(oneLine(description, MAX_DESC))}\n---\n\n${String(steps).trim()}\n`;
 
+/** The SKILL.md path of a skill folder. */
 const fileOf = (slug) => path.join(SKILLS_DIR, slug, 'SKILL.md');
 // Read-only skills from the second brain's <agents>/skills (secondbrain.mjs): listed after the user's own, all of them
 // (MAX_SKILLS caps only their own), by folder name; one with the same slug as their own is hidden. Never saved over or
 // removed here.
 // The folder, or a function giving it (the second brain's locations are looked at again when they change).
+/** The extra (second brain) skills folder, or a function giving it. */
 let extraOf = () => '';
+/** Points the extra (second brain) skills folder at a path or a getter. */
 export const setExtraSkillsDir = (dir) => {
   extraOf = typeof dir === 'function' ? dir : () => (dir ? String(dir) : '');
 };
+/** The user's own skills, newest change first. */
 function ownSkills() {
   let names = [];
   try {
@@ -97,6 +103,7 @@ function ownSkills() {
   }
   return out.sort((a, b) => b.updatedAt - a.updatedAt);
 }
+/** The second brain's skills, skipping slugs already used. */
 function extraSkills(skip) {
   const extraDir = extraOf() || '';
   if (!extraDir) return [];
@@ -133,14 +140,17 @@ export function listSkills() {
   const own = ownSkills().slice(0, MAX_SKILLS);
   return [...own, ...extraSkills(new Set(own.map((s) => s.slug)))];
 }
+/** The listed skill with this slug, or null. */
 const findSkill = (slug) => listSkills().find((s) => s.slug === slug) ?? null;
 // A name that could lead out of a skills folder ('..', a slash, a hidden folder) is never a skill.
+/** True for a name that could lead out of a skills folder. */
 const badName = (name) => {
   const n = String(name ?? '').trim();
   return !n || n.startsWith('.') || /[/\\]|\.\./.test(n);
 };
 // The second brain's <skills>/<name>/SKILL.md by its folder name, found even when the index leaves it out: inside the
 // folder, a file, not too big, and nothing checkRead refuses. → { slug, path, readonly } or null.
+/** The second brain's SKILL.md by folder name, screened; null when there isn't one. */
 function extraByFolder(name) {
   const dir = extraOf() || '',
     folder = String(name ?? '').trim();
@@ -158,6 +168,7 @@ function extraByFolder(name) {
   return { slug: folder, path: file, readonly: true };
 }
 // Where a skill is: their own of that slug, else the second brain's folder of that name, else the index's.
+/** Where a skill is: the user's own, the second brain's, or the index's. */
 function locate(name) {
   if (badName(name)) return null;
   const slug = slugOf(name);
@@ -239,6 +250,7 @@ const TEXT_FILE =
 const SKILL_MD = /(^|\/)SKILL\.md$/i;
 const BOM = String.fromCharCode(0xfeff),
   NUL = String.fromCharCode(0);
+/** True for a string with no NUL byte. */
 const isText = (t) => typeof t === 'string' && !t.includes(NUL);
 
 /** What someone gave as a skill's address → { kind: 'github', owner, repo, ref, dir, pick } or { kind: 'file', url };
@@ -347,12 +359,16 @@ export async function httpGet(
   throw new Error('Too many redirects.');
 }
 
+/** The raw.githubusercontent URL of a file in the source repo. */
 const rawUrl = (src, file) =>
   `https://raw.githubusercontent.com/${src.owner}/${src.repo}/${encodeURIComponent(src.ref)}/${file.split('/').map(encodeURIComponent).join('/')}`;
+/** The path without its last segment. */
 const dirOf = (p) => p.split('/').slice(0, -1).join('/');
+/** The last segment of a path. */
 const baseOf = (p) => p.split('/').filter(Boolean).pop() ?? '';
 
 // One skill's text → { slug, name, description, text } (the SKILL.md as it was written), or a reason it can't be.
+/** One skill's text checked and parsed, or an Error saying why it cannot be. */
 function skillFrom(text, folder) {
   const t = String(text ?? '').replace(new RegExp(`^${BOM}`), '');
   if (!t.trim()) throw new Error('That SKILL.md is empty.');
@@ -399,6 +415,7 @@ export async function fetchSkills(input, { pick = null, get = httpGet } = {}) {
       })
     )?.tree ?? [];
   const blobs = tree.filter((e) => e?.type === 'blob' && typeof e.path === 'string');
+  /** True when the path is under the picked folder (or none was picked). */
   const under = (p) => !src.dir || p.startsWith(`${src.dir}/`);
   const dirs = blobs
     .filter((e) => SKILL_MD.test(e.path) && under(e.path))
@@ -408,6 +425,7 @@ export async function fetchSkills(input, { pick = null, get = httpGet } = {}) {
     throw new Error(
       `There's no SKILL.md in ${from}${src.dir ? `/${src.dir}` : ''}, so it isn't a skill.`,
     );
+  /** A skill folder's name, else the repo's. */
   const nameOf = (d) => baseOf(d) || src.repo;
   const want = pick ?? src.pick;
   let chosen;
@@ -507,6 +525,7 @@ export async function installSkill(sk) {
 }
 
 // A skill's folder: the user's own, or the second brain's one (by folder name or slug), as readSkill finds it.
+/** A skill's folder: the user's own or the second brain's. */
 const skillRoot = (slug) => {
   const k = locate(slug);
   return k ? path.dirname(k.path) : path.join(SKILLS_DIR, slugOf(slug));
@@ -516,6 +535,7 @@ const skillRoot = (slug) => {
 export function skillFiles(slug) {
   const root = skillRoot(slug),
     out = [];
+  /** Collects every file under dir, as relative paths. */
   const walk = (dir, pre) => {
     let es = [];
     try {

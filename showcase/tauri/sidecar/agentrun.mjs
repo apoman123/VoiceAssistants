@@ -17,6 +17,7 @@ import { agentSystem, checkFinish, steersAfterTurn, toolsFor } from './agents.mj
 
 // stdout isn't the app's protocol here, but the sidecar only reads stderr from this process.
 console.log = console.info = (...a) => console.error(...a);
+/** Sends a message to the sidecar over IPC, never throwing. */
 const send = (m, done) => {
   try {
     if (process.connected) process.send(m, done);
@@ -30,6 +31,7 @@ process.on('disconnect', () => process.exit(0));
 let seq = 0;
 const waiting = new Map();
 // A question for the sidecar (a yes, credentials); null when the call is cut off.
+/** Asks the sidecar something (a yes, credentials); resolves null when the call is cut off. */
 function request(msg, signal) {
   return new Promise((resolve) => {
     const id = ++seq;
@@ -53,6 +55,7 @@ let allow = true,
   route = 'api',
   started = false;
 const queued = [];
+/** Passes a user message on: mid-run on the API route, else queued for the next turn. */
 function steer(text) {
   const t = `(Message from the user while you work: ${text})`;
   // The API route takes it mid-run; Claude Code and Codex get it as the next turn.
@@ -72,6 +75,7 @@ process.on('message', (m) => {
   else if (m?.t === 'allow') allow = !!m.on;
 });
 
+/** Reports the run over and exits. */
 function end(ok, error) {
   clearInterval(beat);
   send({ t: 'end', ok, ...(error ? { error } : {}) }, () => process.exit(0));
@@ -80,6 +84,7 @@ const beat = setInterval(() => send({ t: 'beat' }), 15_000);
 send({ t: 'beat' });
 
 // Old tool results shrink once the run outgrows its budget; the brief and the latest turns stay whole.
+/** The approximate character size of a message part or content. */
 const sizeOf = (c) =>
   typeof c === 'string'
     ? c.length
@@ -93,11 +98,14 @@ const sizeOf = (c) =>
           0,
         )
       : 0;
+/** The character size of a message's content. */
 const msgSize = (m) =>
   m.role === 'tool' ? m.content.reduce((n, r) => n + sizeOf(r.content), 0) : sizeOf(m.content);
+/** Old tool results shortened until the run fits its budget; the brief and latest turns stay whole. */
 export function trimRun(msgs, budgetChars) {
   if (msgs.reduce((n, m) => n + msgSize(m), 0) <= budgetChars) return msgs;
   const keep = msgs.length - 12;
+  /** One tool result's text, cut to 300 characters with a note. */
   const short = (c) => {
     const t =
       typeof c === 'string' ? c : Array.isArray(c) ? c.map((p) => p?.text ?? '').join('') : '';
@@ -112,6 +120,7 @@ export function trimRun(msgs, budgetChars) {
   );
 }
 
+/** Builds the tools and agent for one run, streams it, and ends with a result or a failure. */
 async function run({ agent: a, model: md, content }) {
   allow = a.allow !== false;
   route = steersAfterTurn(md.route) ? md.route : 'api';
@@ -240,6 +249,7 @@ async function run({ agent: a, model: md, content }) {
 
   let lastTick = 0,
     outOfTurns = false;
+  /** Sends a tick at most every 5 s while events arrive. */
   const tick = () => {
     const n = Date.now();
     if (n - lastTick > 5000) {
@@ -247,6 +257,7 @@ async function run({ agent: a, model: md, content }) {
       send({ t: 'tick' });
     }
   };
+  /** Streams one prompt through the agent, forwarding events to the sidecar. */
   const once = async (input) => {
     for await (const e of agentEvents(agent.prompt(input))) {
       if (e.type === 'text_delta' || e.type === 'thinking_delta' || e.type === 'toolcall_delta')

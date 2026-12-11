@@ -12,6 +12,7 @@ import path from 'node:path';
 const NAME = /^[a-z0-9-]{1,40}$/;
 
 // Run a command with `input` on stdin; resolves { code, stdout, stderr }, never rejects.
+/** Spawns a command with input on stdin; resolves { code, stdout, stderr }, never rejects. */
 export const runInput = (cmd, args, input = '', timeout = 15000) =>
   new Promise((res) => {
     let p;
@@ -62,6 +63,7 @@ export function retryLoad(
   return attempt();
 }
 
+/** The output's last line as JSON, or {} when it isn't. */
 const lastJson = (s) => {
   try {
     return JSON.parse(String(s).trim().split('\n').pop() || '{}');

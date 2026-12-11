@@ -9,10 +9,13 @@
     NOW = `500 13px ${G.MONO}`,
     SMALL = `400 11px ${G.MONO}`,
     HEAD = `500 10px ${G.MONO}`;
+  /** Seconds since the page load. */
   const now = () => performance.now() / 1000;
 
   // ---------- a card beside the Sidekick: placed and sprung beside it, opening from its top-left corner ----------
+  /** A card beside the Sidekick: sprung to its spot, opening from its top-left corner. */
   class Card {
+    /** A closed card with its springs at rest. */
     constructor() {
       this.open = false;
       this.age = 0;
@@ -23,6 +26,7 @@
       this.placed = false;
       this.geo = null;
     }
+    /** Opens (or reopens) the card, with a page sound. */
     show(k) {
       if (!this.open || this.closing) {
         this.open = true;
@@ -33,12 +37,15 @@
       }
       this.until = Infinity;
     }
+    /** Schedules the card to close after a delay. */
     close(k, after = 0) {
       this.until = Math.min(this.until, now() + after);
     }
+    /** The card's opacity as it opens or fades out, 0 to 1. */
     fade() {
       return this.closing ? clamp(1 - this.closing / 0.3, 0, 1) : clamp(this.age / 0.22, 0, 1);
     }
+    /** Ages the card and springs it to its spot beside the Sidekick. */
     update(dt, k, side, slot) {
       if (!this.open) return;
       if (this.closing) {
@@ -73,6 +80,7 @@
       }
       tx = clamp(tx, l + 8, Math.max(l + 8, r - w - 8));
       ty = clamp(ty, t + 8, Math.max(t + 8, b - h - 8));
+      /** One spring step toward a target. */
       const spring = (s, target) => {
         s.v += ((target - s.x) * 70 - s.v * 11) * dt;
         s.x += s.v * dt;
@@ -89,7 +97,9 @@
   }
 
   // ---------- trail: the parts of the request ----------
+  /** The trail card: the parts of a request, ticking off as each finishes. */
   class Trail extends Card {
+    /** Shows the trail for a request's steps, sounding each change of state. */
     set(e, k) {
       const fresh = !this.open || this.closing;
       this.show(k);
@@ -110,10 +120,12 @@
       this.lay = null;
       if (e.final) this.close(k, 4.5);
     }
+    /** The card's width for the current screen. */
     width() {
       return Math.round(clamp(innerWidth * 0.22, 260, 320));
     }
     // Rows from the card's top-left: each step wraps to two lines; a skipped one says why underneath.
+    /** The wrapped rows of the card's contents, from its top-left. */
     layout() {
       const w = this.width();
       if (this.lay?.w === w) return this.lay;
@@ -133,15 +145,18 @@
       }
       return (this.lay = { w, h: y + 10, rows });
     }
+    /** The card's laid-out width and height. */
     size() {
       const L = this.layout();
       return { w: L.w, h: L.h };
     }
+    /** Where the open card is, as [x0, y0, x1, y1], or null. */
     box() {
       return this.open && this.geo
         ? [this.geo.x, this.geo.y, this.geo.x + this.geo.w, this.geo.y + this.geo.h]
         : null;
     }
+    /** Draws the card: chrome, header, and each step's ring, words and marks. */
     draw(ctx) {
       if (!this.open || !this.geo) return;
       const { x, y } = this.geo,
@@ -281,13 +296,17 @@
   }
 
   const orig = R.agentPlugin;
+  /** Wraps the agent plugin so the trail card rides along with it. */
   R.agentPlugin = (k) => {
     const p = orig(k);
     if (!p) return p;
     const trail = new Trail();
+    /** Whether the Sidekick is (nearly) fully shown. */
     const shown = () => k.presence === 'shown' || (k.presence === 'in' && k.presU > 0.72);
     const { over, update, quiet, extent } = p;
+    /** Quiet as before, unless the trail card is open. */
     p.quiet = () => !!quiet?.() && !trail.open;
+    /** The Sidekick's extent, widened to include the open trail card. */
     p.extent = () => {
       const e = extent?.(),
         t = shown() ? trail.box() : null;
@@ -296,10 +315,12 @@
         ? [Math.min(e[0], t[0]), Math.min(e[1], t[1]), Math.max(e[2], t[2]), Math.max(e[3], t[3])]
         : t;
     };
+    /** Draws the plugin, then the trail card over it. */
     p.over = (ctx, env) => {
       over(ctx, env);
       if (shown()) trail.draw(ctx);
     };
+    /** Updates the plugin, then the trail card on the roomier side. */
     p.update = (dt, env) => {
       update(dt, env);
       // The trail on the roomier side, away from a speech bubble beside it.
@@ -311,12 +332,15 @@
       trail.update(dt, k, side, 0);
     };
     if (p.api) {
+      /** Summons the panel back so the card isn't hidden with it. */
       const keep = () => p.api.show?.({ summoned: true });
       p.api.cards = {
+        /** Shows the trail card for a request's steps. */
         trail: (e) => {
           keep();
           trail.set(e, k);
         },
+        /** Whether the trail card is open. */
         get open() {
           return trail.open;
         },

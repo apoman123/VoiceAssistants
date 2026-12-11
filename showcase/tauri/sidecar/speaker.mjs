@@ -58,7 +58,7 @@ export const PROVIDERS = {
   },
 };
 
-// Silence trimmed from both ends (a little kept), so a beat starts the moment it plays.
+/** Silence trimmed from both ends (a little kept), so a beat starts the moment it plays. */
 export function trimSilence(pcm, rate) {
   const s = new Int16Array(
       pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + (pcm.byteLength & ~1)),
@@ -121,8 +121,10 @@ const KEEP_WARM_MS = 4 * 60_000,
   STUDIO_QUIET_MS = 60_000;
 const STUDIO_PING = 'Hm.';
 
-// The beats shipped with the app (beats/make.mjs), next to this file or the bundle: (voice, model) → Map of phrase →
-// { rate, pcm } (base64), or null for a voice or model not recorded. The free tier uses the S2.1 Pro takes.
+/**
+ * The beats shipped with the app (beats/make.mjs), next to this file or the bundle: (voice, model) → Map of phrase →
+ * { rate, pcm } (base64), or null for a voice or model not recorded. The free tier uses the S2.1 Pro takes.
+ */
 export function bundledBeats(
   dir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'beats'),
 ) {
@@ -157,11 +159,12 @@ export function bundledBeats(
   };
 }
 
-// What the overlay says when a reply's voice fails (onProblem's argument): the service's own reason when there is one.
+/** What the overlay says when a reply's voice fails (onProblem's argument): the service's own reason when there is one. */
 export const voiceWhy = (message) =>
   String(message ?? '')
     .replace(/^(Gemini|Fish Audio):\s*/, '')
     .replace(/[.\s]+$/, '');
+/** The overlay's words when a reply's voice fails: the key's problem, the service's reason, or a generic line. */
 export function voiceProblemText(what, name) {
   if (what === 'key') return `My ${name} key isn't working, so replies are text for now.`;
   const why = typeof what === 'string' ? voiceWhy(what) : '';
@@ -170,7 +173,10 @@ export function voiceProblemText(what, name) {
     : "My voice isn't working right now, so replies are text for now.";
 }
 
-// beatStore: { read(name), write(name, data) }, where beats made here are kept between runs (none: made again each run).
+/**
+ * Creates the speaker. beatStore: { read(name), write(name, data) }, where beats made here are kept between runs
+ * (none: made again each run).
+ */
 export function createSpeaker({
   emit,
   onProblem = () => {},
@@ -204,15 +210,17 @@ export function createSpeaker({
     seq = 0,
     current = null,
     checking = null;
-  // The pick and the cheaper ones after it (models run from priciest to free).
+  /** The pick and the cheaper ones after it (models run from priciest to free). */
   const chain = () => P.models.slice(Math.max(0, P.models.indexOf(pref)));
   let beats = new Map(),
     recent = [],
     warming = null; // phrase → [base64 PCM], for the current key, voice and model
   let prewarmed = null; // Fish's socket opened ahead of a reply (prewarm), for the key, voice and model it was opened with
-  // A random beat, not one of the last few: one that's already made if there is one, so it plays instantly.
+  /** The shipped beats for the current voice and model, if any. */
   const shipped = () => bundled(voice, model);
+  /** Whether a phrase is ready to play now (made or shipped). */
   const ready = (p) => beats.has(p) || !!shipped()?.has(p);
+  /** A random beat, not one of the last few: one that's already made if there is one, so it plays instantly. */
   const pickBeat = () => {
     const fresh = beatPhrases.filter((p) => !recent.includes(p));
     const pool = [fresh.filter(ready), beatPhrases.filter(ready), fresh, beatPhrases].find(
@@ -223,9 +231,11 @@ export function createSpeaker({
     return phrase;
   };
 
-  // Make the beats once, one at a time (well under the services' concurrency limits), and keep them for next time.
-  // Failures just leave a gap: that beat is then spoken live instead. Three in a row and it stops for now (no
-  // credit, or too many requests): the next account check starts it again.
+  /**
+   * Make the beats once, one at a time (well under the services' concurrency limits), and keep them for next time.
+   * Failures just leave a gap: that beat is then spoken live instead. Three in a row and it stops for now (no
+   * credit, or too many requests): the next account check starts it again.
+   */
   function warm() {
     if (warming) return warming;
     const k = key,
@@ -292,7 +302,7 @@ export function createSpeaker({
     return mine;
   }
 
-  // Returns the account check: { ok, credit } or { ok: false, reason: 'key' | 'network' }.
+  /** Returns the account check: { ok, credit } or { ok: false, reason: 'key' | 'network' }. */
   async function check() {
     if (!key) return { ok: false, reason: 'key' };
     if (checking) return checking;
@@ -319,6 +329,7 @@ export function createSpeaker({
     return mine;
   }
 
+  /** Aborts the reply in flight and tells the overlay to stop playing. */
   function stopAll() {
     if (current) {
       current.abort();
@@ -336,7 +347,7 @@ export function createSpeaker({
     lastReply = -Infinity; // VoiceStudio: when its last request went out, and its last real reply
   let warmTimer = null,
     pinging = null; // the keep-warm schedule (null: off); the throwaway request in flight
-  // Is VoiceStudio up, with a usable engine selected? Never throws; the answer is kept for the panel.
+  /** Is VoiceStudio up, with a usable engine selected? Never throws; the answer is kept for the panel. */
   async function checkLocal() {
     const s = await localStatus().catch((e) => ({
       ok: false,
@@ -347,8 +358,10 @@ export function createSpeaker({
     log('voicestudio_status', { ok: s.ok, reason: s.reason, engine: s.engine });
     return s;
   }
-  // One throwaway request: a short word whose audio is thrown away and nothing is emitted. Best effort: it never
-  // throws or logs, and it's skipped while a reply runs or another throwaway is still out.
+  /**
+   * One throwaway request: a short word whose audio is thrown away and nothing is emitted. Best effort: it never
+   * throws or logs, and it's skipped while a reply runs or another throwaway is still out.
+   */
   function ping() {
     if (pinging || current) return false;
     lastReq = now();
@@ -367,29 +380,33 @@ export function createSpeaker({
     }
     return true;
   }
-  // Keep-warm: a real reply starts the schedule (never before the first one); each tick pings while there's no reply in
-  // flight, and the schedule ends once 30 minutes have passed since the last real reply.
+  /**
+   * Keep-warm: a real reply starts the schedule (never before the first one); each tick pings while there's no reply in
+   * flight, and the schedule ends once 30 minutes have passed since the last real reply.
+   */
   function keepWarm() {
     if (!localOn) return;
     lastReply = now();
     if (warmTimer === null) armWarm();
   }
+  /** Schedules the next keep-warm tick. */
   function armWarm() {
     warmTimer = setTimer(warmTick, keepWarmMs);
     warmTimer?.unref?.();
   }
+  /** One keep-warm tick: pings VoiceStudio when idle, then reschedules (or stops when too idle). */
   function warmTick() {
     warmTimer = null;
     if (!localOn || now() - lastReply >= keepWarmIdleMs) return;
     if (!current) ping();
     armWarm();
   }
-  // Ends the keep-warm schedule (the provider changed, or voice replies were turned off).
+  /** Ends the keep-warm schedule (the provider changed, or voice replies were turned off). */
   function stopWarm() {
     if (warmTimer !== null) clearTimer(warmTimer);
     warmTimer = null;
   }
-  // A reply in VoiceStudio: its socket opens now, one request per sentence, played as each streams in.
+  /** A reply in VoiceStudio: its socket opens now, one request per sentence, played as each streams in. */
   function startLocal() {
     stopAll();
     lastReq = now();
@@ -400,6 +417,7 @@ export function createSpeaker({
     let heard = false,
       done = false,
       v = null;
+    /** Ends the reply's audio; whole: it played to its end, so the spoken character count goes with it. */
     const finish = (whole = false) => {
       if (done) return;
       done = true;
@@ -409,17 +427,21 @@ export function createSpeaker({
     };
     const me = {
       id,
+      /** Queues a sentence for VoiceStudio to speak. */
       say(s) {
         if (done) return;
         said.push(s);
         v.say(s);
       },
+      /** VoiceStudio has no beats: always false. */
       beat() {
         return false;
       },
+      /** Signals the end of the reply's text. */
       end() {
         if (!done) v.end();
       },
+      /** Stops the reply and drops it as current. */
       abort() {
         if (done) return;
         done = true;
@@ -470,9 +492,11 @@ export function createSpeaker({
     return me;
   }
 
-  // Fish only: open the socket now, while the user is still talking, so the reply's first sentence doesn't wait for
-  // the connection (0.4-1.4 s). The socket has placeholder callbacks until start() takes it; one nothing takes is
-  // closed after prewarmMs.
+  /**
+   * Fish only: open the socket now, while the user is still talking, so the reply's first sentence doesn't wait for
+   * the connection (0.4-1.4 s). The socket has placeholder callbacks until start() takes it; one nothing takes is
+   * closed after prewarmMs.
+   */
   function prewarm() {
     // VoiceStudio: its engine is woken with a throwaway word when the last request is old enough (and no reply runs).
     if (localOn) {
@@ -500,6 +524,7 @@ export function createSpeaker({
       log('speech_prewarm_error', { message: e.message });
     }
   }
+  /** Closes and forgets the prewarmed socket, if there is one. */
   function dropPrewarm() {
     const w = prewarmed;
     if (!w) return;
@@ -507,7 +532,7 @@ export function createSpeaker({
     clearTimeout(w.timer);
     w.v.abort?.();
   }
-  // The warm socket for a reply on model m, if it still matches the key, voice and model; otherwise it's closed.
+  /** The warm socket for a reply on model m, if it still matches the key, voice and model; otherwise it's closed. */
   function takePrewarm(m) {
     const w = prewarmed;
     if (!w) return null;
@@ -538,6 +563,7 @@ export function createSpeaker({
     // with where it starts, in characters spoken so far (cues left out); the overlay times it by the audio played.
     let spoken = 0,
       feel = null;
+    /** Emits a feel marker when a sentence's feeling differs from the last one's, tracking characters spoken. */
     const mark = (s) => {
       const f = cueFeel(s);
       if (f !== feel) {
@@ -548,6 +574,7 @@ export function createSpeaker({
     };
     const me = {
       id,
+      /** Queues a sentence for the voice, marking its feeling change first. */
       say(s) {
         if (done) return;
         mark(s);
@@ -571,11 +598,13 @@ export function createSpeaker({
         else for (const pcm of chunks) emit({ kind: 'speech', id, rate: P.play ?? P.rate, pcm });
         return true;
       },
+      /** Signals the end of the reply's text. */
       end() {
         if (done || ended) return;
         ended = true;
         v.end();
       },
+      /** Stops the reply and drops it as current. */
       abort() {
         if (done) return;
         done = true;
@@ -583,8 +612,10 @@ export function createSpeaker({
         if (current === me) current = null;
       },
     };
-    // A reply that played to its end also says how much it said (without the voice cues), so the overlay can learn
-    // how fast the voice talks and pace drawings to it.
+    /**
+     * A reply that played to its end also says how much it said (without the voice cues), so the overlay can learn
+     * how fast the voice talks and pace drawings to it.
+     */
     const finish = (whole = false) => {
       if (done) return;
       done = true;
@@ -592,6 +623,7 @@ export function createSpeaker({
       emit({ kind: 'speech', id, end: true, ...(chars ? { chars } : {}) });
       if (current === me) current = null;
     };
+    /** Connects the voice for model m (taking the prewarmed socket on the first try); failures retry down the chain. */
     const connect = (m) => {
       tries++;
       const cbs = {
@@ -653,6 +685,7 @@ export function createSpeaker({
   }
 
   return {
+    /** Sets the API key: beats and the warm socket are dropped when it changes; a key starts the account check. */
     setKey(k) {
       if (localOn) return;
       if ((k || null) !== key) {
@@ -663,7 +696,7 @@ export function createSpeaker({
       key = k || null;
       if (key) check();
     },
-    // The user's pick. Beats are remade in it; with no credit it stays on the free tier until there is some.
+    /** The user's pick. Beats are remade in it; with no credit it stays on the free tier until there is some. */
     setModel(m) {
       if (!P.models.includes(m) || m === P.freeModel || m === pref) return;
       pref = m;
@@ -674,9 +707,11 @@ export function createSpeaker({
     get pick() {
       return pref;
     },
-    // One short line spoken with the key, voice and model now set, its audio thrown away: the account check only says
-    // the key is real, not that the service will speak with it (Gemini refuses some regions; free allowances run out).
-    // { ok: true } or { ok: false, status, message }.
+    /**
+     * One short line spoken with the key, voice and model now set, its audio thrown away: the account check only says
+     * the key is real, not that the service will speak with it (Gemini refuses some regions; free allowances run out).
+     * { ok: true } or { ok: false, status, message }.
+     */
     probe(text = 'Hi.') {
       if (localOn || !key)
         return Promise.resolve(
@@ -698,12 +733,13 @@ export function createSpeaker({
         v.end();
       });
     },
+    /** Sets the voice; beats are dropped when it changes, and a key warms the new one's. */
     setVoice(v) {
       if ((v || P.defaultVoice) !== voice) beats = new Map();
       voice = v || P.defaultVoice;
       if (key) warm();
     },
-    // Fish Audio, Gemini or VoiceStudio. Starts clean: the key, voice and model are the old service's, so set them again after.
+    /** Fish Audio, Gemini or VoiceStudio. Starts clean: the key, voice and model are the old service's, so set them again after. */
     setProvider(id) {
       const p = all[id];
       dropPrewarm(); // a socket opened for the old service is never used for the new one
@@ -734,13 +770,13 @@ export function createSpeaker({
     get provider() {
       return localOn ? 'voicestudio' : P.id;
     },
-    // How the reply is cut for the SpeechText: VoiceStudio's first chunk is short and its spoken part is capped; others as before.
+    /** How the reply is cut for the SpeechText: VoiceStudio's first chunk is short and its spoken part is capped; others as before. */
     localOpts() {
       return localOn
         ? { early: true, cap: STUDIO_CAPS[studioMode] ?? 0 }
         : { early: false, cap: 0 };
     },
-    // How much VoiceStudio speaks of a reply: 'short', 'medium' or 'full' (anything else is ignored).
+    /** How much VoiceStudio speaks of a reply: 'short', 'medium' or 'full' (anything else is ignored). */
     setStudioSpeak(m) {
       if (Object.hasOwn(STUDIO_CAPS, m)) studioMode = m;
     },
@@ -748,7 +784,7 @@ export function createSpeaker({
       return studioMode;
     },
     stopWarm,
-    // The VoiceStudio voice (a saved profile id; null: the engine's default voice).
+    /** The VoiceStudio voice (a saved profile id; null: the engine's default voice). */
     setLocalVoice(v) {
       localVoice = typeof v === 'string' && v ? v : null;
     },

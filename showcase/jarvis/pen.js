@@ -11,6 +11,7 @@
     EDGE = 'rgba(3,39,34,0.6)',
     RADIUS = 2.8;
   const reducedMQ = matchMedia('(prefers-reduced-motion: reduce)');
+  /** Maps a global screen point into the overlay's local coordinates. */
   const loc = (x, y) => [x - (R.origin?.x ?? 0), y - (R.origin?.y ?? 0)];
   let cv = null,
     ctx = null,
@@ -18,6 +19,7 @@
     cur = null;
   const strokes = [];
 
+  /** Creates the full-screen ink canvas once and keeps it fitted to the window. */
   function canvas() {
     if (cv) return;
     cv = document.createElement('canvas');
@@ -32,6 +34,7 @@
     });
     document.body.appendChild(cv);
     ctx = cv.getContext('2d');
+    /** Resizes the canvas to the window and repaints it. */
     const fit = () => {
       const d = devicePixelRatio || 1;
       cv.width = Math.round(innerWidth * d);
@@ -42,6 +45,7 @@
     fit();
   }
 
+  /** Traces a stroke's points as one smooth path on the context. */
   function path(pts) {
     ctx.beginPath();
     ctx.moveTo(pts[0][0], pts[0][1]);
@@ -60,6 +64,7 @@
     ctx.lineTo(pts.at(-1)[0], pts.at(-1)[1]);
   }
 
+  /** Draws every stroke with its glow and fade, animating while any are moving. */
   function paint() {
     if (!ctx) return;
     const d = devicePixelRatio || 1,
@@ -104,14 +109,17 @@
     ctx.shadowBlur = 0;
     raf = moving ? requestAnimationFrame(paint) : 0;
   }
+  /** Starts a paint frame if one isn't already running. */
   const redraw = () => {
     if (!raf) raf = requestAnimationFrame(paint);
   };
+  /** Schedules a stroke to fade out, after an optional delay. */
   const fade = (s, ms, after = 0) => {
     s.fadeAt = performance.now() + after;
     s.fadeMs = reducedMQ.matches ? 120 : ms;
   };
 
+  /** Applies one pen message (start, pt, snap, drop, fade) to the strokes. */
   R.pen = (m) => {
     if (m.ev === 'start') {
       canvas();

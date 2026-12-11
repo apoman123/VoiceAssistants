@@ -77,11 +77,13 @@
   document.head.appendChild(style);
 
   // Model text → DOM through markdown.js, safely: elements and textContent only, never HTML.
+  /** Makes an element with an optional class name. */
   const mk = (tag, cls) => {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
     return e;
   };
+  /** Appends markdown spans to a parent as safe DOM nodes. */
   const spans = (parent, list) => {
     for (const sp of list) {
       if (sp.t === 'text') parent.append(sp.s);
@@ -102,6 +104,7 @@
       }
     }
   };
+  /** Builds a ul/ol element with its items and nested lists. */
   const list = (blk) => {
     const e = mk(blk.t);
     if (blk.t === 'ol' && blk.start !== 1) e.start = blk.start;
@@ -115,6 +118,7 @@
     }
     return e;
   };
+  /** Builds one markdown block as a DOM element. */
   const block = (blk) => {
     switch (blk.t) {
       // dir auto: a paragraph in Arabic or Hebrew runs right to left (#69); code stays left to right.
@@ -185,6 +189,7 @@
         return mk('div');
     }
   };
+  /** Renders markdown text into the body, with a caret while streaming. */
   const render = (body, text, streaming) => {
     const md = R.md;
     body.replaceChildren(
@@ -219,6 +224,7 @@
   try {
     localStorage.removeItem('roamies.cardPos');
   } catch {} // its name from before the rename
+  /** Creates the card's DOM and wires its close, drag, scroll and link handlers. */
   const build = () => {
     el = document.createElement('section');
     el.className = 'rp';
@@ -266,6 +272,7 @@
     head.addEventListener('pointermove', (e) => {
       if (drag) moveTo(e.clientX - drag.dx, e.clientY - drag.dy);
     });
+    /** Ends the current drag. */
     const drop = () => {
       if (!drag) return;
       drag = null;
@@ -293,6 +300,7 @@
     });
     document.body.append(el);
   };
+  /** Renders the answer and keeps the card on screen. */
   const paint = () => {
     raf = 0;
     if (!el) return;
@@ -301,10 +309,12 @@
     // Growing taller must not push it off the bottom of the screen.
     if (!drag && api.isOpen) moveTo(parseFloat(el.style.left) || 0, parseFloat(el.style.top) || 0);
   };
+  /** Queues one paint on the next frame. */
   const schedule = () => {
     if (!raf) raf = requestAnimationFrame(paint);
   };
 
+  /** The screen area the card may use, inset from the safe area. */
   const bounds = () => {
     const S = R.safe ?? { top: 0, right: 0, bottom: 0, left: 0 };
     return {
@@ -315,6 +325,7 @@
     };
   };
   // Kept fully on screen, however tall it grows.
+  /** Moves the card to a point, kept fully on screen. */
   const moveTo = (x, y) => {
     const B = bounds(),
       w = el.offsetWidth,
@@ -325,6 +336,7 @@
   // Where the drawn cards go: the next free spot from the left, beside the window (room kept for it to grow to about
   // 320 tall as the answer streams in). Without the drawing layer: just past the cursor and the Sidekick.
   const GROWS_TO = 320;
+  /** Places the card at the next free spot, or beside the cursor and Sidekick. */
   const place = (near) => {
     const B = bounds(),
       w = el.offsetWidth;
@@ -342,9 +354,11 @@
     moveTo(x, cy - 28);
   };
 
+  /** Schedules the card to close after a minute, staying while hovered. */
   const armClose = () => {
     clearTimeout(closeTimer);
     // Read at leisure: it stays while the cursor is on it, and goes a while after the answer is done.
+    /** Closes the card once its wait is up, unless the cursor is on it. */
     const tick = () => {
       if (hovered) {
         closeTimer = setTimeout(tick, 4000);
@@ -356,24 +370,29 @@
   };
 
   const api = {
+    /** Whether the card is open. */
     get isOpen() {
       return !!el && el.classList.contains('on');
     },
     // Still looking things up or writing: the Sidekick stays out (following the cursor) until it's done.
+    /** Whether it's open and still streaming an answer. */
     get working() {
       return api.isOpen && streaming;
     },
+    /** The card's centre point, or null when closed. */
     get center() {
       if (!api.isOpen) return null;
       const r = el.getBoundingClientRect();
       return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
     },
     // Where it is, so drawn cards keep off it: [x, y, w, h], or null when it's closed.
+    /** The card's bounds as [x, y, w, h], or null when closed. */
     get rect() {
       if (!api.isOpen) return null;
       const r = el.getBoundingClientRect();
       return [r.left, r.top, r.width, r.height];
     },
+    /** Opens (or reuses) the card, ready to stream an answer into. */
     open({ status = 'Searching the web', near } = {}) {
       clearTimeout(closeTimer);
       if (!el) build();
@@ -389,16 +408,19 @@
       requestAnimationFrame(() => el.classList.add('on'));
       return api;
     },
+    /** Sets the status line in the card's head. */
     status(s) {
       if (el) statusEl.textContent = s;
       return api;
     },
+    /** Adds markdown text to the streaming answer. */
     append(s) {
       if (!el) return api;
       text += s;
       schedule();
       return api;
     },
+    /** Marks the answer done and schedules the card to close. */
     end(label = 'From the web') {
       if (!el) return api;
       streaming = false;
@@ -408,11 +430,13 @@
       armClose();
       return api;
     },
+    /** Ends the answer as failed, showing the message if nothing came. */
     fail(msg) {
       if (!el) return api;
       text = text || msg;
       return api.end("Couldn't finish");
     },
+    /** Hides the card. */
     close() {
       clearTimeout(closeTimer);
       if (!el || !el.classList.contains('on')) return;
@@ -421,6 +445,7 @@
     },
   };
   R.panel = api;
+  /** Whether the cursor is over the card (or dragging it). */
   R.panelHit = (x, y) => {
     if (drag) return true;
     if (!api.isOpen) return false;
@@ -428,6 +453,7 @@
     return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
   };
   // Where the card is, as [x, y, w, h] (null when closed): part of the window's click shape on Linux (host.js).
+  /** Where the card is as [x, y, w, h], or null when closed. */
   R.panelRect = () => {
     if (!api.isOpen) return null;
     const r = el.getBoundingClientRect();

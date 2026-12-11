@@ -119,6 +119,7 @@ export const SUBS = KEYS.slice(1);
 const LOC = Object.fromEntries(LOCATIONS.map((l) => [l.key, l]));
 
 // A typed path, made full: quotes and a trailing slash dropped, ~ is the home folder. null when it isn't a full path.
+/** A typed path made full (~ expanded, quotes dropped); null if not absolute. */
 function fullPath(raw, home) {
   let d = String(raw ?? '')
     .trim()
@@ -129,6 +130,7 @@ function fullPath(raw, home) {
 }
 // Where a path really leads (links followed), for one that may not exist yet: its nearest existing folder's real path
 // plus the rest.
+/** Where a path really leads (links followed), even when it doesn't exist yet. */
 function realOf(p) {
   let at = p,
     rest = [];
@@ -142,6 +144,7 @@ function realOf(p) {
     at = up;
   }
 }
+/** The home folder's real path, or its resolved path when it can't be read. */
 const homeOf = (home) => {
   try {
     return realpathSync(home);
@@ -149,6 +152,7 @@ const homeOf = (home) => {
     return path.resolve(home);
   }
 };
+/** True when p lies strictly inside dir. */
 const inside = (p, dir) => p.startsWith(dir + path.sep);
 
 /** One location's typed path → { ok, dir } or { ok: false, why }. Any location: a full path inside the home folder
@@ -169,6 +173,7 @@ export function checkLocation(raw, home) {
 }
 
 // Finds `names` (relative paths) under `dir` in any letter case, as folders or files; the first that's there, else null.
+/** A case-insensitive resolver of relative paths under dir, with cached listings. */
 function finder(dir) {
   const lists = new Map();
   const list = (d) => {
@@ -272,10 +277,12 @@ export function checkForm(form = {}, home, { create = false } = {}) {
 
 // ---------- making a new one ----------
 // The starter files: written only where there's no file yet (never over one). Short on purpose: theirs to grow.
+/** A path under root as a forward-slash relative path, else the path itself. */
 const rel = (root, p) => {
   const r = path.relative(root, p);
   return r && !r.startsWith('..') && !path.isAbsolute(r) ? r.split(path.sep).join('/') : p;
 };
+/** A new brain's starter files as [path, text] pairs, never over existing ones. */
 function starters(l) {
   const n = (k) => (l[k] ? rel(l.root, l[k]) : null);
   const files = [];
@@ -412,6 +419,7 @@ export function accountNames({
   }
   return { full: String(full).trim(), user };
 }
+/** Runs a command with a 2 s timeout and returns its stdout; throws on failure. */
 function runText(cmd, args) {
   return execFileSync(cmd, args, {
     encoding: 'utf8',
@@ -420,6 +428,7 @@ function runText(cmd, args) {
   });
 }
 // What a folder name can't hold (on any of the three systems), and leading or trailing dots and spaces.
+/** The string with characters and edge dots/spaces a folder name can't hold removed. */
 const folderSafe = (s) =>
   String(s ?? '')
     .replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g, '')
@@ -440,7 +449,9 @@ const SHELL_FOLDERS =
 /** The user's real Desktop folder. Windows: the registry's User Shell Folders value (OneDrive backup moves it),
  *  %USERPROFILE% being `home`. Linux: XDG_DESKTOP_DIR (the environment, then user-dirs.dirs; localised, like
  *  ~/Schreibtisch), $HOME being `home`. macOS, or nothing usable: ~/Desktop. */
+/** The path module matching the platform (win32 vs posix). */
 const pathOf = (platform = process.platform) => (platform === 'win32' ? path.win32 : path.posix);
+/** The user's real Desktop folder on this platform, else ~/Desktop. */
 export function desktopDir(
   home,
   {
@@ -508,6 +519,7 @@ const FILES = [
   },
   { key: 'projectsIndex', in: 'projects', at: 'index.md', role: 'the list of projects' },
 ];
+/** The setting as a locations map: a bare root gets its locations found, else null. */
 const asMap = (b) =>
   typeof b === 'string' ? (b ? { root: b, ...detectLocations(b), skills: '' } : null) : b;
 

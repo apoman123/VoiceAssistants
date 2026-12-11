@@ -25,12 +25,16 @@
     transition: 'opacity 0.35s ease',
   });
   // First in the page, so Jarvis and the cards (drawn after it) are on top of it.
+  /** Adds the sidebar's panel element to the page. */
   const mount = () => document.body?.prepend(el);
   if (document.body) mount();
   else addEventListener('DOMContentLoaded', mount);
+  /** The safe-area insets, or an empty object when unknown. */
   const safe = () => R.safe ?? {};
   // On while switched on and a game is in front (macOS), or the front window filled the screen twice running (Windows).
+  /** Re-checks whether the sidebar should be on, and applies it. */
   const update = () => set(S.enabled && (S.game || S.seen >= 2));
+  /** Switches the sidebar on or off and tells the ink layer. */
   function set(on) {
     if (on === S.on) return;
     S.on = on;
@@ -38,6 +42,7 @@
     R.ink?.sidebarChanged?.();
   }
   R.sidebar = {
+    /** Whether the sidebar panel is on. */
     get on() {
       return S.on;
     },
@@ -45,10 +50,12 @@
     // Where cards start, from the top of the screen: below Jarvis.
     top: TOP,
     // Where Jarvis sits while it's on, or null.
+    /** Where Jarvis sits while the sidebar is on, or null. */
     dock: () =>
       S.on ? [innerWidth - (safe().right ?? 0) - W_PANEL / 2, (safe().top ?? 0) + 120] : null,
     // { rect: the front window's bounds in screen points, enabled }. Two readings in a row before it switches on, so
     // a window that only passes through full screen doesn't flip it; one to switch off.
+    /** Takes a front-window reading and switches the sidebar on or off from it. */
     front(m) {
       S.enabled = m.enabled !== false;
       const r = m.rect && R.ink?.toLocal ? R.ink.toLocal(m.rect) : null;

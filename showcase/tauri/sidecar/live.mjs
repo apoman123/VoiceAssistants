@@ -19,7 +19,7 @@ export const LIVE_IN_RATE = 16000;
 export const LIVE_OUT_RATE = 24000;
 const RETRIES = 3; // reconnects in a row with nothing heard back before giving up
 
-// The real socket, loaded only when a call is made.
+/** The real Gemini socket factory: the SDK is imported only when a call is made. */
 export const geminiConnect =
   (key, load = () => import('@google/genai')) =>
   async (params) => {
@@ -30,6 +30,7 @@ export const geminiConnect =
     );
   };
 
+/** Maps an error's text to a failure reason ('key' or 'quota'); null when it is neither. */
 export function reasonFor(text) {
   const s = String(text ?? '');
   if (/api[ _-]?key|permission[ _-]?denied|unauthori[sz]ed|response: 40[13]\b/i.test(s))
@@ -38,6 +39,7 @@ export function reasonFor(text) {
   return null;
 }
 
+/** Base64-encodes bytes, or passes a base64 string through as it is. */
 const b64 = (x) =>
   typeof x === 'string'
     ? x
@@ -69,13 +71,14 @@ export function createLive({
     said = '';
   let userTurn = true; // the next words heard start a new turn of theirs
   const live = { state: 'closed' };
+  /** Updates the call state, emitting it when it changes. */
   const setState = (s) => {
     if (live.state !== s) {
       live.state = s;
       emit({ type: 'state', state: s });
     }
   };
-  // Hangs up: the session is closed and anything still arriving from it is ignored.
+  /** Hangs up: the session is closed and anything still arriving from it is ignored. */
   const hangUp = () => {
     stopped = true;
     gen++;
@@ -84,11 +87,13 @@ export function createLive({
     } catch {}
     session = null;
   };
+  /** Ends the call with a reason and message, then reports it closed. */
   const fail = (reason, message) => {
     hangUp();
     emit({ type: 'error', reason, message: String(message || reason) });
     setState('closed');
   };
+  /** Emits the finished captions and audio-end of the turn just done, then resets for the next. */
   const endTurn = () => {
     if (heard) emit({ type: 'caption', who: 'user', text: heard, done: true });
     if (said) emit({ type: 'caption', who: 'jarvis', text: said, done: true });
@@ -99,6 +104,7 @@ export function createLive({
     userTurn = true;
   };
 
+  /** Builds the session config: modalities, voice, prompt, tools, resumption and detection settings. */
   const config = () => ({
     responseModalities: ['AUDIO'],
     ...(voice
@@ -113,6 +119,7 @@ export function createLive({
     realtimeInputConfig: { automaticActivityDetection: { disabled: false } },
   });
 
+  /** Handles one server message: resumption, goAway, turns, tool calls, audio, captions and turn end. */
   function onMessage(m) {
     tries = 0;
     if (m.sessionResumptionUpdate?.resumable && m.sessionResumptionUpdate.newHandle)
@@ -175,6 +182,7 @@ export function createLive({
     }
   }
 
+  /** Handles the socket closing: a key or quota failure, a drop with no handle, or a resume with one. */
   function onClose(e) {
     const why = reasonFor(e?.reason);
     if (why) return fail(why, e.reason);
@@ -183,7 +191,7 @@ export function createLive({
     open(true);
   }
 
-  // Opens a connection (a resumption when resuming); the one before it, if any, is hung up and ignored from then on.
+  /** Opens a connection (a resumption when resuming); the one before it, if any, is hung up and ignored from then on. */
   async function open(resuming) {
     if (resuming && ++tries > RETRIES) return fail('dropped', 'The Live call kept dropping');
     const g = ++gen,
@@ -225,10 +233,12 @@ export function createLive({
     }
   }
 
+  /** Calls a session method while the call is up. */
   const send = (fn, m) => {
     if (session && !stopped) session[fn](m);
   };
   return Object.assign(live, {
+    /** Starts a fresh call: clears the resumption handle, tries and turn state, then connects. */
     async start() {
       if (!stopped) return;
       stopped = false;
@@ -237,6 +247,7 @@ export function createLive({
       userTurn = true;
       await open(false);
     },
+    /** Hangs up and reports the call closed. */
     stop() {
       if (stopped) return;
       hangUp();

@@ -108,12 +108,14 @@ export async function studioStatus({ fetchImpl = fetch, base = studioUrl(), time
 }
 
 // Voice cues ([warm], [laughing]) are Fish Audio's; VoiceStudio's engines would read them out.
+/** Text with voice cues and extra whitespace stripped, ready to speak. */
 export const plain = (text) =>
   String(text ?? '')
     .replace(/\[[^\]]*\]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
+/** Builds the error for a failure, with its reason and how much was heard. */
 const fail = (reason, detail, heard) => {
   const msg = STUDIO_MESSAGES[reason] ?? STUDIO_MESSAGES.error;
   const withDetail = detail && (reason === 'error' || reason === 'engine');
@@ -131,6 +133,7 @@ const fail = (reason, detail, heard) => {
  * err.reason ('offline' | 'starting' | 'voice' | 'timeout' | 'closed' | 'error') and err.heard.
  */
 export class StudioVoice {
+  /** One reply's voice, configured with its endpoint, callbacks and timeouts. */
   constructor({
     voice = null,
     base = studioUrl(),
@@ -165,6 +168,7 @@ export class StudioVoice {
     this.timer = null;
   }
 
+  /** Opens the TTS socket and starts sending queued sentences once it's open. */
   open() {
     if (this.state !== 'new') return this;
     this.state = 'opening';
@@ -226,6 +230,7 @@ export class StudioVoice {
     return this;
   }
 
+  /** Queues a sentence to be spoken; opens the socket on first use. */
   say(text) {
     if (this.state === 'done' || this.ending) return;
     const t = plain(text);
@@ -235,6 +240,7 @@ export class StudioVoice {
     this.pump();
   }
 
+  /** Signals the last sentence; finishes once the queue drains. */
   end() {
     if (this.state === 'done' || this.ending) return;
     this.ending = true;
@@ -246,10 +252,12 @@ export class StudioVoice {
     this.pump();
   }
 
+  /** Stops at once, dropping the rest of the reply. */
   abort() {
     this.close();
   }
 
+  /** Sends the next queued sentence when the socket is free, or finishes. */
   pump() {
     if (this.state !== 'open' || this.busy) return;
     const text = this.queue.shift();
@@ -264,6 +272,7 @@ export class StudioVoice {
   }
 
   // PCM samples are 2 bytes; a chunk can end mid-sample, so carry the odd byte into the next one.
+  /** Joins carried-over odd bytes so the result is whole 16-bit samples. */
   whole(bytes) {
     let b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
     if (this.odd != null) {
@@ -280,15 +289,18 @@ export class StudioVoice {
     return b;
   }
 
+  /** Starts the silence timer that fails with the given reason after ms. */
   arm(ms, reason) {
     this.clear();
     this.timer = setTimeout(() => this.fail(reason), ms);
   }
+  /** Cancels the pending silence timer. */
   clear() {
     clearTimeout(this.timer);
     this.timer = null;
   }
 
+  /** Ends the stream for good, closing the socket. */
   close() {
     if (this.state === 'done') return;
     this.state = 'done';
@@ -301,12 +313,14 @@ export class StudioVoice {
     }
   }
 
+  /** Closes and reports the reply as done. */
   finish() {
     if (this.state === 'done') return;
     this.close();
     this.onEnd?.();
   }
 
+  /** Reports a failure and closes, noting how much was heard. */
   fail(reason, detail) {
     if (this.state === 'done') return;
     const heard = this.heard;

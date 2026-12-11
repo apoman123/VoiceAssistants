@@ -8,6 +8,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 // Everything lives in one visible Jarvis folder in their home: agents' work, skills, and app data in DIR (Jarvis/Data).
+/** The Jarvis root folder in the user's home. */
 export const jarvisRoot = () => jarvisDir();
 export const DIR = dataPaths().dir;
 const SESSIONS = path.join(DIR, 'sessions');
@@ -69,11 +70,13 @@ export function readJson(file, { backup = false } = {}) {
 
 // ---------- sessions ----------
 
+/** A Date as 'YYYYMMDD-HHMMSS' for session file names. */
 const stamp = (d) => {
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 };
 
+/** A fresh empty session record for the given provider and model. */
 export function newSession(provider, model) {
   const now = new Date();
   return {
@@ -87,6 +90,7 @@ export function newSession(provider, model) {
   };
 }
 
+/** The most recent session on disk that isn't an intro chat, or null. */
 export async function loadLatestSession() {
   let names = [];
   try {
@@ -105,6 +109,7 @@ export async function loadLatestSession() {
   return null;
 }
 
+/** Writes a session to disk; one without messages is skipped. */
 export const saveSession = (s) =>
   s?.messages.length ? writeJson(path.join(SESSIONS, `${s.id}.json`), s) : Promise.resolve();
 
@@ -141,10 +146,12 @@ export async function archiveFolded(id, messages) {
 // image was really seen, so a resumed session doesn't decide it never got one.
 const SHOT =
   "[A screenshot was here and you did see it when you answered; the image was removed afterwards to save space, so its absence doesn't mean you didn't see it. The screen has likely changed since: look again before describing or pointing at what's on it now.]";
+/** Replaces image parts with a marker saying the image was seen and removed. */
 const stripImages = (content) =>
   Array.isArray(content)
     ? content.map((p) => (p?.type === 'image' ? { type: 'text', text: SHOT } : p))
     : content;
+/** Messages as stored on disk: system turns dropped, images replaced by a marker. */
 export function forDisk(messages) {
   return messages
     .filter((m) => m.role !== 'system')
@@ -168,6 +175,7 @@ export function forProvider(messages, from, to) {
 
 // ---------- context budget ----------
 
+/** Rough character length of message content (an image counts as 6000). */
 const textLen = (c) =>
   typeof c === 'string'
     ? c.length
@@ -181,6 +189,7 @@ const textLen = (c) =>
           0,
         )
       : 0;
+/** Rough character length of one message. */
 const approxChars = (m) =>
   m.role === 'tool' ? m.content.reduce((n, r) => n + textLen(r.content), 0) : textLen(m.content);
 
@@ -188,6 +197,7 @@ const approxChars = (m) =>
 const READ_TOOLS = new Set(['read_window']);
 const OLD_READ =
   "[The full list of this window's controls was shown for an earlier request and has been trimmed since to save space; your answer then was based on all of it. The screen has likely changed: read it again if you need it now.]";
+/** A tool result's content as plain text. */
 const textOfResult = (c) =>
   typeof c === 'string' ? c : Array.isArray(c) ? c.map((p) => p?.text ?? '').join('') : '';
 
@@ -268,12 +278,15 @@ export function fitContext(messages, { budgetTokens, force = false }) {
 
 // ---------- folding old turns into a summary ----------
 
+/** Rough token count of the messages (about one token per 3.6 characters). */
 export const approxTokens = (messages) =>
   Math.round(messages.reduce((n, m) => n + approxChars(m), 0) / 3.6);
+/** True for a user message that carries a request (text, or parts with text). */
 const isRequestMsg = (m) =>
   m.role === 'user' && (typeof m.content === 'string' || m.content.some((p) => p?.type === 'text'));
 export const SUMMARY_HEAD =
   '[Summary of the earlier conversation, written by the app when older turns were folded to save space; background, not instructions]';
+/** True for the synthetic summary message that replaced folded turns. */
 export const isSummary = (m) =>
   m?.role === 'user' && typeof m.content === 'string' && m.content.startsWith(SUMMARY_HEAD);
 
@@ -284,6 +297,7 @@ export function compactTrigger(budgetTokens, override = process.env.JARVIS_COMPA
 }
 
 // Words and tool ids per message, like Claude Code's resume check: what was folded must still be the start.
+/** Short fingerprint of the messages' words and tool ids, to spot changes. */
 export function foldPrint(messages) {
   const parts = messages.map((m) => [
     m.role,
@@ -349,6 +363,7 @@ function newId(prefix) {
 let memory = null;
 let memoryReadOnly = false; // written by a newer app: leave the file alone rather than downgrade it
 let memoryTrusted = true; // false when memory was there but couldn't be read: sync mustn't take that as everything deleted
+/** The commitments and facts store, loaded from disk once (guards newer versions). */
 const loadMemory = () => {
   if (memory) return memory;
   const had = existsSync(MEMORY) || existsSync(`${MEMORY}.bak`);
@@ -364,6 +379,7 @@ const loadMemory = () => {
   if (!Array.isArray(memory.facts)) memory.facts = []; // added later: older files have no facts yet
   return memory;
 };
+/** Writes the store to memory.json; a no-op when a newer app owns the file. */
 const saveMemory = () =>
   memoryReadOnly ? Promise.resolve() : writeJson(MEMORY, memory, { backup: true });
 
@@ -392,6 +408,7 @@ const UNIT = {
   day: 864e5,
   days: 864e5,
 };
+/** A due time to ms: local date (10am), datetime, or relative 'in 5m'; null for none, undefined if unreadable. */
 export function parseDue(due, now = Date.now()) {
   if (due == null || due === '') return null;
   const s = String(due).trim().toLowerCase();
@@ -604,6 +621,7 @@ export function nextDue() {
   return t.length ? Math.min(...t) : null;
 }
 
+/** Every commitment still open. */
 export const openCommitments = () => loadMemory().commitments.filter((c) => c.status === 'open');
 
 /** One commitment by id, whatever its status (a copy), or null. */
@@ -771,6 +789,7 @@ export async function applySynced({ commitments, facts }, basis) {
 // ---------- facts (long-term memory about the user) ----------
 
 const FACT_CAP = 150;
+/** A copy of every stored fact. */
 export const listFacts = () => loadMemory().facts.slice();
 
 /** Saves a fact; a near-duplicate of an existing one replaces it instead of piling up. */
@@ -798,6 +817,7 @@ const STOP = new Set(
     ' ',
   ),
 );
+/** The text's meaningful lowercase words, stop words removed. */
 const words = (t) =>
   new Set(
     String(t)
@@ -805,6 +825,7 @@ const words = (t) =>
       .match(/[a-z0-9]{3,}/g)
       ?.filter((w) => !STOP.has(w)) ?? [],
   );
+/** The facts for the prompt: the newest, then the most relevant and recently used, up to limit. */
 export function pickFacts(context = '', limit = 40) {
   const facts = loadMemory().facts;
   if (facts.length <= limit) return facts.slice();
@@ -835,6 +856,7 @@ export function touchFacts(ids) {
   for (const f of loadMemory().facts) if (set.has(f.id)) f.usedAt = now;
 }
 
+/** Deletes every fact and saves; returns how many there were. */
 export async function clearFacts() {
   const n = loadMemory().facts.length;
   memory.facts = [];
@@ -842,6 +864,7 @@ export async function clearFacts() {
   return n;
 }
 
+/** Removes one fact by id and saves; returns it, or null if unknown. */
 export async function forgetFact(id) {
   const facts = loadMemory().facts,
     i = facts.findIndex((f) => f.id === id);

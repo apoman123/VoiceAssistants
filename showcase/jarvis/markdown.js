@@ -14,11 +14,13 @@
     { re: /`([^`\n]+)`/y, make: (m) => ({ t: 'code', s: m[1] }) },
     {
       re: /\[([^\]\n]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/y,
+      /** Builds a link span for a safe URL, else plain text. */
       make: (m) =>
         SAFE_LINK.test(m[2]) ? { t: 'a', href: m[2], c: inline(m[1]) } : { t: 'text', s: m[1] },
     },
     {
       re: /<(https?:\/\/[^>\s]+)>/y,
+      /** Builds a link span from a bare <url>. */
       make: (m) => ({ t: 'a', href: m[1], c: [{ t: 'text', s: m[1] }] }),
     },
     { re: /\*\*(?=\S)([^\n]*?\S)\*\*/y, make: (m) => ({ t: 'b', c: inline(m[1]) }) },
@@ -28,10 +30,12 @@
     { re: /(?<![\w])_(?=\S)([^_\n]*?\S)_(?![\w])/y, make: (m) => ({ t: 'i', c: inline(m[1]) }) },
   ];
   const OPENERS = /[`[<*_~]/;
+  /** Parses inline markdown (**, *, _, ~~, `, links) into spans. */
   function inline(text) {
     const out = [];
     let buf = '',
       i = 0;
+    /** Emits the buffered plain text as a text span. */
     const flush = () => {
       if (buf) {
         out.push({ t: 'text', s: buf });
@@ -72,15 +76,19 @@
   // ---------- blocks ----------
   const BULLET = /^(\s*)[-*+•]\s+(.*)$/,
     NUM = /^(\s*)(\d{1,3})[.)]\s+(.*)$/;
+  /** Whether a line is a --- rule. */
   const isRule = (l) => /^\s*([-*_])(\s*\1){2,}\s*$/.test(l);
+  /** Splits a table row into trimmed cells. */
   const cells = (l) =>
     l
       .trim()
       .replace(/^\||\|$/g, '')
       .split(/(?<!\\)\|/)
       .map((c) => c.trim());
+  /** Whether a line is a table's --- separator row. */
   const isTableSep = (l) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l);
 
+  /** Parses markdown text into blocks: headings, paragraphs, lists, quotes, code, tables, rules and sources. */
   function blocks(text) {
     const lines = String(text ?? '')
       .replace(/\r/g, '')
@@ -89,6 +97,7 @@
     let i = 0,
       lead = false;
     const para = [];
+    /** Closes the paragraph being collected into a block. */
     const endPara = () => {
       if (!para.length) return;
       out.push({ t: 'p', lead: !lead, c: inline(para.join(' ')) });
@@ -220,6 +229,7 @@
     return out;
   }
 
+  /** The plain text of a span list, markers gone. */
   const flatText = (spans) => spans.map((s) => (s.c ? flatText(s.c) : s.s)).join('');
 
   // ---------- flat (speech bubbles) ----------
@@ -228,13 +238,16 @@
     CODE = 2,
     ITAL = 4,
     LINK = 8;
+  /** Flattens markdown to plain text plus a style bit per character, for the dot-grid bubbles. */
   function flat(text) {
     let s = '';
     const sty = [];
+    /** Appends text and its style bits. */
     const put = (str, st) => {
       s += str;
       for (let k = 0; k < str.length; k++) sty.push(st);
     };
+    /** Adds spans' text with their styles folded in. */
     const walk = (spans, st) => {
       for (const sp of spans) {
         if (sp.t === 'text') put(sp.s, st);
@@ -289,6 +302,7 @@
     return { s, sty };
   }
   // The last unclosed ** / ` / [text]( in a line, if any.
+  /** The last unclosed ** / ` / [text]( in a line, if any. */
   function pendingOpen(line) {
     const tick = (line.match(/`/g) ?? []).length % 2 ? line.lastIndexOf('`') : -1;
     if (tick >= 0) return { at: tick, len: 1, st: CODE };

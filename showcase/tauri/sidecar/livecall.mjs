@@ -18,6 +18,7 @@ const ERRORS = {
   mic_permission:
     "macOS isn't letting me use the microphone for the Live call. Turn on Jarvis in the Privacy settings I just opened, or switch to Classic.",
 };
+/** The overlay's words for a call failure; the 'dropped' text when the reason is unknown. */
 export const liveErrorText = (reason) => ERRORS[reason] ?? ERRORS.dropped;
 export const SWITCH_TO_CLASSIC = 'Switch to Classic';
 // ponytail: how long held draw marks wait for her voice before drawing anyway (a walkthrough step waiting for a click
@@ -33,7 +34,7 @@ export const WAKE_SETTLE_MS = 1000;
 // A hung-up call gets a memory pass only when he said at least this many characters in it.
 export const MIN_LEARN_CHARS = 20;
 
-// RMS of a base64 16 kHz s16le mono frame, as a fraction of full scale, and its length in ms.
+/** RMS of a base64 16 kHz s16le mono frame, as a fraction of full scale, and its length in ms. */
 const frameLevel = (data) => {
   const b = Buffer.from(data, 'base64'),
     n = b.length >> 1;
@@ -90,6 +91,7 @@ export function createLiveCall({
   // messages already (a tool call keeps his words up to it, so his turn comes before the tool it led to).
   let messages = [],
     words = { user: { text: '', kept: 0 }, jarvis: { text: '', kept: 0 } };
+  /** Adds the not-yet-kept part of one side's words to the call transcript. */
   const keep = (who) => {
     const w = words[who],
       t = w.text.slice(w.kept).trim();
@@ -101,14 +103,17 @@ export function createLiveCall({
           : { role: 'assistant', content: [{ type: 'text', text: t }] },
       );
   };
+  /** Keeps both sides' words into the transcript. */
   const keepAll = () => {
     keep('user');
     keep('jarvis');
   };
+  /** Keeps one side's finished turn into the transcript and resets its words. */
   const turnDone = (who) => {
     keep(who);
     words[who] = { text: '', kept: 0 };
   };
+  /** Sends a held draw's overlay segments to the ui (voiced: its lines were said by her). */
   const release = (id, voiced) => {
     const h = held.get(id);
     if (!h) return;
@@ -121,32 +126,38 @@ export function createLiveCall({
           : { ...m, e: { ...m.e, beats: m.e.beats.map((b) => ({ ...b, voiced: false })) } },
       );
   };
+  /** Releases every held draw unvoiced. */
   const flushDraws = () => {
     for (const id of [...held.keys()]) release(id, false);
   };
+  /** (Re)arms the timeout that releases a held draw unvoiced if her voice never starts. */
   const holdTimer = (id) => {
     const h = held.get(id);
     clearTimeout(h.timer);
     h.timer = setTimeout(() => release(id, false), holdMs);
   };
 
+  /** Tells the helper to start or stop the call's mic, when the wanted state changes. */
   const capture = (on) => {
     if (capturing !== on) {
       capturing = on;
       send({ type: 'live_capture', on });
     }
   };
+  /** Opens the on-screen reply for her turn (agent stream start). */
   const startTurn = () => {
     if (turn) return;
     turn = { shown: '', speech: speechId };
     ui({ kind: 'live', turn: true });
     ui({ kind: 'agent', e: { type: 'start' } });
   };
+  /** Closes the on-screen reply for her turn (agent stream done). */
   const endTurn = () => {
     if (!turn) return;
     ui({ kind: 'agent', e: { type: 'done', speech: turn.speech ?? undefined } });
     turn = null;
   };
+  /** Tears the call down on screen: held draws out, mic and speech stopped, state closed. */
   const closed = () => {
     flushDraws();
     ready = false;
@@ -158,6 +169,7 @@ export function createLiveCall({
     ui({ kind: 'live', state: 'closed' });
   };
 
+  /** Routes one live.mjs event of the current call to the overlay, transcript, log and stats. */
   function onEvent(me, e) {
     if (me !== call) return; // a call already hung up
     switch (e.type) {
@@ -256,7 +268,7 @@ export function createLiveCall({
     }
   }
 
-  // A call still being made: dropped before it opens (whatever it makes is stopped), and its crops with it.
+  /** A call still being made: dropped before it opens (whatever it makes is stopped), and its crops with it. */
   const dropOpening = () => {
     opening = false;
     call++;
@@ -264,10 +276,13 @@ export function createLiveCall({
     ui({ kind: 'live', state: 'closed' });
   };
 
-  // What each call heard, for the log (no words, only counts and levels): mic seconds and level, Gemini's turns,
-  // how many characters it transcribed from him, and how many chunks of her voice came back.
+  /**
+   * What each call heard, for the log (no words, only counts and levels): mic seconds and level, Gemini's turns,
+   * how many characters it transcribed from him, and how many chunks of her voice came back.
+   */
   const newStats = () => ({ ms: 0, sq: 0, peak: 0, turns: 0, heard: 0, voice: 0 });
   let stats = newStats();
+  /** The call's log summary: mic seconds and level, turns, heard characters, voice chunks. */
   const callStats = () => ({
     micSecs: +(stats.ms / 1000).toFixed(1),
     micRms: +(stats.ms ? Math.sqrt(stats.sq / stats.ms) : 0).toFixed(4),
@@ -277,6 +292,7 @@ export function createLiveCall({
     voiceChunks: stats.voice,
   });
 
+  /** Hangs up the open call: stops it, logs the stats, settles the wake word, and runs the memory pass when worth it. */
   function hangUp(why = 'tap') {
     if (opening) {
       dropOpening();
@@ -308,6 +324,7 @@ export function createLiveCall({
     return true;
   }
 
+  /** Hangs up on a call problem, then offers switching to Classic; switches when the user says yes. */
   async function fail(reason, message) {
     if (brain) {
       hangUp(reason);
@@ -355,6 +372,7 @@ export function createLiveCall({
     hangUp,
     /** A problem outside the call itself (the helper's mic): hang up and show the card. */
     fail,
+    /** Mic audio from the helper: into the call, counted for the stats, and a cut-in check while she talks. */
     pcm(data) {
       if (!brain) return;
       brain.pushAudio(data);
@@ -374,6 +392,7 @@ export function createLiveCall({
       speechId = null;
       ui({ kind: 'speech', stop: true });
     },
+    /** A picture into the open call, if there is one. */
     pushImage(data, mimeType) {
       brain?.pushImage(data, mimeType);
     },

@@ -53,4 +53,5 @@ export function cleanWakeName(raw) {
   return { ok: true, name: w[0].toUpperCase() + w.slice(1).toLowerCase() };
 }
 
+/** The saved wake name, or Jarvis when none is set. */
 export const wakeName = (config) => config?.wakeName || DEFAULT_WAKE_NAME;

@@ -8,6 +8,7 @@
   const R = window.Jarvis;
   const INSET = 12;
   // Its top-left for its size [w, h] inside the safe area { top, right, bottom, left } of a [w, h] viewport.
+  /** The top-left to place a panel of this size inside the safe area. */
   R.agentHomePlace = (size, safe, view) => {
     const s = safe ?? { top: 0, right: 0, bottom: 0, left: 0 };
     return [
@@ -16,6 +17,7 @@
     ];
   };
   // The made panel's open button: where it worked (a folder, a file, a page), else its files; null for neither.
+  /** The made panel's open-button label for a result, or null for neither. */
   R.agentOpenLabel = (result) => {
     const kind = result?.place?.kind;
     if (kind) return { folder: 'Open folder', file: 'Open file', url: 'Open page' }[kind] ?? null;
@@ -140,6 +142,7 @@
   style.textContent = css;
   document.head.appendChild(style);
 
+  /** Makes an element with an optional class and text. */
   const mk = (tag, cls, text) => {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -148,9 +151,13 @@
   };
   const X_SVG =
     '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><path d="M1 1l8 8M9 1L1 9" stroke="currentColor" stroke-width="2" stroke-linecap="square"/></svg>';
+  /** Plays a sound by name, if sfx is loaded. */
   const S = (n) => R.sfx?.play(n);
+  /** Whether the user prefers reduced motion. */
   const reduce = () => !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  /** The device pixel ratio, rounded to halves. */
   const dpr = () => Math.max(1, Math.round((window.devicePixelRatio || 1) * 2) / 2);
+  /** The shared clock: seconds since page load. */
   const now = () => performance.now() / 1000;
 
   // ---------- the DOM ----------
@@ -173,11 +180,13 @@
   const live = mk('div', 'ah-live');
   live.setAttribute('aria-live', 'polite');
   col.append(home, shelvesEl);
+  /** Adds the column and live region to the page. */
   const mount = () => {
     if (!col.isConnected) document.body.append(col, live);
   };
   if (document.body) mount();
   else document.addEventListener('DOMContentLoaded', mount);
+  /** Puts text in the live region for screen readers. */
   const say = (text) => {
     live.textContent = '';
     setTimeout(() => {
@@ -189,7 +198,9 @@
   const shelves = []; // newest first
   const flights = new Set();
   let hatch = null;
+  /** Sends a message to the sidecar, when a sender is wired. */
   const send = (msg) => api.send?.(msg);
+  /** Sizes a canvas to css CSS px at the device ratio; returns the ratio. */
   const sizeCanvas = (c, css) => {
     const d = dpr();
     c.width = css * d;
@@ -203,6 +214,7 @@
   // always shows, the ellipsis standing in for the dot ("landing-pa…html"). Never broken onto a second line.
   // Again once the font has loaded.
   const measure = document.createElement('canvas').getContext('2d');
+  /** Shortens a file name to one line, keeping its extension. */
   const fitName = (span) => {
     const name = span.dataset.name,
       tile = span.parentElement,
@@ -210,6 +222,7 @@
     const room = tile.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - 1;
     const fs = getComputedStyle(span);
     measure.font = `${fs.fontWeight} ${fs.fontSize} ${fs.fontFamily}`;
+    /** Whether the text fits the tile's room. */
     const fits = (t) => measure.measureText(t).width <= room;
     if (room <= 0 || fits(name)) {
       span.textContent = name;
@@ -221,20 +234,24 @@
     while (head.length > 1 && !fits(`${head}…${ext}`)) head = head.slice(0, -1);
     span.textContent = `${head}…${ext}`;
   };
+  /** Shortens every file-name span under root. */
   const fitNames = (root) => {
     for (const n of root.querySelectorAll('.ahs-name[data-name]')) fitName(n);
   };
+  /** Refits every shelf's file names. */
   const refit = () => {
     for (const s of shelves) fitNames(s.el);
   };
   document.fonts?.load('400 11px "Martian Mono"').then(refit, () => {});
   document.fonts?.addEventListener?.('loadingdone', refit);
+  /** The row's status line: waiting, failed, or the agent's step. */
   const statusOf = (a) =>
     a.state === 'waiting'
       ? 'Waiting for your yes'
       : a.state === 'failed'
         ? `Couldn't finish: ${a.reason ?? 'something went wrong'}`
         : a.step || 'Starting';
+  /** Builds a row's DOM and wires its Stop and Allow/Don't allow buttons. */
   function makeRow(a) {
     const el = mk('li', 'ah-row shut'),
       inner = mk('div', 'ah-row-in'),
@@ -298,6 +315,7 @@
       row.status.textContent = 'Stopping…';
       send({ type: 'agent_stop', id: row.id });
     });
+    /** Answers the agent's question and shows the row carrying on. */
     const answer = (allow) => {
       yes.disabled = no.disabled = true;
       send({ type: 'agent_answer', id: row.id, allow });
@@ -317,6 +335,7 @@
     paint(row);
     return row;
   }
+  /** Renders a row's title, status, ask and pose from its agent. */
   function paint(row) {
     const a = row.agent;
     row.el.dataset.state = a.state;
@@ -346,6 +365,7 @@
   }
   // Stop asks first: the first press arms it (Confirm), the second stops; 4 s or a click elsewhere puts it back.
   let armed = null;
+  /** Arms the row's Stop button as Confirm for 4 s. */
   function arm(row) {
     disarm();
     armed = row;
@@ -355,6 +375,7 @@
       if (armed === row) disarm();
     }, 4000);
   }
+  /** Puts the armed row's Stop button back. */
   function disarm() {
     const row = armed;
     if (!row) return;
@@ -373,6 +394,7 @@
     },
     true,
   );
+  /** Rewrites the header's count line from the rows' states. */
   function countLine() {
     const all = [...rows.values()].filter((r) => !r.leaving).map((r) => r.agent.state);
     const w = all.filter((s) => s === 'working').length,
@@ -385,19 +407,23 @@
       [w && `${w} working`, q && `${q} waiting`, f && `${f} failed`].filter(Boolean).join(' · ') ||
       [d && `${d} done`, x && `${x} stopped`].filter(Boolean).join(' · ');
   }
+  /** Plays a row's exit pose, then folds it out and removes it. */
   function removeRow(row, pose) {
     if (row.leaving) return;
     row.leaving = true;
     row.pose = pose;
     row.poseAt = now();
     countLine();
+    /** Removes the row element and glides the shelves up. */
     const gone = () =>
       glide(() => {
         row.el.remove();
         rows.delete(row.id);
         showHome();
       });
+    /** Fades and folds the row shut, then removes it. */
     const fold = () => {
+      /** Fades the row out, then folds it shut. */
       const fadeOut = () => {
         row.el.classList.add('fade');
         setTimeout(
@@ -422,6 +448,7 @@
     flushShelves = () => {
       while (nextShelves.length) addShelf(nextShelves.shift());
     };
+  /** Runs mutate(), then slides the shelves to their new places (FLIP). */
   function glide(mutate) {
     if (gliding) return mutate();
     const els = [...shelvesEl.children],
@@ -443,8 +470,10 @@
         );
     });
   }
+  /** Whether any row is still on screen (not leaving). */
   const anyLive = () => [...rows.values()].some((r) => !r.leaving);
   let goneT = 0;
+  /** Shows the home while rows live; hides it once they're gone. */
   function showHome() {
     if (anyLive()) {
       clearTimeout(goneT);
@@ -457,6 +486,7 @@
       const was = home.classList.contains('on');
       home.classList.remove('on');
       clearTimeout(goneT);
+      /** Hides the home once no rows are left. */
       const hide = () => {
         if (!rows.size && !home.classList.contains('gone'))
           glide(() => {
@@ -468,11 +498,13 @@
       else hide();
     }
   }
+  /** Un-folds a row on the next frame. */
   const openRow = (row) => {
     requestAnimationFrame(() => row.el.classList.remove('shut'));
   };
 
   // ---------- the made shelf ----------
+  /** Builds a made shelf: title, outcome, file tiles and open button. */
   function addShelf(a) {
     for (const s of shelves.filter((s) => s.id === a.id)) closeShelf(s, false);
     const el = mk('section', 'ahs'),
@@ -570,6 +602,7 @@
     });
     wake();
   }
+  /** Removes a shelf with its exit fade. */
   function closeShelf(s, sound) {
     const i = shelves.indexOf(s);
     if (i < 0) return;
@@ -580,6 +613,7 @@
   }
 
   // ---------- hatching and the launch flight ----------
+  /** Makes a floating canvas at (x, y) for a flying mini. */
   function flyCanvas(at) {
     const c = mk('canvas', 'ah-fly');
     c.setAttribute('aria-hidden', 'true');
@@ -589,12 +623,14 @@
     c.style.transform = `translate(${Math.round(at[0] - 20)}px, ${Math.round(at[1] - 20)}px)`;
     return f;
   }
+  /** Starts the hatch animation at [x, y]. */
   function startHatch(at) {
     if (hatch) return;
     hatch = { ...flyCanvas(at), at: now() };
     S('materialize');
     wake();
   }
+  /** Fades out the hatch canvas. */
   function endHatch() {
     if (!hatch) return;
     const h = hatch;
@@ -602,6 +638,7 @@
     h.c.classList.add('out');
     setTimeout(() => h.c.remove(), 220);
   }
+  /** Flies a fresh row's mini from the hatch (or from) to its slot. */
   function launch(row, from) {
     if (reduce() || (!from && !hatch)) {
       endHatch();
@@ -618,6 +655,7 @@
     wake();
   }
   // A 520 ms arc to the row's slot: squashed on take-off, stretched along the way, squashed on landing.
+  /** One frame of a launch flight along its arc. */
   function flyFrame(f, t) {
     const u = Math.min(1, (t - f.t0) / 0.52),
       r = f.row.mini.getBoundingClientRect(),
@@ -652,9 +690,11 @@
 
   // ---------- the frame loop: only while something's on screen ----------
   let raf = 0;
+  /** Starts the frame loop if it isn't running. */
   function wake() {
     if (!raf) raf = requestAnimationFrame(frame);
   }
+  /** Draws every mini on screen; reschedules while something moves. */
   function frame() {
     raf = 0;
     const t = now(),
@@ -707,11 +747,13 @@
   // ---------- events from the sidecar ----------
   const api = {
     send: null,
+    /** Begins the hatch at [x, y]. */
     hatch(at) {
       mount();
       startHatch(at);
     },
     hatchOff: endHatch,
+    /** Handles one sidecar event for the home. */
     event(e, { from = null } = {}) {
       mount();
       const a = e.agent;
@@ -791,6 +833,7 @@
   // ---------- clicks on a click-through overlay ----------
   let rects = null,
     rectsAt = 0;
+  /** The home's and shelves' on-screen rects, cached briefly. */
   const visibleRects = () => {
     if (rects && performance.now() - rectsAt < 100) return rects;
     rects = [];
@@ -805,11 +848,14 @@
     }
     return rects;
   };
+  /** Whether a point is over the home or a shelf. */
   R.homeHit = (x, y) =>
     visibleRects().some(([l, t, w, h]) => x >= l && x <= l + w && y >= t && y <= t + h);
   // Linux: part of the window's click shape (host.js).
+  /** The home's and shelves' rects, for the window's click shape. */
   R.homeRects = () => visibleRects();
   // Top right of the screen this overlay is on, inside its safe area; again when it moves to another screen.
+  /** Puts the column top-right inside the safe area, dropping old shelves if short. */
   const place = () => {
     const [x, y] = R.agentHomePlace([col.offsetWidth || 300, col.offsetHeight], R.safe, [
       innerWidth,

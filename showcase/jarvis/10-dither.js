@@ -1,6 +1,7 @@
 // Dither blobs: a shaded metaball pushed through an ordered-dither threshold into a small fixed palette.
 // Jarvis.ditherKit(options) returns a jarvis definition, so each variant only changes its look and extras.
 (() => {
+  /** Builds a Bayer dither matrix of size n as normalized thresholds. */
   const bayer = (n) => {
     let M = [[0]];
     while (M.length < n) {
@@ -18,6 +19,7 @@
     }
     return { n, t: Float32Array.from(M.flat(), (v) => (v + 0.5) / (n * n)) };
   };
+  /** Builds a fixed dither pattern from literal rows. */
   const fixed = (n, rows) => ({ n, t: Float32Array.from(rows.flat(), (v) => (v + 0.5) / (n * n)) });
   const PATTERNS = {
     bayer4: bayer(4),
@@ -39,12 +41,15 @@
     ),
   };
 
+  /** Defines a dither-blob jarvis variant from its options. */
   Jarvis.ditherKit = (o) => ({
     id: o.id,
     label: o.label,
     bg: o.bg ?? `rgb(${o.pal[0].join(',')})`,
+    /** Creates the blob instance for one environment. */
     create(env) {
       const { clamp, rand } = Jarvis;
+      /** Plays a sound by name, if sfx is loaded. */
       const S = (n) => Jarvis.sfx?.play(n);
       const PAL = o.pal,
         L = PAL.length - 1;
@@ -54,6 +59,7 @@
       // so the shading doesn't crawl across it as it moves.
       let tox = 0,
         toy = 0;
+      /** The dither threshold at grid cell (gx, gy). */
       const th = (gx, gy) => PT[((gy - toy) & PM) * PN + ((gx - tox) & PM)];
       const K = o.matrix ? 4 : 1;
       const GAP = PAL[0].map((c) => (c * 0.7) | 0);
@@ -81,7 +87,9 @@
       // default) or a character from jarvis/people.js ('sarah', 'adrian', 'rita', 'ultren', 'glayos'). Moves, sizes and
       // everything else are shared. Any other look (a gone one) is JARVIS; 'classic', the goo blob and its arrow, is
       // only drawn when a page has no jarvis.js.
+      /** The drawing module for a look, if it exists. */
       const drawn = (l) => (l === 'jarvis' ? Jarvis.jarvis : Jarvis.people?.[l]);
+      /** The best available look for l: it, JARVIS, or the classic blob. */
       const pickLook = (l) => (drawn(l) ? l : drawn('jarvis') ? 'jarvis' : 'classic');
       let look = pickLook(
         typeof location !== 'undefined' ? new URLSearchParams(location.search).get('look') : null,
@@ -113,6 +121,7 @@
       let mask = null,
         EW = 800,
         EH = 600;
+      /** Starts a sidekick act, or queues it while the body is busy. */
       const startAct = (name, quiet) => {
         if (pres.state !== 'shown') {
           pending = name;
@@ -127,6 +136,7 @@
       let wasFlung = false,
         wasAsleep = false,
         snoreT = 3;
+      /** Adds one particle to the spray. */
       const spawn = (x, y, vx, vy, g, lvl, size = 0, rate = 1) =>
         parts.push({ x, y, vx, vy, g, lvl, size, rate, life: 1 });
       let browAt = [];
@@ -154,6 +164,7 @@
         pd = null,
         rect = null,
         ready = false;
+      /** One spring step of p toward (tx, ty). */
       const spring = (p, tx, ty, k, c, dt) => {
         p.vx += ((tx - p.x) * k - p.vx * c) * dt;
         p.vy += ((ty - p.y) * k - p.vy * c) * dt;
@@ -162,6 +173,7 @@
       };
 
       // Writes one logical pixel; in matrix mode it becomes a 3x3 dot with a one-subpixel gap.
+      /** Writes one logical pixel into the frame buffer. */
       const setPx = (gx, gy, c, a = 255, solid = false) => {
         if (gx < 0 || gy < 0 || gx >= gw || gy >= gh) return;
         if (mask) {
@@ -202,9 +214,11 @@
             }
           }
       };
+      /** Puts a palette level at a grid cell. */
       const put = (x, y, lvl = 0) => setPx(x, y, PAL[clamp(lvl, 0, L)]);
       // JARVIS draws points that overlap; the brightest one in each cell wins, then they're written once.
       const jbuf = new Map();
+      /** Buffers a JARVIS point; the brightest per cell wins. */
       const jput = (x, y, l) => {
         const gx = Math.round(x),
           gy = Math.round(y);
@@ -212,10 +226,12 @@
         const key = gy * 8192 + gx;
         if ((jbuf.get(key) ?? -1) < l) jbuf.set(key, l);
       };
+      /** Writes the buffered points to the grid. */
       const jflush = () => {
         for (const [key, l] of jbuf) put(key % 8192, Math.floor(key / 8192), l);
         jbuf.clear();
       };
+      /** Draws a line of cells between two points. */
       const line = (x0, y0, x1, y1, lvl) => {
         const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / P));
         for (let i = 0; i <= n; i++)
@@ -225,6 +241,7 @@
             lvl,
           );
       };
+      /** Draws a filled ellipse of cells. */
       const disc = (cx, cy, rx, ry, lvl) => {
         for (let yy = -ry; yy <= ry; yy++)
           for (let xx = -rx; xx <= rx; xx++)
@@ -232,6 +249,7 @@
               put(cx + xx, cy + yy, lvl);
       };
 
+      /** Draws two pixel eyes; returns the mouth's row. */
       const eyesPixel = (cx, cy) => {
         // Smaller minimums for the small form, so its face isn't all eyes.
         const sm = form === 'small';
@@ -266,6 +284,7 @@
         return cy + eh + Math.max(2, Math.round((R * 0.12) / P));
       };
       // One big eye: bright sclera, dark outline, pupil that tracks the cursor.
+      /** Draws one big eye tracking the cursor; returns the mouth's row. */
       const eyeCyclops = (cx, cy) => {
         const ew = Math.max(4, Math.round((R * 0.34) / P)),
           eh = Math.max(4, Math.round((R * 0.36) / P));
@@ -299,6 +318,7 @@
         return cy + eh + Math.max(3, Math.round((R * 0.16) / P));
       };
       // A dark visor band with two bright slots that slide toward the cursor.
+      /** Draws a dark visor with two bright slots; returns the mouth's row. */
       const eyeVisor = (cx, cy) => {
         const vw = Math.max(6, Math.round((R * 0.62) / P)),
           vh = Math.max(2, Math.round((R * 0.16) / P));
@@ -326,6 +346,7 @@
         }
         return cy + vh + Math.max(3, Math.round((R * 0.16) / P));
       };
+      /** Draws the mouth in the given mode. */
       const mouth = (cx, my, mode) => {
         if (mode === 'shout') {
           disc(cx, my + 1, 2, 2, 0);
@@ -380,6 +401,7 @@
         }
       };
 
+      /** Draws one brow of the given kind. */
       const drawBrow = (b, kind) => {
         const thick = kind === 'angry' ? 2 : 1;
         for (let i = -b.w; i <= b.w; i++) {
@@ -401,6 +423,7 @@
         anger: ['.##.##.', '##...##', '.......', '##...##', '.##.##.'],
         flame: ['..#...', '..##..', '.###.#', '.#####', '######', '##.###', '#...##', '.####.'],
       };
+      /** Draws a pixel speech bubble with an icon. */
       const bubble = (gx, gy, icon) => {
         const rows = ICONS[icon],
           sc = P < 6 && form === 'default' ? 2 : 1,
@@ -429,6 +452,7 @@
                 for (let b = 0; b < sc; b++) put(x0 + 2 + i * sc + b, y0 + 2 + j * sc + a, ink);
         });
       };
+      /** Draws the floating mitts for the current act or pose. */
       const drawHands = (bx, by) => {
         if (arms < 0.12 || form === 'cursor' || look === 'jarvis') return;
         // Floating mitts, no arms: they pop out of the body edge and stay readable over it.
@@ -467,7 +491,9 @@
       ];
       const AX = 4,
         AY = 7;
+      /** The arrow's character at column c, row r. */
       const cell = (c, r) => (r >= 0 && r < ARROW.length ? ARROW[r][c] : undefined);
+      /** Draws the cursor form: an LED arrow pointer with a small face. */
       const drawCursor = (bx, by, shX, shY, shK) => {
         const gx0 = Math.round(bx / P) - AX,
           gy0 = Math.round(by / P) - AY;
@@ -510,6 +536,7 @@
         });
         // Face: two dot eyes in the wide part of the arrow, and a one-dot mouth. Solid cells (no LED gap) so the
         // glow can't wash them out at this size.
+        /** A solid dark cell for the cursor's face. */
         const ink = (x, y) => setPx(x, y, PAL[0], 255, true);
         const lx = face.lookX > 0.5 ? 1 : 0,
           ly = face.lookY > 0.6 ? 1 : 0;
@@ -553,7 +580,9 @@
         crt: { in: 0.56, out: 0.55, sIn: 'crt_on', sOut: 'crt_off' },
         drop: { in: 0.62, out: 0.66, sIn: 'drop', sOut: null },
       };
+      /** Smoothstep from 0 to 1. */
       const smooth = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
+      /** Moves the body and all its followers to (x, y) at once. */
       const teleport = (x, y) => {
         m.x = x;
         m.y = y;
@@ -590,6 +619,7 @@
         arms = 0;
         m.stretch = 0;
       };
+      /** Spawns landing dust around (x, y). */
       const dust = (x, y, n) => {
         for (let i = 0; i < n; i++) {
           const s = i % 2 ? 1 : -1;
@@ -605,6 +635,7 @@
           );
         }
       };
+      /** Plays an entrance performance; false if already here. */
       const appear = (variant, x = m.x, y = m.y) => {
         if (pres.state === 'shown' || pres.state === 'in') return false;
         const v = PRES[variant] ? variant : 'materialize';
@@ -626,6 +657,7 @@
         S(PRES[v].sIn);
         return true;
       };
+      /** Plays an exit performance; false if already gone. */
       const vanish = (variant, instant = false) => {
         if (instant) {
           Object.assign(pres, { state: 'hidden', u: 1 });
@@ -658,8 +690,10 @@
         return true;
       };
       // Front of the materialize dissolve, shared by the mask and the particle spray.
+      /** The materialize dissolve's front, 0 to 1. */
       const front = () => (pres.state === 'in' ? pres.u * 1.25 - 0.1 : pres.u * 1.2 - 0.05);
       // Keep the goo tail in a tight streak behind a fast vertical move instead of lagging into lobes.
+      /** Keeps the goo tail in a tight streak behind a fast move. */
       const streak = (dir) =>
         tail.forEach((q, i) => {
           q.x = m.x;
@@ -667,6 +701,7 @@
           q.vx = 0;
           q.vy = 0;
         });
+      /** Advances the presence performance by dt. */
       const presStep = (dt) => {
         const p = pres,
           D = PRES[p.v],
@@ -796,6 +831,7 @@
       // picture of show and hide, quicker. A straight cut under reduced motion, or when it isn't fully shown.
       const BLINK = { out: 0.16, in: 0.2 };
       let bl = null;
+      /** Runs the blink's middle move and brings the followers along. */
       const blinkMid = () => {
         const x0 = m.x,
           y0 = m.y;
@@ -808,6 +844,7 @@
           q.y += dy;
         }
       };
+      /** Finishes the current blink at once. */
       const blinkCut = () => {
         if (!bl) return;
         if (bl.dir === 'out') blinkMid();
@@ -815,12 +852,14 @@
         bl = null;
         r();
       };
+      /** Blinks out, runs mid, and blinks back in; resolves when done. */
       const blink = (mid) =>
         new Promise((res) => {
           blinkCut(); // one at a time: a hop still playing lands first
           bl = { dir: 'out', u: 0, mid, res };
           if (lastEnv?.reduced || pres.state !== 'shown') blinkCut();
         });
+      /** Advances the blink by dt. */
       const blinkStep = (dt) => {
         if (!bl) return;
         if (pres.state !== 'shown') {
@@ -836,6 +875,7 @@
         } else blinkCut();
       };
       // CRT: scale the finished frame around the body; returns null when not playing.
+      /** The CRT show/hide transform around the body, or null. */
       const crtXform = () => {
         if (!bl && (pres.v !== 'crt' || (pres.state !== 'in' && pres.state !== 'out'))) return null;
         const u = bl ? bl.u : pres.u;
@@ -883,8 +923,11 @@
         lerp = Jarvis.lerp;
       let mo = null,
         lastMorph = null;
+      /** Ease-in-out cubic over 0 to 1. */
       const mEase = (u) => (u < 0.5 ? 4 * u * u * u : 1 - (-2 * u + 2) ** 3 / 2);
+      /** Back-out ease over 0 to 1. */
       const mBack = (u) => 1 + 2.2 * (u - 1) ** 3 + 1.2 * (u - 1) ** 2;
+      /** Spawns LED sparks, gathering in or bursting out. */
       const sparks = (inward, n, spread) => {
         for (let i = 0; i < n; i++) {
           const a = rand(0, Math.PI * 2),
@@ -915,6 +958,7 @@
             );
         }
       };
+      /** Advances the morph by dt. */
       const morphStep = (dt) => {
         if (!mo) return;
         if (pres.state !== 'shown' || mo.instant) {
@@ -940,6 +984,7 @@
         }
       };
       // { sx, sy, rot, lift } around the body point while morphing, else null.
+      /** The morph's scale and rotate transform, or null. */
       const morphXform = () => {
         if (!mo || mo.instant) return null;
         const { style } = mo;
@@ -977,6 +1022,7 @@
           lift: 0,
         };
       };
+      /** Morphs to another size or form; resolves when settled. */
       const morph = (to) =>
         new Promise((res) => {
           const f = ['small', 'cursor'].includes(to) ? to : 'default';
@@ -1019,6 +1065,7 @@
 
       // A drawn look: JARVIS's globe (or reticle at cursor size), or a character, with what it's doing passed in
       // for its motion and face.
+      /** Draws the picked look (globe or character) at the body point. */
       const drawLook = (bx, by, env) => {
         const J = drawn(look);
         if (!J) return;
@@ -1098,6 +1145,7 @@
       // Following the cursor: how far the body is from its grid cell (dx, dy in CSS px) and that cell, or null.
       // The cell comes from where it is, not its little gestures (ox, oy: a talking bounce): those moved the
       // cell, and with it the speech bubble and its text, up and down with every bounce.
+      /** The body's offset from its grid cell while following, or null. */
       const glideSnap = () => {
         if (!m.drive || (pres.state !== 'shown' && pres.state !== 'in') || P <= 0) return null;
         const bx = m.x,
@@ -1107,6 +1155,7 @@
         return { dx: cx * P - bx, dy: cy * P - by, cx, cy };
       };
       // Moves the body and everything that rides with it (tail, hands, ears, antenna, drips, the agent's bubbles).
+      /** Moves the body and everything riding with it by (dx, dy). */
       const shiftAll = (dx, dy) => {
         if (!dx && !dy) return;
         m.x += dx;
@@ -1152,59 +1201,76 @@
         spawn,
         S,
         startAct,
+        /** The current pixel size. */
         get P() {
           return P;
         },
+        /** The body's radius in CSS px. */
         get R() {
           return R;
         },
+        /** The grid's width in cells. */
         get gw() {
           return gw;
         },
+        /** The grid's height in cells. */
         get gh() {
           return gh;
         },
+        /** The blob's clock in seconds. */
         get t() {
           return t;
         },
+        /** Whether an act is playing. */
         get busy() {
           return !!act;
         },
         appear,
         vanish,
+        /** Stops the current act. */
         stopAct: () => {
           if (act) {
             act = null;
             nextAct = rand(3, 6);
           }
         },
+        /** Whether a morph is playing. */
         get morphing() {
           return !!mo;
         },
+        /** Blinks out, runs mid, and blinks back in. */
         blink: (mid) => blink(mid),
+        /** The presence state: shown, hidden, in or out. */
         get presence() {
           return pres.state;
         },
+        /** The presence performance's progress, 0 to 1. */
         get presU() {
           return pres.u;
         },
+        /** The current form: default, small or cursor. */
         get form() {
           return form;
         },
+        /** The current look's name. */
         get look() {
           return look;
         },
         // From the cursor form's arrow tip to the body point (the pen draws with the tip), and the size the user picked.
+        /** From the cursor arrow's tip to the body point. */
         get tip() {
           return [AX * P, AY * P];
         },
+        /** The size the user picked. */
         get userForm() {
           return userForm;
         },
+        /** Morphs to another size or form. */
         morph: (to) => morph(to),
       };
       // Nothing moving on the body itself (no act, particles, squash or strong expression): a still picture of it
       // is all of it, so something else can draw it (the native follower, buddy.swift).
+      /** Whether the body is still enough to snapshot. */
       kit.calmBody = () =>
         pres.state === 'shown' &&
         !bl &&
@@ -1221,6 +1287,7 @@
         !m.flung;
       // The body as drawn right now, eyes open and shut: PNG (base64) at the screen's scale, its size in CSS px and
       // where the body point (m.x, m.y) is in it.
+      /** The body as PNG sprites (eyes open and shut), or null. */
       kit.sprite = () => {
         if (!lastEnv || pres.state !== 'shown') return null;
         const env = lastEnv,
@@ -1251,6 +1318,7 @@
           ay: m.y - r.y0,
         };
       };
+      /** Switches to form f and resizes. */
       const swapForm = (f) => {
         form = f;
         if (lastEnv) self.resize(lastEnv);
@@ -1264,34 +1332,45 @@
         agent: plug?.api,
         appear,
         vanish,
+        /** Whether it's hidden or on its way out. */
         get hidden() {
           return pres.state === 'hidden' || pres.state === 'out';
         },
         // Fully gone (not even leaving): nothing of it is drawn.
+        /** Whether it's fully gone. */
         get gone() {
           return pres.state === 'hidden';
         },
+        /** Whether the plugin takes a hit at (x, y). */
         hit: (x, y) => !!plug?.hit?.(x, y),
+        /** Lets the plugin handle a press at (x, y). */
         press: (x, y) => plug?.press?.(x, y),
+        /** Lets the plugin handle a wheel scroll. */
         wheel: (dy) => plug?.wheel?.(dy),
+        /** The current form. */
         get form() {
           return form;
         },
         // The user's size. While a drawing holds it as its cursor, it changes back to this one when it's let go.
+        /** Sets the user's size; a drawing's cursor form reverts to it. */
         setForm(f) {
           userForm = ['small', 'cursor'].includes(f) ? f : 'default';
           if (!plug?.ghost?.()) swapForm(userForm);
         },
+        /** Whether the plugin holds it as a drawing's ghost. */
         ghost: () => !!plug?.ghost?.(),
         morph,
+        /** The current look's name. */
         get look() {
           return look;
         },
+        /** Switches to look l, falling back when it's gone. */
         setLook(l) {
           look = pickLook(l);
           jst.spin = 0;
           jst.tail = null;
         },
+        /** Recomputes the grid, pixel size and body radius for env. */
         resize(env) {
           lastEnv = env;
           const S = Jarvis.unit(env);
@@ -1316,6 +1395,7 @@
           R = form === 'cursor' ? 26 : clamp(S * 0.15, 28, 140) * (form === 'small' ? 0.5 : 1);
           m.radius = R * (o.ears || o.antenna ? 1.35 : 1.25);
         },
+        /** React to a boop: a squash, a sound and a little hype. */
         boop() {
           sq.kick(11);
           S('boop');
@@ -1325,12 +1405,15 @@
             });
           if (!forced) startAct('hype', true);
         },
+        /** React to being grabbed with a sound. */
         grab() {
           S('grab');
         },
+        /** React to a tap with a pip. */
         tap() {
           S('pip');
         },
+        /** React to a bonk: a squash, splats and an upset act. */
         bonk() {
           sq.kick(16);
           S('bonk');
@@ -1347,6 +1430,7 @@
               life: 1,
             });
         },
+        /** Advances the simulation: movement, acts, particles and sounds. */
         update(dt, env) {
           t += dt;
           jst.dt = dt;
@@ -1599,6 +1683,7 @@
         // While it follows the cursor the picture is drawn with the body snapped to its grid cell, so the same dots
         // light up frame after frame, and draw() slides the finished layer the rest of the way. Drawing it at the
         // exact spot instead re-picks the dots every frame, which reads as shimmer.
+        /** Paints the LED grid and returns the area it covers, or null. */
         prepare(env) {
           const sn = glideSnap();
           if (!sn) {
@@ -1621,6 +1706,7 @@
             oy = gy;
           }
         },
+        /** Draws the blob into the frame buffer. */
         paint(env) {
           ready = false;
           rect = null;
@@ -1910,6 +1996,7 @@
             sig,
           };
         },
+        /** Blits the prepared frame to the canvas, with glide, CRT and morph effects. */
         draw(ctx, env) {
           if (!ready) this.prepare(env);
           // Reset even when there was nothing to show, or callers that only call draw() never paint again.

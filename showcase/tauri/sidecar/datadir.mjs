@@ -24,14 +24,18 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 
+/** True for migration-skipped entries: .DS_Store, .tmp files, MOVED.txt. */
 const SKIP = (name) => name === '.DS_Store' || name.endsWith('.tmp') || name === 'MOVED.txt';
 const TMP = /^\.Data-(\d+)\.tmp$/;
 
+/** The folder data lives under: JARVIS_DATA_DIR, else the home folder. */
 export const baseDir = (env = process.env) => env.JARVIS_DATA_DIR || os.homedir();
 // The folder in use: ~/Jarvis (or the old ~/Roamies while it can't be renamed; see moveOldRoot).
+/** The data root in use: ~/Jarvis, or ~/Roamies until it can be renamed. */
 export const jarvisDir = (env = process.env) => dataPaths(env).root;
 
 // The old layout: ~/.gg/sidekick and ~/.gg/sidekick.json, or <JARVIS_DATA_DIR>/sidekick(.json) in tests.
+/** The old layout's base: ~/.gg, or JARVIS_DATA_DIR in tests. */
 export const oldBase = (env = process.env) => env.JARVIS_DATA_DIR || path.join(os.homedir(), '.gg');
 
 // The folder's name before the app was renamed Jarvis.
@@ -72,6 +76,7 @@ export function layout(base, old, root = path.join(base, 'Jarvis')) {
   };
 }
 
+/** True when the process id exists (EPERM means it does, owned by another). */
 const alive = (pid) => {
   try {
     process.kill(pid, 0);
@@ -80,6 +85,7 @@ const alive = (pid) => {
     return e.code === 'EPERM';
   }
 };
+/** True when the path is an existing directory. */
 const isDir = (p) => {
   try {
     return statSync(p).isDirectory();
@@ -89,6 +95,7 @@ const isDir = (p) => {
 };
 
 // Files to bring across, as [from, to-relative-to-Data]; models/ is renamed across afterwards instead.
+/** [source, path-relative-to-Data, isDirectory] pairs of everything to copy across. */
 function plan(L) {
   const out = [];
   const walk = (from, rel) => {
@@ -109,6 +116,7 @@ function plan(L) {
   return out;
 }
 
+/** Copies one file: private (0600), fsynced, original timestamps kept. */
 function copyOne(src, dst) {
   copyFileSync(src, dst);
   chmodSync(dst, 0o600); // the store keeps every data file private
@@ -122,6 +130,7 @@ function copyOne(src, dst) {
   utimesSync(dst, st.atime, st.mtime);
 }
 
+/** True when the file holds valid JSON. */
 const parses = (file) => {
   try {
     JSON.parse(readFileSync(file, 'utf8'));
@@ -131,6 +140,7 @@ const parses = (file) => {
   }
 };
 
+/** Checks the temporary copy against the sources; throws on any mismatch. */
 function verify(files, tmp) {
   for (const [src, rel, dir] of files) {
     const dst = path.join(tmp, rel);

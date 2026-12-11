@@ -21,6 +21,7 @@ export const DEFAULT_RETURNS = {
   organizer: 'answer',
   operator: 'answer',
 };
+/** What it hands back: its `returns` when valid, else its type's default. */
 const returnsOf = (a) =>
   RETURNS.includes(a?.returns) ? a.returns : (DEFAULT_RETURNS[a?.type] ?? 'files');
 // Every type works with files, commands and the web; the screen and the user's lists stay the chat's. The operator is
@@ -72,9 +73,12 @@ export const toolsFor = (type, all) =>
       (type === 'operator' || !SCREEN_TOOLS.includes(t.name)),
   );
 
+/** A number as two digits. */
 const pad = (n) => String(n).padStart(2, '0');
+/** The date as YYYY-MM-DD. */
 export const dayOf = (d = new Date()) =>
   `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+/** The time as HH:MM. */
 export const clockOf = (d = new Date()) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 
 /** "2026-11-13 Dog brand landing page": a folder name that's safe everywhere, unique among `taken`. */
@@ -103,6 +107,7 @@ const START_AGENT =
   /\b(send|create|start|spawn|launch|spin up|fire up|kick off|get|have|use|deploy|dispatch|set up|make)\s+(?:(?:me|out|off|up)\s+)?(?:an?|another|one|two|three|some|\d+)\s+(?:[\w-]+\s+){0,2}?agents?\b/i;
 const BACKGROUND =
   /\b(do|run|make|build|write|research|handle|work on|keep going|go|find|tidy|sort)\b[^.?!]{0,60}\bin the background\b|\bbackground agents?\b/i;
+/** True when the text asks to start a background agent, not a question about agents. */
 export const wantsAgent = (text) => {
   const t = String(text ?? '');
   return !ASKS_ABOUT.test(t) && (START_AGENT.test(t) || BACKGROUND.test(t));
@@ -120,6 +125,7 @@ export function liveAgentsText(list, { now = Date.now(), userName = 'The user' }
     .sort((a, b) => (b.started ?? 0) - (a.started ?? 0))
     .slice(0, 12);
   if (!shown.length) return '';
+  /** One agent as a line of the live-state text. */
   const line = (a) => {
     const head = `- ${a.id} "${a.title}" (${a.subLabel ? `${a.subLabel} subagent, ` : ''}${a.type}${a.request ? `, asked: ${exactWords(a.request, 160)}` : ''}): `;
     if (a.state === 'working') return `${head}working`;
@@ -169,6 +175,7 @@ export function agentNews(list, { launchAt = 0 } = {}) {
       asked: a.request ?? null,
     }));
 }
+/** The news items as lines for the prompt. */
 const newsBlock = (items, userName) =>
   items
     .map((i) => {
@@ -205,6 +212,7 @@ export function canNudge(s = {}) {
     s.quietMs >= 1500
   );
 }
+/** One plain line per item, for speaking the news without a model. */
 const fallbackLine = (items) =>
   items
     .map((i) =>
@@ -230,9 +238,11 @@ export function newsDesk({
 }) {
   let quietSince = now(),
     last = '';
+  /** Restarts the quiet clock. */
   const stir = () => {
     quietSince = now();
   };
+  /** One pass: enqueues a news turn, or speaks a plain line, when the gates pass. */
   function tick() {
     const g = gates();
     const sig = JSON.stringify(g);
@@ -251,6 +261,7 @@ export function newsDesk({
     say(fallbackLine(items), items.some((i) => i.kind !== 'done') ? 'concerned' : 'happy');
     return 'said';
   }
+  /** The note riding on the user's next message, or '' when there is none. */
   function along(text, { intro = false, news: isNews = false, agentish = false } = {}) {
     if (intro || isNews || agentish || text.startsWith('(')) return '';
     const items = news();
@@ -258,12 +269,14 @@ export function newsDesk({
     markTold(items.map((i) => i.id));
     return `\n${newsText(items, userName, { along: true })}`;
   }
+  /** Marks a news turn's items told, however the turn goes. */
   const started = (ids) => {
     if (ids?.length) markTold(ids);
   };
   return { tick, along, started, stir };
 }
 
+/** The real path of p, or null when it does not exist. */
 const realOr = (p) => {
   try {
     return fs.realpathSync.native(p);
@@ -271,8 +284,11 @@ const realOr = (p) => {
     return null;
   }
 };
+/** True when a is dir or inside it. */
 const within = (a, dir) => !!a && !!dir && (a === dir || a.startsWith(dir + path.sep));
+/** A leading ~ replaced with the home folder. */
 const expandHome = (p) => String(p).replace(/^~(?=$|\/|\\)/, os.homedir());
+/** True when two paths hold identical files. */
 const sameFile = (a, b) => {
   try {
     const x = fs.statSync(a),
@@ -287,6 +303,7 @@ const sameFile = (a, b) => {
 const OWN = new Set(['files', 'work', 'inputs', 'history.md', '.agent.json']);
 // Something it made but saved loose in its folder belongs in files/: moved there, or, when files/ already holds the
 // same thing, that copy is the one listed. Never deleted or overwritten.
+/** A loose file in the agent's folder moved into files/, or the matching copy when files/ already holds it. */
 function intoFiles(real, home) {
   if (path.dirname(real) !== home || OWN.has(path.basename(real))) return real;
   const dest = path.join(home, 'files', path.basename(real));
@@ -300,6 +317,7 @@ function intoFiles(real, home) {
   }
 }
 // Where it worked: a web address, or a folder or file that exists. → { place } or { error }
+/** The place checked: a web address or an existing folder or file, as { place } or { error }. */
 function checkPlace(raw, dir) {
   const p = String(raw ?? '').trim();
   if (!p) return { place: null };
@@ -339,6 +357,7 @@ const REPORT_MAX = 1200;
  *  → { error } or { result: { outcome, report, place, needs_you, files: [{ path, rel, name, what }] } } */
 // The launch is the request's reply: once send_agent runs, the chat's other tools are refused until the next request
 // (it once took a screenshot of the whole screen right after launching a currency lookup).
+/** Wraps the tools so nothing but send_agent runs after a launch in the same request. */
 export function holdAfterLaunch(tools, requestOf) {
   let launchedIn = null;
   for (const t of tools) {
@@ -354,6 +373,7 @@ export function holdAfterLaunch(tools, requestOf) {
   return tools;
 }
 
+/** finish's arguments checked and normalised, or the reason they are not fit. */
 export function checkFinish(args, { dir, deliverTo = null, returns = 'files' } = {}) {
   const outcome = String(args?.outcome ?? '')
     .replace(/\s+/g, ' ')
@@ -489,12 +509,14 @@ const IMAGE = {
   '.gif': 'image/gif',
   '.webp': 'image/webp',
 };
+/** The string on one line, cut to n characters with an ellipsis. */
 const one = (s, n) => {
   const t = String(s ?? '')
     .replace(/\s+/g, ' ')
     .trim();
   return t.length > n ? `${t.slice(0, n - 1)}…` : t;
 };
+/** True when the path exists. */
 const exists = (p) =>
   fs.promises.stat(p).then(
     () => true,
@@ -522,8 +544,10 @@ export function createAgents({
     launchAt = now();
   const agents = new Map(),
     procs = new Map();
+  /** The agents working or waiting. */
   const running = () =>
     [...agents.values()].filter((a) => a.state === 'working' || a.state === 'waiting');
+  /** An agent as the overlay and panel see it. */
   const pub = (a) => ({
     id: a.id,
     title: a.title,
@@ -552,8 +576,10 @@ export function createAgents({
         }
       : null,
   });
+  /** Sends an agents event for a to the overlay. */
   const tell = (type, a) => ui({ kind: 'agents', e: { type, agent: pub(a) } });
   const pending = new Map(); // id → timer: progress updates go out at most every 300 ms
+  /** Queues an update event for a, at most one every 300 ms. */
   const update = (a) => {
     if (pending.has(a.id)) return;
     pending.set(
@@ -564,6 +590,7 @@ export function createAgents({
       }, 300),
     );
   };
+  /** Writes the agent's .agent.json state file. */
   const saveState = (a) => {
     const { workFrom, ...keep } = a;
     return fs.promises
@@ -573,7 +600,9 @@ export function createAgents({
       )
       .catch((e) => log('agent_save', { id: a.id, error: String(e.message) }));
   };
+  /** A time as 'YYYY-MM-DD HH:MM'. */
   const stamp = (t) => `${dayOf(new Date(t))} ${clockOf(new Date(t))}`;
+  /** Appends the run to history.md and the index, and saves the state. */
   async function record(a) {
     const files = (a.result?.files ?? [])
       .map((f) => `${f.rel}${f.what ? ` (${f.what})` : ''}`)
@@ -619,6 +648,7 @@ export function createAgents({
     }
   })().catch((e) => log('agents_load', { error: String(e.message) }));
 
+  /** A fresh agent id not in use. */
   const newId = () => {
     for (;;) {
       const id = `a${Math.random().toString(36).slice(2, 5)}`;
@@ -628,6 +658,7 @@ export function createAgents({
   const actionsOff =
     'File edits and commands are switched off, and agents need them. Tell the user to turn on "Allow File Edits & Commands" if they want one.';
 
+  /** Validates and launches one agent run (or a continuation), then spawns its process. */
   async function start({
     type,
     title,
@@ -822,6 +853,7 @@ export function createAgents({
     return a;
   }
 
+  /** Forks the worker process for an agent and wires its IPC. */
   function spawn(a, startMsg) {
     const child = fork(runner, [], {
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
@@ -839,6 +871,7 @@ export function createAgents({
     child.send(startMsg);
   }
 
+  /** Handles one IPC message from an agent's worker. */
   function onMessage(a, p, m) {
     if (!m || typeof m !== 'object') return;
     p.beat = now();
@@ -888,6 +921,7 @@ export function createAgents({
     } else if (m.t === 'finish') a.result = m.result;
     else if (m.t === 'end') p.end = m;
   }
+  /** Clears a waiting ask and marks the agent working again. */
   function resume(a) {
     a.ask = null;
     a.told = true;
@@ -901,6 +935,7 @@ export function createAgents({
     saveState(a);
   }
 
+  /** Ends an agent when its worker closes: state, delivery, records and events. */
   async function finish(a, p, code, signal) {
     if (procs.get(a.id) !== p) return;
     procs.delete(a.id);
@@ -936,6 +971,7 @@ export function createAgents({
     });
   }
   // A copy of each file it made goes where they asked; nothing there is overwritten.
+  /** Copies each file it made to the delivery folder, never overwriting. */
   async function deliver(a) {
     a.delivered = [];
     try {
@@ -959,6 +995,7 @@ export function createAgents({
     }
   }
 
+  /** Stops a working agent: SIGTERM, then SIGKILL after a grace. */
   function stop(id, { state = 'stopped', reason = 'Stopped by you' } = {}) {
     const a = agents.get(String(id)),
       p = procs.get(String(id));
@@ -976,6 +1013,7 @@ export function createAgents({
     return true;
   }
   // Work time (waiting for a yes doesn't count), heartbeats and stalls, every few seconds.
+  /** Stops agents that ran too long, froze or got stuck. */
   function check() {
     const t = now();
     for (const a of running()) {
@@ -992,6 +1030,7 @@ export function createAgents({
   const watch = setInterval(check, 5000);
   watch.unref?.();
 
+  /** Sends the user's yes/no to an agent waiting for it. */
   function answer(id, allow) {
     const a = agents.get(String(id)),
       p = procs.get(String(id));
@@ -1000,6 +1039,7 @@ export function createAgents({
     resume(a);
     return true;
   }
+  /** The real path of p when it is inside the agent's folder or a delivered copy. */
   const inside = (a, p) => {
     const real = (() => {
       try {
@@ -1021,6 +1061,7 @@ export function createAgents({
   };
   // A file it made, opened from its tile: only inside its folder (or a delivered copy), and a script is shown in
   // its folder instead of run.
+  /** Opens (or reveals) a file the agent made, from its tile. */
   async function openFile(id, rel) {
     const a = agents.get(String(id));
     if (!a) return false;
@@ -1038,6 +1079,7 @@ export function createAgents({
     return true;
   }
   // Its open button: where it worked when it said (a page, a folder, a file), else what it made.
+  /** The tile's open button: the place it worked, else its folder. */
   async function openFolder(id, { files: own = false } = {}) {
     const a = agents.get(String(id));
     if (!a) return false;
@@ -1063,6 +1105,7 @@ export function createAgents({
     await config.open((await listFiles(a.dir)).some((f) => f.startsWith('files/')) ? files : a.dir);
     return true;
   }
+  /** Marks an agent's row seen. */
   function dismiss(id) {
     const a = agents.get(String(id));
     if (!a) return;
@@ -1070,6 +1113,7 @@ export function createAgents({
     if (!procs.has(a.id)) saveState(a);
   }
 
+  /** Passes a message to a working agent, or restarts a finished one with it. */
   async function steer(id, message) {
     const a = agents.get(String(id)),
       p = procs.get(String(id));
@@ -1081,6 +1125,7 @@ export function createAgents({
     const b = await start({ type: a.type, title: a.title, brief: String(message), continue: a.id });
     return `${b.id} is working again in the same folder. Don't add anything: the launch is your reply.`;
   }
+  /** An agent's history and file list, for agent_report. */
   async function report(id) {
     const a = agents.get(String(id));
     if (!a) throw new Error(`No agent ${id}.`);
@@ -1194,8 +1239,10 @@ export function createAgents({
 }
 
 // What's in an agent's folder, as paths from it (state and history left out), at most 60.
+/** The paths in an agent's folder (state and history left out), at most 60. */
 async function listFiles(dir) {
   const out = [];
+  /** Walks one folder, adding its files (and subfolders' files) to out. */
   const walk = async (rel) => {
     for (const e of await fs.promises
       .readdir(path.join(dir, rel), { withFileTypes: true })

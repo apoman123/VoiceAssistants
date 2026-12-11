@@ -38,6 +38,7 @@
     'archive',
     'other',
   ];
+  /** The icon kind a file (or folder) name maps to. */
   const fileKind = (name, dir = false) => {
     const n = String(name ?? '');
     if (dir || n.endsWith('/')) return 'folder';
@@ -47,13 +48,17 @@
 
   // ---------- pixel-art file icons: 12x12 grids in the teal family ----------
   const INK = { k: '#051214', d: '#0e5c60', m: '#28c4b8', a: '#78ffe2', h: '#e6fffa' };
+  /** An empty 12x12 grid of '.' cells. */
   const blank = () => Array.from({ length: 12 }, () => Array(12).fill('.'));
+  /** Sets the given cells of a grid to a character. */
   const put = (g, cells, ch) => {
     for (const [r, c] of cells) if (g[r]?.[c] != null) g[r][c] = ch;
   };
+  /** Fills a run of one grid row with a character. */
   const row = (g, r, c0, c1, ch) => {
     for (let c = c0; c <= c1; c++) g[r][c] = ch;
   };
+  /** Draws a box with a bright border and a filled middle. */
   const box = (g, r0, c0, r1, c1, fill) => {
     for (let r = r0; r <= r1; r++)
       for (let c = c0; c <= c1; c++)
@@ -68,8 +73,10 @@
     ...Array(7).fill('.adddddddda.'),
     '.aaaaaaaaaa.',
   ];
+  /** A fresh copy of the folded-page grid. */
   const page = () => PAGE.map((r) => r.split(''));
   const GRIDS = {
+    /** The document icon: a page with text lines. */
     doc: () => {
       const g = page();
       row(g, 2, 2, 5, 'h');
@@ -78,6 +85,7 @@
       row(g, 9, 2, 6, 'm');
       return g;
     },
+    /** The PDF icon: a page with a filled lower band. */
     pdf: () => {
       const g = page();
       row(g, 2, 2, 5, 'h');
@@ -94,6 +102,7 @@
       );
       return g;
     },
+    /** The spreadsheet icon: a page with grid lines. */
     sheet: () => {
       const g = page();
       row(g, 4, 2, 9, 'a');
@@ -109,6 +118,7 @@
         );
       return g;
     },
+    /** The code icon: a page with angle brackets. */
     code: () => {
       const g = page();
       put(
@@ -130,6 +140,7 @@
       );
       return g;
     },
+    /** The audio icon: a page with a music note. */
     audio: () => {
       const g = page();
       put(
@@ -152,6 +163,7 @@
       );
       return g;
     },
+    /** The video icon: a page with a play triangle. */
     video: () => {
       const g = page();
       put(
@@ -171,18 +183,21 @@
       );
       return g;
     },
+    /** The archive icon: a page with a zipper. */
     archive: () => {
       const g = page();
       for (let r = 1; r <= 7; r++) put(g, [[r, r % 2 ? 5 : 6]], 'h');
       for (const r of [8, 9]) row(g, r, 5, 6, 'a');
       return g;
     },
+    /** The generic file icon: a page with plain lines. */
     other: () => {
       const g = page();
       row(g, 5, 2, 8, 'm');
       row(g, 7, 2, 7, 'm');
       return g;
     },
+    /** The folder icon. */
     folder: () => {
       const g = blank();
       box(g, 2, 0, 10, 11, 'd');
@@ -190,6 +205,7 @@
       row(g, 4, 1, 10, 'm');
       return g;
     },
+    /** The web icon: a browser window with a globe. */
     web: () => {
       const g = blank();
       box(g, 1, 0, 10, 11, 'd');
@@ -235,6 +251,7 @@
       );
       return g;
     },
+    /** The image icon: a frame with a sun over hills. */
     image: () => {
       const g = blank();
       box(g, 1, 0, 10, 11, 'd');
@@ -265,6 +282,7 @@
       row(g, 9, 1, 10, 'm');
       return g;
     },
+    /** The slides icon: a screen with a chart. */
     slides: () => {
       const g = blank();
       box(g, 1, 0, 8, 11, 'd');
@@ -297,6 +315,7 @@
       row(g, 10, 3, 8, 'a');
       return g;
     },
+    /** The 3D model icon: a shaded cube. */
     model: () =>
       [
         '............',
@@ -315,6 +334,7 @@
   };
   const icons = new Map();
   // An inline SVG, one rect per lit cell (crisp at any scale). Decorative: the tile's button carries the name.
+  /** The pixel-art SVG for a kind, cached after the first build. */
   const icon = (kind) => {
     if (icons.has(kind)) return icons.get(kind);
     const g = (GRIDS[kind] ?? GRIDS.other)();
@@ -338,7 +358,9 @@
     [230, 255, 250],
   ].map((c) => `rgb(${c.join(',')})`);
   const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map((v) => (v + 0.5) / 16);
+  /** Clamps a value to a range. */
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  /** An ease-out curve over 0..1. */
   const ease = (u) => 1 - Math.pow(1 - clamp(u, 0, 1), 3);
   // Small glyphs (6x6, '#' lit) for what it's doing: writing, the web, a command, reading.
   const GLYPHS = {
@@ -348,6 +370,7 @@
     eye: ['......', '.####.', '#.##.#', '#.##.#', '.####.', '......'],
   };
   const ASK = ['.###.', '#...#', '....#', '..##.', '..#..', '.....', '..#..'];
+  /** Draws a pixel glyph from '#' rows at (x, y). */
   const bits = (ctx, rows, x, y, px, color) => {
     ctx.fillStyle = color;
     rows.forEach((r, j) => {
@@ -358,6 +381,7 @@
 
   // The dithered blob: an ellipse lit from the top left, pushed through bayer4 into the palette, dot by dot.
   // Coordinates in device pixels; rot turns the ellipse (flying along its path).
+  /** Draws one dithered ellipse body, dot by dot. */
   function blob(ctx, cx, cy, r, sx, sy, rot, cell, alpha = 1) {
     const dot = cell - 1,
       cs = Math.cos(-rot),
@@ -385,6 +409,7 @@
     }
     ctx.globalAlpha = 1;
   }
+  /** Draws the two pixel eyes, with a lit patch so they read through the dither. */
   function eyes(ctx, cx, cy, r, sx, sy, cell, open = 1, look = [0, 0]) {
     const h = open >= 1 ? 2 : 1;
     for (const s of [-1, 1]) {
@@ -399,6 +424,7 @@
       if (open > 0) ctx.fillRect(ex, ey + (h === 1 ? cell : 0), cell - 1, h * cell - 1);
     }
   }
+  /** Whether the mini is mid-blink at time T. */
   const blinkAt = (T, seed) => (T + seed * 1.7) % 3.4 < 0.12;
 
   /** Draws one frame of a mini on a canvas of size x size CSS px. t: seconds in this pose; time: a shared clock. */
@@ -432,6 +458,7 @@
       rot = 0,
       open = blinkAt(T, seed) ? 0.5 : 1,
       alpha = 1;
+    /** Switches the transform back to CSS pixels. */
     const css = () => ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     if (pose === 'hatch') {
       const u = reduce ? 1 : clamp(t / 0.6, 0, 1);

@@ -43,6 +43,7 @@ export const JOB_PATTERNS = {
 // Thanks, yes, ok…: never a reason to stay on (or switch to) a heavy model.
 const CHITCHAT =
   /^\s*(thanks?( you)?|thx|ok(ay)?|cool|nice|great|got it|perfect|awesome|yes|yep|yeah|no|nope|sure|stop|never ?mind|good|hi|hello|hey)\b[\s.!?]*$/i;
+/** True for a bare pleasantry ('thanks', 'ok'…): never a reason for a heavy model. */
 export const isChitchat = (text) => CHITCHAT.test(String(text ?? ''));
 
 /** The kinds of job a request looks like, in JOB_KINDS order. System lines ("(Reminder…)") and chit-chat are none. */
@@ -70,6 +71,7 @@ const TOOL_KIND = {
   web_search: 'web',
   web_fetch: 'web',
 };
+/** The job kind a tool name points at, or null. */
 export const kindOfTool = (name) => TOOL_KIND[name] ?? null;
 
 /** 'anthropic:claude-opus-5-5' → { provider, model, spec }; '' or junk → null. Model ids may contain colons. */
@@ -147,13 +149,16 @@ const HANDOVER =
   /\b(use|using|with|via|ask|have|let|hand|handoff|hand-off|pass|give|send|switch|route|delegate|go with|try|run it on|do it on)\b/i;
 const NOT_THE_MODEL =
   /^\W{0,3}(api|apis|sdk|key|keys|library|package|docs?|documentation|endpoint|client|credits?|pricing|price|plan|cli|account|code|app|website)\b/i;
+/** Escapes a word for use inside a RegExp. */
 const esc = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** The meaningful words of a name or id: lower-cased, 3+ characters, nothing generic. */
 const wordsOf = (s) =>
   String(s ?? '')
     .toLowerCase()
     .split(/[^a-z0-9.]+/)
     .filter((w) => w.length >= 3 && !/^[\d.]+$/.test(w) && !GENERIC.has(w));
 
+/** The candidate a word points at: an exact name or id match, the only one, or the provider's default. */
 function resolve(word, text, cands, defaults, byWord) {
   const provs = Object.entries(PROVIDER_WORDS)
     .filter(([, ws]) => ws.includes(word))
@@ -175,6 +180,7 @@ function resolve(word, text, cands, defaults, byWord) {
   );
 }
 
+/** Candidates indexed by the words in their names and ids. */
 function index(cands) {
   const byWord = new Map();
   for (const c of cands)

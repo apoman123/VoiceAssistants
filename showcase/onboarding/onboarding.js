@@ -4,12 +4,17 @@
 // opened in a plain browser it runs a simulated preview instead.
 (() => {
   'use strict';
+  /** Gets an element by its id. */
   const $ = (id) => document.getElementById(id);
+  /** Clamps v to the a-b range. */
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  /** Resolves after ms milliseconds. */
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const invoke = window.__TAURI__?.core?.invoke ?? preview();
+  /** Sends a message to the sidecar, ignoring failures. */
   const send = (msg) => invoke('sidecar_send', { msg }).catch(() => {});
+  /** Plays a sound effect, when the sound kit is there. */
   const sfx = (name, arg) => Jarvis.sfx?.play(name, arg);
 
   // ---------------------------------------------------------------- the Sidekick
@@ -96,11 +101,13 @@
     }),
   };
   const ACT_SECS = { hype: 2.8, upset: 3.4, wave: 3.1, remind: 3.1, motivate: 3.1 };
+  /** Starts a short act (wave, hype), lasting a little longer while hidden. */
   function act(name) {
     if (!K) return;
     K.startAct(name);
     actUntil = clock + (ACT_SECS[name] ?? 3) + (sidekick.hidden ? 0.8 : 0);
   }
+  /** Moves the Sidekick's anchor toward x, y, kept inside the guide's room. */
   function moveTo(x, y) {
     y = clamp(y, 150, H - 100);
     m.anchor = { x, y, r: 6 };
@@ -109,6 +116,7 @@
   // Swap in for a new step: leave the old spot with the step's exit, arrive with its entrance.
   const OUT = { materialize: 'crt', crt: 'materialize', drop: 'materialize' };
   let entering = 0;
+  /** Brings the Sidekick in for a step: it leaves its old spot with the step's exit and arrives with its entrance. */
   async function enter(variant, y = HOME.y) {
     const my = ++entering;
     y = clamp(y, 150, H - 100);
@@ -125,6 +133,7 @@
   let quipText = '',
     quipShown = 0,
     quipUntil = 0;
+  /** Shows a short line in the speech bubble, typed out over a few seconds. */
   function quip(text, secs = 2.4) {
     quipText = text;
     quipShown = 0;
@@ -135,6 +144,7 @@
   }
 
   let last = performance.now();
+  /** One animation frame: steps and draws the Sidekick, types the bubble, runs the meters. */
   function frame(now) {
     const dt = Math.min(1 / 30, (now - last) / 1000);
     last = now;
@@ -184,6 +194,7 @@
     penDemo.draw(dt);
     requestAnimationFrame(frame);
   }
+  /** Matches the canvas and environment to the window size. */
   function resize() {
     W = innerWidth;
     H = innerHeight;
@@ -211,16 +222,20 @@
   // ---------------------------------------------------------------- shared bits
   let state = null,
     cur = -1;
+  /** A status LED dot. */
   const led = (mode = 'on') => el('i', { className: `led ${mode}`, ariaHidden: 'true' });
+  /** Makes an element with its properties and children. */
   const el = (tag, props = {}, ...kids) => {
     const n = Object.assign(document.createElement(tag), props);
     n.append(...kids.filter((k) => k != null));
     return n;
   };
+  /** A lit LED with a label, for something granted or done. */
   const okMark = (label) => el('span', { className: 'status' }, led(), label);
   // An error row: the line as the app worded it and, when it has more to tell than fits (copy), a link that puts
   // the full error on the clipboard to send with a report. The link says how copying went.
   let copyLink = null;
+  /** Shows an error row, with a Copy details link when there's more to tell. */
   function showError(id, text, copy = false) {
     const e = $(id);
     const link = copy
@@ -238,17 +253,25 @@
     e.removeAttribute('title');
     e.hidden = false;
   }
+  /** A random element of the array. */
   const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
   const CHEERS = ['Got it!', 'Nice!', 'Perfect.', 'Yes!'];
+  /** True when running on macOS. */
   const isMac = () => state?.platform === 'darwin';
+  /** True when running on Linux. */
   const isLinux = () => state?.platform === 'linux';
   // Wayland: no app may hold shortcuts, so these are the commands to bind in the desktop's settings (else null).
+  /** The Wayland commands to bind in the desktop's settings, else null. */
   const bind = () => state?.bind ?? null;
+  /** 'this computer' on Linux, 'this PC' elsewhere. */
   const thisPC = () => (isLinux() ? 'this computer' : 'this PC');
   // Ask About an Area and circling while talking: macOS and Windows (the sidecar says which this computer has).
+  /** True when this computer can Ask About an Area. */
   const canSnap = () => state?.snap ?? isMac();
+  /** True when this computer can circle while talking. */
   const canCircle = () => state?.circle ?? isMac();
   const MODE = new URLSearchParams(location.search).get('mode');
+  /** True when the current step is the named one. */
   const at = (name) => STEPS[cur]?.name === name;
 
   // Keycaps for shortcuts: Apple's symbols and order on a Mac, the key names on Windows and Linux.
@@ -261,6 +284,7 @@
   );
   const ORDER = ['control', 'option', 'shift', 'command'];
   const ACC_MOD = { Control: 'control', Alt: 'option', Shift: 'shift', Command: 'command' };
+  /** A key code as the letter or symbol printed on the key. */
   const keyLabel = (code) =>
     code
       .replace(/^Key/, '')
@@ -277,10 +301,12 @@
       .replace('Comma', ',')
       .replace('Period', '.')
       .replace('Slash', '/');
+  /** Modifier symbols in order, then the key, for keycaps. */
   const capsFor = (mods, key) => [
     ...[...mods].sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b)).map((x) => MOD[x]),
     ...(key ? [keyLabel(key)] : []),
   ];
+  /** Keycaps for a 'Ctrl+Alt+KeyS'-style accelerator string. */
   const accelCaps = (accel) => {
     const parts = accel.split('+');
     return capsFor(
@@ -290,11 +316,13 @@
   };
   const TRAY_SVG =
     '<svg class="trayicon" viewBox="0 0 36 36" aria-hidden="true" fill="currentColor"><rect x="30" y="3" width="2" height="2"/><rect x="27" y="6" width="2" height="2"/><rect x="30" y="6" width="2" height="2"/><rect x="33" y="6" width="2" height="2"/><rect x="30" y="9" width="2" height="2"/><rect x="6" y="12" width="2" height="2"/><rect x="9" y="12" width="2" height="2"/><rect x="12" y="12" width="2" height="2"/><rect x="15" y="12" width="2" height="2"/><rect x="3" y="15" width="2" height="2"/><rect x="6" y="15" width="2" height="2"/><rect x="9" y="15" width="2" height="2"/><rect x="12" y="15" width="2" height="2"/><rect x="15" y="15" width="2" height="2"/><rect x="18" y="15" width="2" height="2"/><rect x="0" y="18" width="2" height="2"/><rect x="3" y="18" width="2" height="2"/><rect x="9" y="18" width="2" height="2"/><rect x="12" y="18" width="2" height="2"/><rect x="18" y="18" width="2" height="2"/><rect x="21" y="18" width="2" height="2"/><rect x="0" y="21" width="2" height="2"/><rect x="3" y="21" width="2" height="2"/><rect x="9" y="21" width="2" height="2"/><rect x="12" y="21" width="2" height="2"/><rect x="18" y="21" width="2" height="2"/><rect x="21" y="21" width="2" height="2"/><rect x="0" y="24" width="2" height="2"/><rect x="3" y="24" width="2" height="2"/><rect x="6" y="24" width="2" height="2"/><rect x="9" y="24" width="2" height="2"/><rect x="12" y="24" width="2" height="2"/><rect x="15" y="24" width="2" height="2"/><rect x="18" y="24" width="2" height="2"/><rect x="21" y="24" width="2" height="2"/><rect x="3" y="27" width="2" height="2"/><rect x="6" y="27" width="2" height="2"/><rect x="9" y="27" width="2" height="2"/><rect x="12" y="27" width="2" height="2"/><rect x="15" y="27" width="2" height="2"/><rect x="18" y="27" width="2" height="2"/><rect x="6" y="30" width="2" height="2"/><rect x="9" y="30" width="2" height="2"/><rect x="12" y="30" width="2" height="2"/><rect x="15" y="30" width="2" height="2"/></svg>';
+  /** Keycap elements for a list of labels. */
   const capsEl = (caps) => {
     const s = el('span', { className: 'caps' });
     for (const c of caps) s.append(el('kbd', { className: 'px cap', textContent: c }));
     return s;
   };
+  /** Replaces a node's children with keycaps. */
   const fillCaps = (node, caps) => {
     node.replaceChildren(...caps.map((c) => el('kbd', { className: 'px cap', textContent: c })));
   };
@@ -317,6 +345,7 @@
     guiding: null,
     // Screen Recording only turns green after one test screenshot works: idle → checking → ok | failed.
     shot: 'idle',
+    /** The permission rows for this OS: mic, speech, screen, accessibility, files (or the voice download). */
     rows() {
       // Windows: nothing to grant, but voice needs its speech model (downloaded once) and an unblocked mic.
       if (!isMac()) {
@@ -389,6 +418,7 @@
         },
       ];
     },
+    /** A row status: granted, denied or unknown (files aggregate their folders). */
     status(id) {
       if (id === 'files') {
         const v = Object.values(this.files);
@@ -404,6 +434,7 @@
       return this.sys[id] ?? 'unknown';
     },
     // A voice download that's under way counts: it carries on after the guide closes.
+    /** True when every row is granted (a voice download under way counts). */
     done() {
       return this.rows().every(
         (r) =>
@@ -411,6 +442,7 @@
           (r.id === 'voice' && state.voiceModel.status === 'downloading'),
       );
     },
+    /** Asks for a row's permission, or opens Settings for the ones needing a relaunch. */
     async allow(r) {
       if (r.id === 'voice') {
         send({ type: 'ob_voice_model' });
@@ -445,19 +477,23 @@
       invoke('focus_guide').catch(() => {});
     },
     // Drag-me-in panel under System Settings (macOS), for the pane that's being switched on.
+    /** Shows the drag-me-in panel under System Settings for the pane being switched on. */
     guide(kind) {
       this.guiding = kind;
       invoke('perm_guide', { kind }).catch(() => {});
     },
+    /** Hides the drag-me-in panel. */
     unguide() {
       if (!this.guiding) return;
       this.guiding = null;
       invoke('perm_guide', { kind: null }).catch(() => {});
     },
+    /** Opens the row's Settings pane, with the guide panel where it applies. */
     openSettings(r) {
       invoke('open_settings', { pane: r.pane });
       if (r.id === 'screen' || r.id === 'accessibility') this.guide(r.id);
     },
+    /** Records a permission result and re-checks the test screenshot. */
     apply(res) {
       if (!res || res.unsupported || res.error) return;
       for (const k of ['mic', 'speech', 'screen', 'accessibility'])
@@ -466,6 +502,7 @@
       if (typeof res.input === 'boolean') this.sys.input = res.input;
       this.checkShot();
     },
+    /** Takes one test screenshot to confirm Screen Recording really works (Mac). */
     async checkShot() {
       if (!isMac() || this.shot !== 'idle' || this.sys.screen !== 'granted') return;
       this.shot = 'checking';
@@ -478,6 +515,7 @@
       }
       this.render();
     },
+    /** Records the folders' permission status. */
     applyFiles(status) {
       this.files = { ...this.files, ...status };
       if (this.waiting === 'files') {
@@ -485,6 +523,7 @@
         invoke('focus_guide').catch(() => {});
       }
     },
+    /** Draws the permission rows and switches; cheers what just turned green. */
     render() {
       const list = $('perm-rows');
       const rows = this.rows();
@@ -682,6 +721,7 @@
       }
       nav();
     },
+    /** Starts polling permission status and hints at what is left. */
     enter() {
       perms.since = clock;
       // Allow was tapped in an earlier run: the folders can be read (no prompt), so check them now.
@@ -718,6 +758,7 @@
       tick();
       perms.poll = setInterval(tick, 1500);
     },
+    /** Stops the poll and the guide panel. */
     leave() {
       clearInterval(perms.poll);
       perms.poll = null;
@@ -725,6 +766,7 @@
       perms.unguide();
     },
     // Download progress updates the meter in place; rebuilding the rows would steal keyboard focus.
+    /** Updates the download meter in place, so focus isn't stolen. */
     progress() {
       const meter = document.querySelector('#perm-voice .dl');
       if (meter && state.voiceModel.status === 'downloading') fillMeter(meter, state.voiceModel);
@@ -733,13 +775,16 @@
   };
   // Download meter: ten LED segments like the step bar. The percentage is for sighted users; screen
   // readers get the progressbar value, so the live list isn't re-announced on every tick.
+  /** Download progress as a whole percentage. */
   const pctOf = (vm) => Math.min(100, Math.floor((vm.done / (vm.total || 1)) * 100));
+  /** Lights the meter's segments for the download's progress. */
   function fillMeter(meter, vm) {
     const pct = pctOf(vm);
     [...meter.children].forEach((seg, i) => seg.classList.toggle('on', i < Math.round(pct / 10)));
     meter.setAttribute('aria-valuenow', String(pct));
     meter.nextElementSibling.textContent = `${pct}%`;
   }
+  /** A ten-segment download meter with its percentage. */
   function dlMeter(vm) {
     const meter = el(
       'span',
@@ -759,6 +804,7 @@
     return wrap;
   }
   // Line the Sidekick up with a row so it points right at it.
+  /** Lines the Sidekick up with a row so it points right at it. */
   function aim(node) {
     if (!node) return;
     const r = node.getBoundingClientRect();
@@ -782,11 +828,15 @@
     key: null,
     keyBusy: null,
     version: null, // 'classic' | 'live' once picked here; until then the saved voice mode
+    /** The voice mode picked here, else the saved one. */
     ver: () => ai.version ?? (state?.voiceMode === 'live' ? 'live' : 'classic'),
     // Live speaks with the Gemini key: its own voice key or the AI's Gemini key, either counts.
+    /** True when a Gemini key is connected, its own or the AI key. */
     geminiOn: () =>
       !!state?.geminiKey || !!(state?.apikey ?? []).find((p) => p.id === 'gemini')?.connected,
+    /** True when the step is satisfied: connected, or a Gemini key for Live. */
     ready: () => (ai.ver() === 'live' ? ai.geminiOn() : !!state?.connected),
+    /** Draws the version picks, sign-in cards, key providers and the key field. */
     render() {
       const live = ai.ver() === 'live';
       if (live) ai.key = 'gemini';
@@ -886,6 +936,7 @@
       nav();
     },
     // Gemini on the sign-in row: no sign-in, so it opens (or closes) the Gemini key field.
+    /** The Gemini card on the sign-in row: it opens (or closes) the key field. */
     geminiCard(g) {
       const busy = ai.keyBusy === 'gemini',
         on = g.connected || ai.geminiOn(),
@@ -912,6 +963,7 @@
       };
       return b;
     },
+    /** Picks Classic or Live, saving it as the voice mode. */
     pickVersion(id) {
       if (ai.version === id) return;
       ai.version = id;
@@ -923,6 +975,7 @@
       ai.render();
     },
     // What the waiting card says: Claude's download progress, else how to get out of it.
+    /** What the waiting card says: the download progress, else how to cancel. */
     waitText() {
       const st = ai.status,
         pct = /(\d+)%/.exec(st)?.[1],
@@ -933,6 +986,7 @@
       if (/^Unpacking/.test(st)) return 'Unpacking…';
       return 'Waiting… click to cancel';
     },
+    /** Starts a sign-in for the provider and arms the timeout. */
     login(p) {
       if (ai.busy) ai.stop();
       if (ai.key === 'gemini' && ai.mode === 'signin') ai.key = null; // the Gemini field closes for a sign-in
@@ -947,10 +1001,12 @@
       ai.arm();
     },
     // The 3 minutes restart whenever there's progress (Claude's one-time download can take a while).
+    /** Restarts the 3-minute give-up timer. */
     arm() {
       clearTimeout(ai.timer);
       ai.timer = setTimeout(() => ai.cancel('Took too long. Try again?'), LOGIN_MS);
     },
+    /** Cancels the sign-in and clears its state. */
     stop() {
       clearTimeout(ai.timer);
       if (ai.loginId) send({ type: 'ob_login_cancel', id: ai.loginId });
@@ -961,6 +1017,7 @@
       askId = null;
       $('code-form').hidden = true;
     },
+    /** Stops the sign-in, showing why when there is one. */
     cancel(why) {
       if (!ai.busy) return;
       ai.stop();
@@ -970,12 +1027,14 @@
       } else quip('Okay, stopped.');
       ai.render();
     },
+    /** Picks a key provider and focuses its field. */
     pickKey(p) {
       ai.key = p.id;
       $('login-error').hidden = true;
       ai.render();
       $('key-input').focus();
     },
+    /** Handles a sign-in or key-save message from this guide's attempt. */
     onLogin(msg) {
       // A key save has no id; a sign-in's messages carry the one this guide gave it. Older attempts are ignored.
       if (msg.id == null ? ai.keyBusy !== msg.provider : msg.id !== ai.loginId) return;
@@ -1002,6 +1061,7 @@
       }
       ai.render();
     },
+    /** Renders the step and points at the version picks. */
     enter() {
       ai.render();
       setTimeout(
@@ -1013,6 +1073,7 @@
       aim($('ai-version'));
     },
     // A sign-in carries on after leaving the step; it's only cancelled by the card or the timeout.
+    /** Clears the pose; a sign-in carries on after leaving. */
     leave() {
       if (!ai.busy) poseFn = null;
     },
@@ -1092,6 +1153,7 @@
     voicestudio: { name: 'VoiceStudio', local: true },
   };
   // A row on this step coming or going: grows into its room and fades in, or the reverse, rather than popping.
+  /** Grows a row into its room or back out, rather than popping. */
   function showRow(n, on) {
     const going = n.classList.contains('vanish');
     if (on ? !n.hidden && !going : n.hidden || going) return;
@@ -1129,18 +1191,25 @@
     prov: null,
     saving: false,
     changing: false, // prov: the service picked here, before its key is saved // changing: replacing a key that's already saved
+    /** Text or voice, as picked here or saved. */
     mode: () => replies.pick ?? (state?.replies === 'voice' ? 'voice' : 'text'),
+    /** The voice service picked here, else the saved one. */
     tts: () => replies.prov ?? (TTS[state?.tts] ? state.tts : 'fish'),
     // VoiceStudio has no key: it counts once it's picked and answering.
+    /** True when the service can speak: a key saved, or VoiceStudio answering. */
     hasKey: (p = replies.tts()) =>
       TTS[p]?.local ? state?.tts === p && !!state?.studio?.ok : !!state?.[`${p}Key`],
     // Voice is on with the service shown here.
+    /** True when voice is on with the service shown here. */
     on: () =>
       state?.replies === 'voice' && replies.hasKey() && (state?.tts ?? 'fish') === replies.tts(),
     // Live (picked on the brain step) talks back itself in Gemini's voice: no Text or Voice pick, no service, no key
     // (Live already has its Gemini key), just which voice. It's saved as the Live voice (ob_livevoice).
+    /** True in Live mode, which talks back itself in Gemini's voice. */
     live: () => state?.voiceMode === 'live',
+    /** True when the step's requirement is met. */
     ready: () => replies.live() || replies.mode() === 'text' || replies.on(),
+    /** Draws the reply-mode cards, service, voice and key rows. */
     render() {
       if (replies.live()) return replies.renderLive();
       $('voice-lead').textContent =
@@ -1242,6 +1311,7 @@
       $('wake-switch').setAttribute('aria-checked', String(!!state?.wakeWord));
       nav();
     },
+    /** Draws the Live variant: just the Gemini voice pick. */
     renderLive() {
       $('voice-lead').textContent =
         "In Live I talk back in real time with Gemini's voice. Pick the one you like.";
@@ -1264,6 +1334,7 @@
       $('talk-rows').hidden = true; // Classic's mic options: a Live call keeps the mic open itself
       nav();
     },
+    /** Picks text or voice, asking for a key first when voice needs one. */
     choose(id) {
       if (replies.mode() === id && (id === 'text' || state?.replies === 'voice')) return;
       replies.pick = id;
@@ -1279,6 +1350,7 @@
       }
     },
     // One with a key saved (or VoiceStudio, which checks itself) speaks straight away; the others ask for a key first.
+    /** Picks the voice service, saving straight away when it can speak. */
     provider(p) {
       replies.prov = p;
       replies.changing = false;
@@ -1291,6 +1363,7 @@
         quip(`Got a ${TTS[p].name} key?`, 3);
       }
     },
+    /** Handles the key-save answer: cheers or shows the error. */
     onFish(msg) {
       replies.saving = false;
       if (msg.ok) {
@@ -1301,6 +1374,7 @@
       } else showError('fish-error', msg.error || "That key didn't work.", msg.copy);
       replies.render();
     },
+    /** Renders the step and points at what to pick. */
     enter() {
       replies.render();
       poseFn = POSE.point(1.7, 0.05);
@@ -1310,6 +1384,7 @@
         700,
       );
     },
+    /** Clears the pose. */
     leave() {
       poseFn = null;
     },
@@ -1386,6 +1461,7 @@
     target: 0,
     bars: [],
     listening: false,
+    /** Draws the listening meter bars, eased toward the current level. */
     drawMeter(dt) {
       voice.level +=
         (voice.target - voice.level) * Math.min(1, dt * (voice.target > voice.level ? 30 : 8));
@@ -1404,6 +1480,7 @@
         b.style.height = `${2 + voice.bars[i] * 12}px`;
       });
     },
+    /** Handles voice-test messages on the shortcuts step: levels, words and the result. */
     on(msg) {
       if (!at('keys')) return;
       const heard = $('heard');
@@ -1457,6 +1534,7 @@
     recording: null,
     heard: false,
     drew: false,
+    /** Draws the chord picks, bind list and shortcut rows. */
     render() {
       const k = state?.keys;
       if (!k) return;
@@ -1527,6 +1605,7 @@
     // Wayland: one line per command, with a Copy button (drawn again only when the commands change, so focus stays).
     // The command itself shows only if copying fails, so it can be copied by hand.
     bound: '',
+    /** Draws the Wayland commands to bind, only when they change. */
     renderBind(b) {
       const list = [
         ['talk', 'Talk to me'],
@@ -1564,6 +1643,7 @@
       );
     },
     // Windows and Linux can only try talking once the speech model is downloaded.
+    /** Updates the 'Try it' line for the speech model, drawing or the bind button. */
     tryLabel() {
       const k = state?.keys,
         vm = state?.voiceModel;
@@ -1596,6 +1676,7 @@
         );
       else tl.replaceChildren('Try it: hold ', capsEl(capsFor(k.talk)), ' and say hi');
     },
+    /** Starts recording a new combo for the shortcut. */
     record(which) {
       if (keys.recording) keys.stop();
       keys.recording = which;
@@ -1606,6 +1687,7 @@
       poseFn = POSE.wait();
       quip('Press your new combo');
     },
+    /** Stops recording and redraws. */
     stop() {
       const w = keys.recording;
       keys.recording = null;
@@ -1616,6 +1698,7 @@
       poseFn = null;
       keys.render();
     },
+    /** Renders the step and points at the chord picks. */
     enter() {
       keys.render();
       aim($('chords'));
@@ -1624,6 +1707,7 @@
         700,
       );
     },
+    /** Stops any recording and clears the listening state. */
     leave() {
       if (keys.recording) keys.stop();
       poseFn = null;
@@ -1640,6 +1724,7 @@
     LOOP: 6,
     START: 0.4,
     DRAW: 1.7,
+    /** True while the drawing demo should run. */
     on: () =>
       at('keys') &&
       canCircle() &&
@@ -1648,6 +1733,7 @@
       !voice.listening &&
       !sidekick.hidden,
     // A hand-drawn loop: starts top left, goes clockwise, a little wobbly, and overlaps its start before it closes.
+    /** A hand-drawn loop's points: wobbly, clockwise, overlapping its start. */
     points(r) {
       const pts = [],
         a0 = -2.3,
@@ -1661,8 +1747,10 @@
       }
       return pts;
     },
+    /** Points as an SVG path. */
     path: (pts) =>
       pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(''),
+    /** Advances and draws one frame of the pen demo, or hides it. */
     draw(dt) {
       const box = $('pen-demo');
       if (!penDemo.on()) {
@@ -1799,6 +1887,7 @@
     played: false,
     aside: false,
     timer: null,
+    /** Renders the step and warms the showcase. */
     enter() {
       demo.render();
       send({ type: 'ob_showcase_warm' });
@@ -1809,10 +1898,12 @@
         }
       }, 700);
     },
+    /** Stops the showcase and clears the pose. */
     leave() {
       demo.stop();
       poseFn = null;
     },
+    /** Starts the desktop showcase and steps the window aside. */
     async play() {
       demo.played = true;
       demo.status = 'playing';
@@ -1831,12 +1922,14 @@
       clearTimeout(demo.timer);
       demo.timer = setTimeout(() => demo.back(), 90000);
     },
+    /** Brings the window back from aside. */
     back() {
       clearTimeout(demo.timer);
       if (!demo.aside) return;
       demo.aside = false;
       invoke('guide_aside', { on: false }).catch(() => {});
     },
+    /** Stops the showcase and returns. */
     stop() {
       if (demo.status === 'playing') send({ type: 'ob_showcase_stop' });
       demo.back();
@@ -1844,6 +1937,7 @@
       poseFn = null;
       demo.render();
     },
+    /** Handles the showcase beats, done, gone and failed. */
     on(msg) {
       if (msg.phase === 'beat' && demo.status === 'playing') {
         demo.beat = msg.beat | 0;
@@ -1872,6 +1966,7 @@
       } else return;
       demo.render();
     },
+    /** Draws the capability rows, ticked off as each draws. */
     render() {
       const playing = demo.status === 'playing',
         shown = demo.status === 'done' ? DEMO.length : Math.max(0, demo.beat);
@@ -1916,6 +2011,7 @@
   });
 
   const find = {
+    /** Fills in the recap of shortcuts and where to find the icon. */
     enter() {
       const k = state?.keys;
       const recap = $('recap');
@@ -1983,6 +2079,7 @@
       poseFn = POSE.point(1.25, mac ? -1.45 : 1.2);
       setTimeout(() => at('find') && quip(mac ? 'I live up there!' : 'I live down there!'), 750);
     },
+    /** Clears the pose. */
     leave() {
       poseFn = null;
     },
@@ -1998,6 +2095,7 @@
   // out in the reaction and jumps up. Each slot reveals its words one at a time, in reading order (reaction,
   // heading, nudge), at a steady pace that speeds up to catch up, so uneven chunks never show as lurches.
   const SENTENCES = /[^.!?…]+(?:[.!?…]+["'”’)]*|$)/g;
+  /** Splits streamed text into reaction, question and nudge, like the sidecar split. */
   const splitStream = (raw, final) => {
     const parts =
       raw
@@ -2024,9 +2122,12 @@
   };
   const reveal = (() => {
     const slots = {};
+    /** A slot state, made on first use. */
     const slot = (id) => (slots[id] ??= { el: $(id), words: [], n: 0, stale: false });
+    /** A word span, marked fresh when it just arrived. */
     const word = (w, fresh) =>
       el('span', { className: fresh ? 'chat-w in' : 'chat-w', textContent: w });
+    /** Appends the slot's words up to n, spacing them. */
     const paint = (s, n, fresh = false) => {
       for (let i = s.n; i < n; i++) s.el.append(...(i ? [' '] : []), word(s.words[i], fresh));
       s.n = n;
@@ -2035,6 +2136,7 @@
       last = 0,
       acc = 0;
     const order = ['chat-lead', 'chat-q', 'chat-hint'];
+    /** Reveals words in reading order at a pace that speeds up to catch up. */
     const tick = (t) => {
       raf = 0;
       const dt = last ? Math.min(0.1, (t - last) / 1000) : 0;
@@ -2071,12 +2173,14 @@
     };
     let onReveal = () => {};
     return {
+      /** Sets the hook called as words are revealed. */
       set onReveal(f) {
         onReveal = f;
       },
       // Aim a slot at its text. Shown words that still match stay; new ones reveal. A changed word (the final
       // text tidied a little) is put right in place, without starting over. A stale slot (last turn's heading,
       // left dim until the new one starts) is cleared first, so the new text reveals from its first word.
+      /** Aims a slot at its text, revealing the new words. */
       to(id, text) {
         const s = slot(id),
           words = text ? text.split(' ') : [];
@@ -2099,6 +2203,7 @@
         if (!raf && s.n < words.length) raf = requestAnimationFrame(tick);
       },
       // Show a slot's text at once (a fixed line, not something being said).
+      /** Shows a slot's text at once. */
       now(id, text) {
         const s = slot(id);
         s.stale = false;
@@ -2110,6 +2215,7 @@
         paint(s, s.words.length);
       },
       // Keep what it says, dimmed, until something new starts in it.
+      /** Keeps a slot's text dimmed until something new starts in it. */
       dim(id) {
         const s = slot(id);
         if (s.n) {
@@ -2117,10 +2223,13 @@
           s.el.classList.add('stale');
         }
       },
+      /** How many words the slot has shown. */
       shown: (id) => slot(id).n,
+      /** True when every slot has shown all its words. */
       done: () => order.every((id) => !slot(id).next && slot(id).n >= slot(id).words.length),
     };
   })();
+  /** True under prefers-reduced-motion. */
   const REDUCED = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
   reveal.onReveal = () => chat.slots();
 
@@ -2133,6 +2242,7 @@
     heard: false,
     before: '',
     fixed: '',
+    /** Starts the chat when idle and shows the voice hint. */
     enter() {
       if (chat.status === 'idle') {
         chat.status = 'thinking';
@@ -2142,11 +2252,14 @@
       chat.voiceHint();
       chat.render();
     },
+    /** Clears the pose and stops any speech. */
     leave() {
       poseFn = null;
       Jarvis.voiceOut?.stop();
     },
+    /** True when the chat is done, skipped, or could not run. */
     over: () => ['done', 'skipped', 'no_model', 'failed'].includes(chat.status),
+    /** Sets the nav buttons for the chat state. */
     nav() {
       const over = chat.over();
       $('next').textContent = over ? (cur === STEPS.length - 1 ? 'Done' : 'Continue') : 'Send';
@@ -2155,11 +2268,13 @@
       $('skip').hidden = over;
       $('skip').textContent = 'Skip these questions';
     },
+    /** Sends the answer when asking; false once over. */
     next() {
       if (chat.over()) return false;
       chat.send();
       return true;
     },
+    /** Skips the questions. */
     skip() {
       if (chat.over()) return false;
       send({ type: 'chat_skip' });
@@ -2169,6 +2284,7 @@
       if (MODE === 'chat') finish();
       return true;
     },
+    /** Sends the typed or heard answer and clears the box. */
     send(text = $('chat-input').value.trim()) {
       if (!text || chat.status !== 'asking') return;
       Jarvis.voiceOut?.stop();
@@ -2181,6 +2297,7 @@
       reveal.dim('chat-q');
       chat.render();
     },
+    /** Handles chat messages: streamed text, turns, the end and facts. */
     on(msg) {
       if (msg.kind === 'chat') {
         const e = msg.e;
@@ -2232,6 +2349,7 @@
     },
     // Which slots show: "Thinking" holds the reaction's place until its first words arrive (same height, so
     // nothing below moves), and the nudge appears with its first word.
+    /** Shows which slots are visible, holding the reaction's place while thinking. */
     slots() {
       const busy = chat.status === 'thinking' && !reveal.shown('chat-lead');
       $('chat-busy').hidden = !busy;
@@ -2242,6 +2360,7 @@
       $('chat-hint').classList.toggle('empty', !reveal.shown('chat-hint'));
     },
     // What's streamed so far, sorted into its slots.
+    /** Sorts what's streamed so far into its slots. */
     stream(final) {
       const t = splitStream(chat.text, final);
       reveal.to('chat-lead', t.lead);
@@ -2249,6 +2368,7 @@
       reveal.to('chat-hint', t.hint);
       chat.render();
     },
+    /** Draws the chat: count, fixed lines, facts and the nav. */
     render() {
       const st = chat.status,
         asking = st === 'asking',
@@ -2312,6 +2432,7 @@
       nav();
     },
     // The talk keys answer too: hold, speak, let go.
+    /** Shows the talk keys when talking is possible. */
     voiceHint() {
       const can = !!(
         state?.voice &&
@@ -2321,6 +2442,7 @@
       $('chat-talk').hidden = !can;
       if (can) $('chat-talk-keys').replaceChildren(capsEl(capsFor(state.keys.talk)));
     },
+    /** Handles voice-test messages in the chat: listening, levels and final words. */
     voice(msg) {
       const input = $('chat-input'),
         talk = $('chat-talk');
@@ -2376,6 +2498,7 @@
     choice: null,
     folder: '',
     saving: false,
+    /** Renders the step with the saved pick, or the Desktop default. */
     enter() {
       // A saved one (setup resumed): that folder, picked. Otherwise the default.
       const saved = state?.brain?.root;
@@ -2387,7 +2510,9 @@
       aim($('brain-choices'));
       setTimeout(() => at('secondbrain') && quip('Where should I keep notes?', 3), 650);
     },
+    /** True when a choice is made and not saving. */
     ready: () => !brain.saving && (brain.choice !== 'existing' || !!brain.folder),
+    /** The choice's sub-line: where the folder will be, or what it is. */
     sub(id) {
       if (id === 'desktop')
         return state?.brain?.desktop
@@ -2397,6 +2522,7 @@
         ? 'An Obsidian vault or notes folder'
         : 'Set one up later in the Jarvis panel';
     },
+    /** Draws the choice cards and the folder row. */
     render() {
       $('brain-choices').replaceChildren(
         ...BRAIN_CHOICES.map(([id, name]) => {
@@ -2425,6 +2551,7 @@
       $('brain-choose').disabled = brain.saving;
       nav();
     },
+    /** Picks a choice and focuses it. */
     pick(id) {
       if (brain.saving || brain.choice === id) return;
       brain.choice = id;
@@ -2432,6 +2559,7 @@
       brain.render();
       $('brain-choices').querySelector('[aria-checked="true"]')?.focus();
     },
+    /** Opens the folder picker for an existing folder. */
     async choose() {
       const dir = await invoke('pick_folder', {
         title: 'Choose your second brain folder',
@@ -2442,6 +2570,7 @@
       $('brain-error').hidden = true;
       brain.render();
     },
+    /** Saves the pick and waits for the sidecar's answer. */
     next() {
       if (brain.saving) return true;
       brain.saving = true;
@@ -2454,6 +2583,7 @@
       brain.render();
       return true;
     },
+    /** Handles the save answer: forward, or show why it failed. */
     on(msg) {
       if (!brain.saving) return;
       brain.saving = false;
@@ -2503,6 +2633,7 @@
     },
     SIZE_QUIPS = { default: 'Full size!', small: 'Fun size!', cursor: 'Tiny pointer me!' };
   const look = {
+    /** Draws a radiogroup of chord buttons into the element. */
     radios(id, list, value, pickIt) {
       $(id).replaceChildren(
         ...list.map(([v, label]) => {
@@ -2520,6 +2651,7 @@
         }),
       );
     },
+    /** Draws the look and size picks with their quips. */
     render() {
       $('h-0').textContent =
         `Hi, I'm ${(LOOKS.find(([v]) => v === (state?.look ?? 'jarvis')) ?? LOOKS[0])[1]}.`;
@@ -2626,6 +2758,7 @@
   ];
   // ?mode=chat: only the get-to-know-you chat (from the menu's Get to Know Me…).
   const STEPS = MODE === 'chat' ? ALL.filter((s) => s.name === 'chat') : ALL;
+  /** The step's section element. */
   const sectionOf = (s) => $(`step-${s.name}`);
   for (const s of ALL) if (!STEPS.includes(s)) sectionOf(s).hidden = true;
   const sections = STEPS.map(sectionOf);
@@ -2634,6 +2767,7 @@
   // Required steps unlock after a while anyway, so a missed permission event can never trap anyone.
   let stuckTimer = null,
     escape = false;
+  /** Sets the nav buttons for the current step, with its own nav hook. */
   function nav() {
     const s = STEPS[cur];
     if (!s) return;
@@ -2646,6 +2780,7 @@
     $('skip').textContent = s.skip ? 'Skip for now' : 'Continue anyway';
     s.nav?.();
   }
+  /** Moves to step i: hides the others, announces it, and runs its enter. */
   function go(i) {
     if (i === cur || i < 0 || i >= STEPS.length) return;
     STEPS[cur]?.onLeave?.();
@@ -2675,6 +2810,7 @@
     h.tabIndex = -1;
     h.focus({ preventScroll: true });
   }
+  /** Ends the guide: the Sidekick leaves and the app is told how to find it again. */
   async function finish() {
     $('next').disabled = true;
     STEPS[cur]?.onLeave?.();
@@ -2698,6 +2834,7 @@
         : `Here I am! ${where[0].toUpperCase()}${where.slice(1)} anytime.`,
     });
   }
+  /** The next step, or the end when it is the last. */
   const forward = () => (cur === STEPS.length - 1 ? finish() : go(cur + 1));
   $('next').addEventListener('click', () => {
     if (!STEPS[cur]?.onNext?.()) forward();
@@ -2708,6 +2845,7 @@
   });
 
   // ---------------------------------------------------------------- messages from the app
+  /** Handles a message from the app: state, logins, keys, voice, chat and showcase. */
   window.__onboard = (msg) => {
     switch (msg.kind) {
       case 'copied': {
@@ -2831,6 +2969,7 @@
   invoke('focus_guide').catch(() => {});
 
   // ---------------------------------------------------------------- preview (plain browser only)
+  /** Runs the guide in a plain browser with simulated answers (?-params pick the scenario). */
   function preview() {
     const q = new URLSearchParams(location.search);
     // ?speech=1 previews an older Mac that also needs Speech recognition; ?granted=1 a Mac that already allowed everything.
@@ -2942,6 +3081,7 @@
     };
     let filesAsked = st.filesAsked;
     const logins = new Map(); // sign-in id → its timers, so Cancel stops the simulated one
+    /** Sends a message back to the guide after a delay. */
     const reply = (m, ms = 0) => setTimeout(() => window.__onboard?.(m), ms);
     const showcase = { at: null, n: 0 };
     return async (cmd, args) => {
@@ -3145,6 +3285,7 @@
             '',
           ],
         ];
+        /** Advances the canned chat turn counter. */
         const n = (st.chatN = m.type === 'chat_start' ? 0 : (st.chatN ?? 0) + 1);
         reply({ kind: 'chat_state', status: 'thinking', n, total: 4 });
         reply({ kind: 'chat', e: { type: 'start' } }, 100);
@@ -3197,6 +3338,7 @@
           return;
         }
         // Then gone, as when the cards fade (the window stays put in a browser).
+        /** Sends the showcase beats one at a time, then done and gone. */
         const tick = () => {
           const n = showcase.n++;
           window.__onboard?.(

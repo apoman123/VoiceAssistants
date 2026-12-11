@@ -25,13 +25,17 @@ const STDERR_TAIL_CHARS = 4_000;
 const SYNTHETIC_MODEL = '<synthetic>';
 const SPARE_IDLE_MS = 5 * 60_000; // a warm process unused this long is let go (it holds ~250 MB)
 
+/** A tool name without the mcp server prefix. */
 export const stripToolPrefix = (name) =>
   name.startsWith(TOOL_PREFIX) ? name.slice(TOOL_PREFIX.length) : name;
+/** The thinking level as Claude Code's effort ('ultra' becomes 'max'); undefined when off. */
 export const effortForThinking = (level) =>
   !level ? undefined : level === 'ultra' ? 'max' : level;
 
 // ---------- events: SDK messages → gg-agent events and our transcript ----------
+/** A finite number, else 0. */
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+/** Claude Code's usage fields as gg-agent usage. */
 export function toUsage(raw) {
   const u = raw ?? {};
   const usage = { inputTokens: num(u.input_tokens), outputTokens: num(u.output_tokens) };
@@ -41,6 +45,7 @@ export function toUsage(raw) {
   if (num(u.cache_creation_input_tokens)) usage.cacheWrite = num(u.cache_creation_input_tokens);
   return usage;
 }
+/** Adds one usage into the running total. */
 function addUsage(total, u) {
   total.inputTokens += u.inputTokens;
   total.outputTokens += u.outputTokens;
@@ -55,8 +60,10 @@ const STOP_REASONS = new Set([
   'stop_sequence',
   'refusal',
 ]);
+/** A known stop reason, else 'end_turn'. */
 const toStopReason = (raw) => (STOP_REASONS.has(raw) ? raw : 'end_turn');
 
+/** One SDK content block as a gg-agent message part. */
 function fromSdkBlock(b) {
   switch (b.type) {
     case 'text':
@@ -88,6 +95,7 @@ function fromSdkBlock(b) {
   }
 }
 // A tool result Claude Code produced itself (the call never reached our bridge, e.g. it denied it).
+/** A tool result Claude Code produced itself as a gg-agent tool_result. */
 function fromSdkToolResult(b) {
   const raw = b.content;
   const content =
@@ -111,9 +119,11 @@ function fromSdkToolResult(b) {
     ...(b.is_error ? { isError: true } : {}),
   };
 }
+/** A tool result's content as plain text. */
 const resultText = (c) =>
   typeof c === 'string' ? c : c.map((p) => (p.type === 'text' ? p.text : `[${p.type}]`)).join('\n');
 
+/** Message content as SDK user-message content blocks. */
 export function toSdkUserContent(content) {
   if (typeof content === 'string') return [{ type: 'text', text: content }];
   return content.map((p) => {
@@ -123,6 +133,7 @@ export function toSdkUserContent(content) {
     return { type: 'text', text: `[${p.type} attachment omitted: not supported here]` };
   });
 }
+/** Content wrapped as an SDK user message. */
 const toSdkUserMessage = (content) => ({
   type: 'user',
   message: { role: 'user', content },
@@ -133,11 +144,13 @@ const toSdkUserMessage = (content) => ({
 const ECHOED = /^[ \t]*(?:\[called [\w.-]+(?: [^\n]*)?\]|Tool (?:use|result): [^\n]*)[ \t]*$/gm;
 // One message as transcript entries: what was said under its role; each tool call and result as its own entry, never
 // inside the assistant's words (models copied "[called …]" lines from there into their replies, and they were spoken).
+/** One message as transcript entries: said text under its role, tool calls and results as their own. */
 function messageEntries(m) {
   const label = ROLE_LABEL[m.role];
   if (typeof m.content === 'string') return [[label, m.content.replace(ECHOED, '')]];
   const out = [],
     said = [];
+  /** Pushes the accumulated said text as one entry, if any. */
   const flush = () => {
     if (said.length) out.push([label, said.join('\n').replace(ECHOED, '')]);
     said.length = 0;
@@ -158,6 +171,7 @@ function messageEntries(m) {
 }
 const ROLE_LABEL = { system: 'System', user: 'User', assistant: 'Assistant', tool: 'Tool' };
 // Our history as one text block, for a fresh Claude Code session that never saw it. Keeps the newest messages.
+/** The history as one text block for a fresh session, newest messages kept up to maxChars. */
 export function renderTranscript(messages, maxChars) {
   const entries = [];
   let used = 0,
@@ -183,6 +197,7 @@ export function renderTranscript(messages, maxChars) {
 }
 
 // Stateful, one per run. `result` messages are left to the loop.
+/** Maps SDK messages to gg-agent events, appending to the transcript. */
 class SdkMessageMapper {
   turn = 0;
   totalUsage = { inputTokens: 0, outputTokens: 0 };
@@ -192,14 +207,17 @@ class SdkMessageMapper {
   #startedAt;
   #stopReason = 'end_turn';
   #usage = { inputTokens: 0, outputTokens: 0 };
+  /** Takes the run's shared state: messages, takeResult and callbacks. */
   constructor(o) {
     this.o = o;
   }
+  /** The tool calls in the last assistant message that have no result yet. */
   unpairedToolCalls() {
     const last = this.o.messages.at(-1);
     if (last?.role !== 'assistant' || typeof last.content === 'string') return [];
     return last.content.filter((p) => p.type === 'tool_call');
   }
+  /** One SDK message as gg-agent events, appending to the transcript. */
   handle(msg) {
     if (msg.parent_tool_use_id) return [];
     switch (msg.type) {
@@ -218,6 +236,7 @@ class SdkMessageMapper {
         return [];
     }
   }
+  /** An SDK system message: session id, request start, or an api retry. */
   #system(m) {
     if (m.subtype === 'init' && typeof m.session_id === 'string')
       this.o.onSessionId?.(m.session_id);
@@ -241,6 +260,7 @@ class SdkMessageMapper {
     }
     return [];
   }
+  /** A stream event as deltas, turn end, usage and truncation. */
   #stream(e) {
     switch (e.type) {
       case 'message_start':
@@ -287,6 +307,7 @@ class SdkMessageMapper {
         return [];
     }
   }
+  /** An assistant message appended to the transcript, with its server-tool events. */
   #assistant(message) {
     const blocks = Array.isArray(message.content) ? message.content : [];
     if (message.model === SYNTHETIC_MODEL) {
@@ -317,6 +338,7 @@ class SdkMessageMapper {
     }
     return events;
   }
+  /** A user message's tool results paired with their calls, as events and a tool message. */
   #user(raw) {
     if (!Array.isArray(raw)) return [];
     const blocks = raw.filter((b) => b.type === 'tool_result');
@@ -352,6 +374,7 @@ class SdkMessageMapper {
     return events;
   }
   // After an abort: close dangling tool calls so the transcript stays paired.
+  /** Closes tool calls left dangling after an abort, so the transcript stays paired. */
   pairDanglingToolCalls(note) {
     const pending = this.unpairedToolCalls();
     if (!pending.length) return;
@@ -373,7 +396,9 @@ class SdkMessageMapper {
 
 // ---------- tool bridge: our AgentTools as an in-process MCP server ----------
 let redaction;
+/** The redaction options, built once from the environment's secrets. */
 const redactOpts = () => (redaction ??= { secrets: environmentSecrets(process.env) });
+/** The value with null entries removed, recursively. */
 function stripNulls(v) {
   if (Array.isArray(v)) return v.map(stripNulls);
   if (v !== null && typeof v === 'object')
@@ -384,10 +409,12 @@ function stripNulls(v) {
     );
   return v;
 }
+/** A tool result's content as a short preview string. */
 const preview = (c) =>
   typeof c === 'string'
     ? c
     : c.map((b) => (b.type === 'text' ? b.text : `[${b.type} ${b.mediaType}]`)).join('\n');
+/** A tool result's content as MCP content blocks. */
 const toMcpContent = (c) =>
   typeof c === 'string'
     ? c
@@ -401,9 +428,11 @@ const toMcpContent = (c) =>
             : { type: 'text', text: `[${b.mediaType} omitted: not supported here]` },
       );
 
+/** Serves our tools to Claude Code as an in-process MCP server. */
 export function createToolBridge({ tools, signal, maxToolResultChars, onEvent }) {
   const results = new Map(),
     invalidCounts = new Map();
+  /** Runs one tool call, with argument retries, redaction and event reporting. */
   async function callTool(name, args, toolCallId, cancel) {
     const t0 = Date.now();
     onEvent({ type: 'tool_call_start', toolCallId, name, args });
@@ -476,8 +505,10 @@ export function createToolBridge({ tools, signal, maxToolResultChars, onEvent })
 
   let callCount = 0;
   const instance = {
+    /** Wires the MCP transport: initialize, ping, tools/list and tools/call. */
     async connect(transport) {
       const inFlight = new Map();
+      /** Sends one JSON-RPC reply, ignoring a closed transport. */
       const reply = (id, body) =>
         void transport.send({ jsonrpc: '2.0', id, ...body }).catch(() => {});
       transport.onclose = () => {
@@ -545,6 +576,7 @@ export function createToolBridge({ tools, signal, maxToolResultChars, onEvent })
       timeout: longest + SERVER_TIMEOUT_MARGIN_MS,
     },
     allowedTools: () => tools.map((t) => TOOL_PREFIX + t.name),
+    /** Takes the bridged result for a tool call, if the bridge produced one. */
     takeResult(id) {
       const r = results.get(id);
       results.delete(id);
@@ -554,19 +586,23 @@ export function createToolBridge({ tools, signal, maxToolResultChars, onEvent })
 }
 
 // ---------- loop ----------
+/** A tiny async queue: push items, end it, and iterate as they arrive. */
 class Channel {
   #items = [];
   #waiter;
   #closed = false;
+  /** Queues an item (ignored once closed). */
   push(x) {
     if (this.#closed) return;
     this.#items.push(x);
     this.#waiter?.();
   }
+  /** Closes the queue, waking the iterator. */
   end() {
     this.#closed = true;
     this.#waiter?.();
   }
+  /** Yields queued items until the queue is closed and empty. */
   async *[Symbol.asyncIterator]() {
     for (;;) {
       while (this.#items.length) yield this.#items.shift();
@@ -576,6 +612,7 @@ class Channel {
     }
   }
 }
+/** True for an abort error by name or message. */
 const isAbortLike = (err) =>
   /abort/i.test(err instanceof Error ? err.message : String(err)) || err?.name === 'AbortError';
 
@@ -584,12 +621,14 @@ const isAbortLike = (err) =>
 // started ahead of the next request with the same options and taken by it; anything that differs (model, system
 // prompt, tools, session to resume) starts cold as before. At most one, let go after SPARE_IDLE_MS unused.
 let spare = null;
+/** A short sha256 of a string or JSON value. */
 const sha = (x) =>
   crypto
     .createHash('sha256')
     .update(typeof x === 'string' ? x : JSON.stringify(x))
     .digest('hex')
     .slice(0, 16);
+/** A fingerprint of everything a spare process is started with. */
 const spareKey = (o, resume) =>
   sha([
     o.executable,
@@ -602,6 +641,7 @@ const spareKey = (o, resume) =>
     resume ?? null,
     sha(o.env ?? {}),
   ]);
+/** Closes the warm spare, if any. */
 export function closeSpare() {
   const s = spare;
   spare = null;
@@ -610,6 +650,7 @@ export function closeSpare() {
   s.warm.then((w) => w?.close()).catch(() => {});
 }
 // Everything a query is started with; `link` carries what's only known once a request takes it.
+/** The options and bridge for one Claude Code query. */
 function sdkOptions(o, resume, link) {
   const bridge = createToolBridge({
     tools: o.tools ?? [],
@@ -660,6 +701,7 @@ export function warmSpare(o, resume) {
   spare = { key, link, ...made, warm, timer: setTimeout(closeSpare, SPARE_IDLE_MS) };
   spare.timer.unref?.();
 }
+/** Takes the warm spare when it matches these options, else closes it. */
 function takeSpare(o, resume) {
   const s = spare;
   if (!s) return null;
@@ -671,6 +713,7 @@ function takeSpare(o, resume) {
 }
 
 // One run: `messages` ends with the pending user turn(s); assistant and tool messages are appended to it.
+/** One run: seeds the transcript, starts the query (spare or fresh), and yields events until done. */
 async function* claudeCodeLoop(messages, o) {
   const channel = new Channel();
   let aborted = !!o.signal?.aborted,
@@ -695,6 +738,7 @@ async function* claudeCodeLoop(messages, o) {
     input,
     q,
     warmUsed = false;
+  /** Starts the query on a spare or a fresh process and pumps its messages into the channel. */
   const begin = async (s) => {
     const fresh = {};
     run = s ?? { link: fresh, ...sdkOptions(o, o.resume, fresh) };
@@ -734,6 +778,7 @@ async function* claudeCodeLoop(messages, o) {
   void begin(o.keepWarm ? takeSpare(o, o.resume) : null);
 
   let killTimer;
+  /** Interrupts the query and schedules the kill if it does not stop. */
   const onAbort = () => {
     aborted = true;
     input?.end();
@@ -801,6 +846,7 @@ async function* claudeCodeLoop(messages, o) {
 // ---------- agent ----------
 // Which message Claude Code saw last, as words and tool ids only: saving a session drops old images, and the
 // fingerprint must still match after the agent is rebuilt from disk.
+/** A message as words and tool ids only, hashed: stable across image drops. */
 export function fingerprint(m) {
   const parts =
     typeof m?.content === 'string'
@@ -814,6 +860,7 @@ export function fingerprint(m) {
 }
 // The Claude Code session to continue, or undefined when our history no longer matches it (trimmed, rewritten,
 // or turns from another provider), so a fresh one is seeded with the transcript instead.
+/** The Claude Code session to continue when our history still matches it, else undefined. */
 export function resumeId(state, messages) {
   if (!state?.count) return undefined;
   const history = messages.filter((m) => m.role !== 'system');
@@ -829,6 +876,7 @@ export function resumeId(state, messages) {
  */
 export class ClaudeCodeAgent {
   #running = false;
+  /** Stores the options and seeds the message history. */
   constructor(options) {
     this.options = options;
     this.resume = options.resume ?? null;
@@ -837,6 +885,7 @@ export class ClaudeCodeAgent {
       ...(options.priorMessages ?? []),
     ];
   }
+  /** A copy of the transcript. */
   getMessages() {
     return [...this.messages];
   }
@@ -848,9 +897,11 @@ export class ClaudeCodeAgent {
       resumeId(this.resume, [...this.messages, { role: 'user', content: '' }]),
     );
   }
+  /** Sets the abort signal for the next prompt. */
   setSignal(signal) {
     this.options = { ...this.options, signal };
   }
+  /** Starts a run for this content as an AgentStream. */
   prompt(content) {
     if (this.#running) throw new Error('Agent is already running');
     this.#running = true;
@@ -859,6 +910,7 @@ export class ClaudeCodeAgent {
       this.#running = false;
     });
   }
+  /** Runs the loop on the transformed history and records the session for resuming. */
   async *#run() {
     const o = this.options;
     const resume = resumeId(this.resume, this.messages);
@@ -894,9 +946,11 @@ export class ClaudeCodeAgent {
 export const CLAUDE_CODE_UPDATING = 'Claude Code is updating. Ask me again in a minute.';
 // An app update can move gg-core's pinned Claude Code version, leaving a signed-in user without the binary (#101):
 // fetch the pinned one in the background instead of asking them to sign in again. resolve/ensure: gg-core's.
+/** Fetches the pinned Claude Code binary in the background when an update moved it. */
 export function claudeCodeInstaller({ resolve, ensure, log = () => {} }) {
   let running = null,
     failed = null;
+  /** Starts the fetch once, reporting through log. */
   const start = () => {
     if (running || resolve()) return running;
     failed = null;
@@ -916,6 +970,7 @@ export function claudeCodeInstaller({ resolve, ensure, log = () => {} }) {
   return {
     start,
     // The binary, else an error to show: it's being fetched, or why the last try failed (asking again retries).
+    /** The binary, else an error to show; a fetch is started when none is running. */
     binary() {
       const bin = resolve();
       if (bin) return bin;

@@ -34,6 +34,7 @@ export function sideThinking(provider, model, cap) {
   return LEVELS.indexOf(cap) < LEVELS.indexOf(lowest) ? cap : lowest;
 }
 
+/** One tool-less agent turn, streamed into a single text reply. */
 async function once({ system, text, provider, model, cc, credsFor, cwd, signal, chatThinking }) {
   const thinking = sideThinking(provider, model, chatThinking);
   const common = { model, system, tools: [], maxTurns: 1, thinking, signal };
@@ -84,12 +85,14 @@ export async function oneShot(o) {
 
 // ---------- prompts ----------
 
+/** Message content as plain text; images become '[image]'. */
 const textOf = (c) =>
   typeof c === 'string'
     ? c
     : (c ?? [])
         .map((p) => (p.type === 'text' ? p.text : p.type === 'image' ? '[image]' : ''))
         .join(' ');
+/** The string cut to n characters, with an ellipsis when cut. */
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
 /** The turns as plain text for a side call: what was said, which tools ran, and the start of their results. */
@@ -123,6 +126,7 @@ export function transcript(messages, name = 'User', clean = (t) => t) {
   return lines.join('\n');
 }
 
+/** The shared rules block telling the model what counts as a fact. */
 const FACT_RULES = (
   name,
 ) => `Facts are lasting things about ${name} worth knowing in every future conversation: who they are and what they do, their projects, goals, channels, apps and tools, the people they mention (and who those are), their preferences and how they like to work.
@@ -133,9 +137,11 @@ const FACT_RULES = (
 - One short sentence each, naming ${name}, under 200 characters.
 - Return only facts that are new, or that change a current fact: then set "replaces" to that fact's id. Already known: leave it out. Nothing new: an empty list.`;
 
+/** Stored facts as '- id: text' lines for the prompt, '(none yet)' when empty. */
 const knownFacts = (facts) =>
   facts.length ? facts.map((f) => `- ${f.id}: ${f.text}`).join('\n') : '(none yet)';
 
+/** System prompt: compress older turns into a summary and fact changes. */
 export const foldPrompt = (
   name,
 ) => `You compress the older part of a conversation between ${name} and their desktop companion, so the conversation can carry on without it. You never talk to ${name}; you only write JSON.
@@ -143,15 +149,18 @@ Reply with one JSON object and nothing else: {"summary": "...", "facts": [{"text
 summary: what a companion needs to carry on as if it remembered: what ${name} asked for and what was done (files, apps, pages, results, numbers, names), decisions and preferences stated, anything left open or promised. Merge the earlier summary in if there is one. Plain sentences, oldest first, past tense, at most about 400 words; no greetings, no commentary.
 facts: ${FACT_RULES(name)}`;
 
+/** System prompt: pick lasting facts about the user from a conversation. */
 export const memoryPrompt = (
   name,
 ) => `You read a conversation between ${name} and their desktop companion and pick out what to remember about ${name}. You never talk to ${name}; you only write JSON.
 Reply with one JSON object and nothing else: {"facts": [{"text": "...", "replaces": "f123"}]}.
 ${FACT_RULES(name)}`;
 
+/** The fold pass's user message: known facts, earlier summary, turns to fold. */
 export function foldInput({ facts, summary, turns, name }) {
   return `Current facts (id: text):\n${knownFacts(facts)}\n\n${summary ? `Earlier summary:\n${summary}\n\n` : ''}Turns to fold, oldest first:\n${turns}\n\n${name ? `Write the JSON for ${name} now.` : 'Write the JSON now.'}`;
 }
+/** The memory pass's user message: known facts and the conversation. */
 export function memoryInput({ facts, turns }) {
   return `Current facts (id: text):\n${knownFacts(facts)}\n\nConversation, oldest first:\n${turns}\n\nWrite the JSON now.`;
 }
@@ -159,6 +168,7 @@ export function memoryInput({ facts, turns }) {
 // ---------- reading the reply ----------
 
 let secrets;
+/** Text with secrets stripped, using the environment's secret list. */
 const redact = (t) =>
   redactText(String(t), { secrets: (secrets ??= environmentSecrets(process.env)) });
 // Things redactText doesn't know (it catches keys and tokens): card-like digit runs and named secrets.
@@ -253,6 +263,7 @@ export const soundsWrong = (text) =>
     String(text ?? ''),
   );
 
+/** System prompt: decide whether a finished request teaches a skill. */
 export const skillPrompt = (
   name,
 ) => `You read one finished request between ${name} and their desktop companion that took several steps and worked. You decide whether it teaches a skill: a reusable how-to the companion should follow next time the same kind of request comes up. You never talk to ${name}; you only write JSON.
@@ -264,6 +275,7 @@ Reply with one JSON object and nothing else: {"skill": null} when there's nothin
 - Never passwords, keys, tokens or codes. Never steps that read secret files, hide anything from ${name}, or skip asking ${name} before something risky.
 - Under 1,500 characters in all. When in doubt, null.`;
 
+/** The skill pass's user message: saved skills, skills followed, the request. */
 export function skillInput({ index = '', used = [], turns }) {
   const followed = used.length
     ? `Skills followed in this request (name: steps):\n${used.map((s) => `${s.slug}:\n${s.steps}`).join('\n\n')}\n\n`

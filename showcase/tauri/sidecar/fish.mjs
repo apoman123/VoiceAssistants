@@ -22,6 +22,7 @@ export const RATE = 44100;
 
 // The voice's settings: balanced latency measured as fast as "low" (~0.4 s) with better quality. Loudness isn't
 // normalized: that flattened a whisper and a shout to the same level (1-8 dB apart; 10-28 dB without it, no clipping).
+/** The settings that start a live TTS session for a voice. */
 export const startRequest = (voice, rate = RATE) => ({
   text: '',
   reference_id: voice,
@@ -59,6 +60,7 @@ export async function fishAccount(key, { fetchImpl = fetch, timeout = 6000 } = {
  * of onEnd when it fails (heard = whether any audio had arrived, so a caller can retry on another model).
  */
 export class FishVoice {
+  /** One reply's voice, configured for a key, voice, model and callbacks. */
   constructor({
     key,
     voice = DEFAULT_VOICE,
@@ -91,6 +93,7 @@ export class FishVoice {
     this.timer = null;
   }
 
+  /** Opens the live socket and sends the start request plus any queued messages. */
   open() {
     if (this.state !== 'new') return this;
     this.state = 'opening';
@@ -145,6 +148,7 @@ export class FishVoice {
     return this;
   }
 
+  /** Encodes and sends a message, or queues it until the socket is open. */
   send(msg) {
     const m = encode(msg);
     if (this.state === 'open' || (this.state === 'ending' && this.ws?.readyState === 1))
@@ -152,6 +156,7 @@ export class FishVoice {
     else this.queue.push(m);
   }
 
+  /** Sends a sentence and flushes it so it's spoken straight away. */
   say(text) {
     if (this.state === 'done' || this.state === 'ending' || !text) return;
     if (this.state === 'new') this.open();
@@ -162,6 +167,7 @@ export class FishVoice {
       this.arm(this.audioTimeout, 'Fish Audio stopped sending audio');
   }
 
+  /** Asks Fish Audio to stop after the last sentence. */
   end() {
     if (this.state === 'done' || this.state === 'ending') return;
     if (!this.said) return (this.close(), this.onEnd?.());
@@ -170,12 +176,14 @@ export class FishVoice {
     if (!this.timer) this.arm(this.audioTimeout, 'Fish Audio stopped sending audio');
   }
 
+  /** Stops at once, silently closing the socket. */
   abort() {
     this.close();
   }
 
   // A socket opened before its reply (speaker.prewarm, while the user is still talking) takes the reply's callbacks
   // in place of the placeholders it was made with. False once it has closed: then it can't be used.
+  /** Swaps in the reply's callbacks; false once the socket has closed. */
   rebind({ onAudio, onEnd, onError }) {
     if (this.state === 'done') return false;
     Object.assign(this, { onAudio, onEnd, onError });
@@ -183,6 +191,7 @@ export class FishVoice {
   }
 
   // PCM samples are 2 bytes; a chunk can end mid-sample, so carry the odd byte into the next one.
+  /** Joins carried-over odd bytes so the result is whole 16-bit samples. */
   whole(bytes) {
     let b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
     if (this.odd != null) {
@@ -199,15 +208,18 @@ export class FishVoice {
     return b;
   }
 
+  /** Starts the timer that fails with the given message after ms. */
   arm(ms, why) {
     this.clear();
     this.timer = setTimeout(() => this.fail(new Error(why)), ms);
   }
+  /** Cancels the pending timeout. */
   clear() {
     clearTimeout(this.timer);
     this.timer = null;
   }
 
+  /** Ends the stream for good, closing the socket. */
   close() {
     if (this.state === 'done') return;
     this.state = 'done';
@@ -220,12 +232,14 @@ export class FishVoice {
     }
   }
 
+  /** Closes and reports the reply as done. */
   finish() {
     if (this.state === 'done') return;
     this.close();
     this.onEnd?.();
   }
 
+  /** Reports the error and closes, tagging it with how much was heard. */
   fail(err) {
     if (this.state === 'done') return;
     this.close();

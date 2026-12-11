@@ -18,13 +18,16 @@ const FILE = path.join(DIR, 'jobs.json');
 export const MAX_JOBS = 30;
 
 let jobs = null;
+/** The jobs list, loaded from disk the first time it's asked for. */
 const load = () => {
   if (jobs) return jobs;
   const j = readJson(FILE, { backup: true });
   jobs = j?.version === 1 && Array.isArray(j.jobs) ? j : { version: 1, jobs: [] };
   return jobs;
 };
+/** Writes the jobs back to disk. */
 const save = () => writeJson(FILE, load(), { backup: true });
+/** A fresh job id that no current job uses. */
 const newId = () => {
   const taken = new Set(load().jobs.map((j) => j.id));
   for (;;) {
@@ -32,10 +35,13 @@ const newId = () => {
     if (!taken.has(id)) return id;
   }
 };
+/** A shallow copy of a job, or null. */
 const copy = (j) => (j ? { ...j } : null);
+/** The stored job with this id, or undefined. */
 const find = (id) => load().jobs.find((j) => j.id === String(id));
 
 // due: a time parseDue reads, or ms. Unreadable or missing → an Error that says how to write it.
+/** The first run's time in ms, or an Error saying how to write `due`. */
 function dueOf(due, now) {
   const ms = typeof due === 'number' ? due : parseDue(due, now);
   if (ms === undefined)
@@ -45,6 +51,7 @@ function dueOf(due, now) {
   if (ms == null) throw new Error('A job needs due: the first time it should run.');
   return ms;
 }
+/** The parsed repeat rule, or null; throws when the repeat can't be read. */
 function repeatOf(repeat) {
   if (repeat == null || repeat === '') return null;
   const r = parseRepeat(repeat);
@@ -55,11 +62,13 @@ function repeatOf(repeat) {
   return r;
 }
 // "Weekdays at 8" set on a Saturday: the first run is Monday's, not today's.
+/** The first run time, moved forward to the next day the repeat actually runs on. */
 const firstOn = (r, due) =>
   r?.rule.on && !r.rule.on.includes(new Date(due).getDay())
     ? nextOccurrence(r.rule, due, due)
     : due;
 
+/** Checks a new job's fields, adds it and saves; throws on bad input or a full list. */
 export async function addJob(
   { title, brief, type = 'researcher', returns, subagent, due, repeat },
   now = Date.now(),
@@ -133,6 +142,7 @@ export async function updateJob(id, { paused, due, repeat, title, brief } = {}, 
   return copy(j);
 }
 
+/** Removes the job and saves; null when there was no such job. */
 export async function removeJob(id) {
   const all = load().jobs,
     i = all.findIndex((j) => j.id === String(id));
@@ -142,6 +152,7 @@ export async function removeJob(id) {
   return j;
 }
 
+/** One job by id, or null. */
 export const getJob = (id) => copy(find(id));
 /** Soonest next run first; paused and finished one-offs last. */
 export const listJobs = () =>

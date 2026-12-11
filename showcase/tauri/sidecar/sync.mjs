@@ -109,18 +109,22 @@ const MAX_FILE = 5 * 1024 * 1024;
 const SKEW_MS = 24 * 3600_000; // a stamp further ahead than this is a broken clock, not a change
 const VOLATILE = { f: ['usedAt'], c: [] }; // fields that change all the time and never sync
 
+/** JSON with keys sorted, so equal values compare and hash the same. */
 const stable = (v) => JSON.stringify(v, Object.keys(v).sort());
+/** A copy of an item without its volatile (never-synced) fields. */
 const strip = (kind, v) => {
   const o = { ...v };
   for (const k of VOLATILE[kind]) delete o[k];
   return o;
 };
+/** Short hash of an item's synced content, to spot changes. */
 export const hashItem = (kind, v) =>
   createHash('sha256')
     .update(stable(strip(kind, v)))
     .digest('hex')
     .slice(0, 16);
 // An item's own idea of when it last changed, for the first pass (before there's any sync state).
+/** The newest of the item's own timestamps, for its first sync pass. */
 const ownTime = (v) =>
   Math.max(
     0,
@@ -135,6 +139,7 @@ export const newDevice = () => randomBytes(6).toString('hex');
 // ---------- checking what another computer wrote ----------
 const ID = /^[cf][0-9a-f]{1,16}$/;
 const STATUS = new Set(['open', 'done', 'dropped']);
+/** True when the entry is a well-formed commitment ('c:') or fact ('f:') for its key. */
 function validItem(key, v) {
   if (
     !v ||
@@ -382,4 +387,5 @@ export async function writeOwn(dir, device, data, key) {
   return file;
 }
 
+/** True when a sync folder is set and exists. */
 export const folderReady = (dir) => !!dir && existsSync(dir);

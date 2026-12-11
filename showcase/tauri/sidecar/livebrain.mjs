@@ -13,6 +13,7 @@ import { unknownToolMessage } from '@kenkaiiii/gg-agent';
 import { createLive, val } from './live.mjs';
 import { SLOW_TOOLS } from './tools.mjs';
 
+/** The spoken-style guidance appended to the system prompt inside a Live call. */
 export const LIVE_GUIDANCE = `You're in a live voice call: everything you say is heard out loud, the moment you say it, and they can cut in any time. Talk like on the phone: one to three short sentences, plain words, contractions. No markdown, lists, emoji, links, code, file paths, bracketed cues or tags like [happy]: they'd be read aloud. Name the site, file or app instead. Before anything slow (the web, a page, the screen, an app, a command), say a short beat like "On it, one sec." and keep talking with them while it runs. When a result comes back, tell them briefly. Never say you don't know something about them before looking it up with your tools (their second brain, if they have one). Reply in the language they're speaking and keep that one language for the whole call: never switch because a bit of audio was unclear or sounded foreign, only when they clearly switch themselves. If you're not sure, use English.`;
 
 /** The tools as Live function declarations: [{functionDeclarations}] for the session's config.tools. */
@@ -35,6 +36,7 @@ export function liveDeclarations(tools, slow = SLOW_TOOLS) {
   return [{ functionDeclarations }];
 }
 
+/** Recursively removes null values (Gemini sometimes sends them where the schema wants none). */
 const stripNulls = (v) =>
   Array.isArray(v)
     ? v.map(stripNulls)
@@ -45,6 +47,7 @@ const stripNulls = (v) =>
             .map(([k, x]) => [k, stripNulls(x)]),
         )
       : v;
+/** Parses tool args with the tool's schema, retrying once with nulls stripped; throws the first error if both fail. */
 const parse = (tool, args) => {
   try {
     return tool.parameters.parse(args);
@@ -57,7 +60,7 @@ const parse = (tool, args) => {
   }
 };
 
-// A chosen speech language (a locale like 'ar-SA'), as a prompt line; '' for 'auto'.
+/** A chosen speech language (a locale like 'ar-SA'), as a prompt line; '' for 'auto'. */
 export const langLine = (code) => {
   if (!code || code === 'auto') return '';
   let name = code;
@@ -84,7 +87,9 @@ export function createLiveBrain({
 }) {
   const running = new Map(); // call id → AbortController
   const held = []; // agent news waiting for a quiet moment
+  /** True when the call is listening and no tool is running. */
   const quiet = () => live.state === 'listening' && !running.size;
+  /** Sends held agent news into the call while it is quiet. */
   const flush = () => {
     while (held.length && quiet()) live.pushNote(held.shift());
   };
@@ -100,10 +105,12 @@ export function createLiveBrain({
     },
   });
 
-  // Parallel calls in one turn are answered together, one toolResponse per kind once the last of that kind is done:
-  // one per result made her answer once per result. The quick (blocking) ones and the slow (NON_BLOCKING) ones go
-  // separately, so a slow one never holds back what Gemini is waiting on. toolEnd fires as the answer goes out. A
-  // cancelled call is dropped at once (its tool may ignore the abort) and gets no answer.
+  /**
+   * Parallel calls in one turn are answered together, one toolResponse per kind once the last of that kind is done:
+   * one per result made her answer once per result. The quick (blocking) ones and the slow (NON_BLOCKING) ones go
+   * separately, so a slow one never holds back what Gemini is waiting on. toolEnd fires as the answer goes out. A
+   * cancelled call is dropped at once (its tool may ignore the abort) and gets no answer.
+   */
   function batch(calls) {
     for (const group of [
       calls.filter((c) => !slow.has(c.name)),
@@ -111,6 +118,7 @@ export function createLiveBrain({
     ])
       if (group.length) answer(group);
   }
+  /** Runs a group of calls, emits their toolEnd, answers Gemini with the results, then flushes held news. */
   async function answer(group) {
     const done = (await Promise.all(group.map(run))).filter(Boolean);
     for (const { id, name, ok, response } of done)
@@ -119,6 +127,7 @@ export function createLiveBrain({
     flush();
   }
 
+  /** Runs one tool call (abortable); image results go into the call, text becomes the answer. */
   async function run({ id, name, args }) {
     const ac = new AbortController();
     running.set(id, ac);
@@ -165,7 +174,9 @@ export function createLiveBrain({
     get state() {
       return live.state;
     },
+    /** Starts the call. */
     start: () => live.start(),
+    /** Stops the call: drops held news and aborts running tools. */
     stop() {
       live.stop();
       held.length = 0;
@@ -178,7 +189,9 @@ export function createLiveBrain({
       held.push(String(text));
       flush();
     },
+    /** Mic audio into the call. */
     pushAudio: (pcm) => live.pushAudio(pcm),
+    /** A picture into the call. */
     pushImage: (data, mimeType) => live.pushImage(data, mimeType),
   };
 }

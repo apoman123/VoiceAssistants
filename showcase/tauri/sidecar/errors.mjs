@@ -211,12 +211,16 @@ const AREAS = {
 export const AREA_NAMES = Object.keys(AREAS);
 
 // A name for a line (a provider, the key store): ours, but anything that isn't one short plain phrase is left out.
+/** Keeps a context name only if it's one short plain phrase, else the fallback. */
 const name = (v, fallback) =>
   typeof v === 'string' && /^[A-Za-z][\w .()-]{0,23}$/.test(v) ? v : fallback;
+/** Capitalises the first character. */
 const upper = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
 // A long name would wrap the row: say the line without one.
+/** The line's character budget: widest off the guide, narrower on guide rows. */
 const limit = (a, copy) => (!a.guide ? MAX_LINE : copy ? GUIDE_LINKED : GUIDE_LINE);
+/** A renderer for ctx's lines: generic names replace real ones when the line wouldn't fit. */
 const fitter = (ctx) => {
   const c = { who: name(ctx.who, 'the AI'), store: name(ctx.store, '') };
   return (line, max) => {
@@ -236,6 +240,7 @@ const FIELDS = [
 ];
 // What went wrong, in full: each error in the chain as "Name: message [fields]", then the stack. Patterns read the
 // summary only (a stack is file paths, which match words by accident).
+/** The error chain as "Name: message [fields]" lines plus the stack: { summary, raw }. */
 function describe(err) {
   if (err == null || err === '') return { summary: 'unknown error', raw: 'unknown error' };
   if (typeof err !== 'object') {

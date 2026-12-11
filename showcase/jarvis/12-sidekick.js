@@ -14,6 +14,7 @@ Jarvis.register(
       [120, 255, 226],
       [230, 255, 250],
     ],
+    /** Hands the kit to the agent layer's plugin, when one is loaded. */
     plugin: (kit) => Jarvis.agentPlugin?.(kit) ?? null,
   }),
 );

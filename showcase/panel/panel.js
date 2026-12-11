@@ -5,12 +5,16 @@
 // labelled preview with sample data instead.
 (() => {
   'use strict';
+  /** Gets an element by its id. */
   const $ = (id) => document.getElementById(id);
   const TAURI = window.__TAURI__?.core?.invoke;
   const invoke = TAURI ?? preview();
+  /** Sends a message to the sidecar, ignoring failures. */
   const send = (msg) => invoke('sidecar_send', { msg }).catch(() => {});
+  /** Hides the panel window. */
   const hide = () => invoke('panel_hide').catch(() => {});
   // An action from the menu's list. away: it happens on the desktop, so the panel steps aside first.
+  /** Runs a menu action; away: it happens on the desktop, so the panel steps aside first. */
   const act = (id, away = false) => {
     if (away) hide();
     send({ type: 'menu', id });
@@ -37,6 +41,7 @@
     bindShown: new Set(),
   };
   let armTimer = 0;
+  /** Clears the armed Confirm state; true if one was armed. */
   const disarm = () => {
     clearTimeout(armTimer);
     if (ui.arm) {
@@ -46,6 +51,7 @@
     return false;
   };
 
+  /** Makes an element: props set properties, listeners and aria/data attributes; children are appended. */
   const el = (tag, props = {}, ...kids) => {
     const n = document.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
@@ -58,6 +64,7 @@
     n.append(...kids.flat().filter((c) => c != null && c !== false));
     return n;
   };
+  /** A panel button with a label, click handler and style options. */
   const btn = (label, onclick, { kind = 'ghost', k, disabled, wide, aria, title } = {}) =>
     el('button', {
       className: `px btn ${kind}${wide ? ' wide' : ''}`,
@@ -69,6 +76,7 @@
       'aria-label': aria,
       on: { click: onclick },
     });
+  /** A link-style button, optionally danger-red. */
   const link = (label, onclick, { k, danger, aria, disabled } = {}) =>
     el('button', {
       className: `link${danger ? ' danger' : ''}`,
@@ -81,7 +89,9 @@
     });
   // A row's action, played out: the row steps out, then the action goes. Re-rendering brings the list in line.
   // A block opening in place grows into its room and fades in; closing, the reverse. Marked with data-anim (its id).
+  /** True when the element is on screen (not hidden and has boxes). */
   const shown = (n) => !n.hidden && n.getClientRects().length > 0;
+  /** Animates a block open or shut in place; resolves when the animation finishes. */
   function grow(n, open) {
     if (REDUCED.matches || !shown(n)) return Promise.resolve();
     const h = n.offsetHeight,
@@ -105,20 +115,24 @@
       });
   }
   // Closes the open block `id` (animated), then runs then().
+  /** Closes the open block id (animated), then runs then(). */
   const shutBlock = (id, then) => {
     const n = document.querySelector(`.pane [data-anim="${CSS.escape(id)}"]`);
     return n && shown(n) ? grow(n, false).then(then) : then();
   };
   // The key field under a row: opens (closing another first), or closes if it's the one open.
+  /** Opens the row's key field (closing another open one first), or closes it when it's the one open. */
   function toggleKey(id) {
     const prev = ui.key;
     if (prev === id) return closeKey();
+    /** Marks the key field open and redraws. */
     const open = () => {
       ui.key = id;
       render(`key-${id}`);
     };
     return prev ? shutBlock(`key-${prev}`, open) : open();
   }
+  /** Closes the open key field and redraws its row. */
   function closeKey() {
     const id = ui.key;
     if (!id) return;
@@ -133,13 +147,16 @@
   // gap waits for the sidecar). Until the new state drops it, every redraw keeps it out, so it never blinks back; if
   // the removal didn't happen after a few seconds, it returns.
   const gone = new Map(); // the row's action key → when to give up on it
+  /** The list row holding the action key k, if it's still there. */
   const rowOf = (k) => document.querySelector(`.pane [data-k="${CSS.escape(k)}"]`)?.closest('li');
+  /** Keeps rows pending removal hidden until the state drops them; expired ones come back. */
   const keepGone = () => {
     for (const [k, until] of gone) {
       if (Date.now() > until) gone.delete(k);
       else rowOf(k)?.classList.add('gone');
     }
   };
+  /** Plays a row's removal out and runs its action; redraws if the state never drops the row. */
   const leave = (from, id) => {
     const k = from.dataset.k,
       row = from.closest('li');
@@ -157,6 +174,7 @@
     }, 4100);
   };
   // Asks first in the same spot: the first press turns it into Confirm (for 4 s), the second does it.
+  /** A danger button that asks first: the first press turns it into Confirm for 4 s, the second runs it. */
   const armed = (label, yes, k, id, aria) => {
     const on = ui.arm === k;
     const b = el(
@@ -217,19 +235,23 @@
       [0, 6],
     ],
   };
+  /** Pixel-art SVG markup for a tick or x icon. */
   const pix = (name) =>
     `<svg viewBox="0 0 14 14" width="14" height="14" shape-rendering="crispEdges" fill="currentColor">${PIX[name].map(([x, y]) => `<rect x="${x * 2}" y="${y * 2}" width="2" height="2"/>`).join('')}</svg>`;
   // Asking, it has no tooltip: the word on it says what it does.
+  /** Swaps an icon button between its icon and Confirm, with matching aria and tooltip. */
   const armIcon = (b, on) => {
     b.setAttribute('aria-pressed', String(on));
     b.setAttribute('aria-label', on ? `Confirm: ${b.dataset.aria}` : b.dataset.aria);
     if (on) b.removeAttribute('data-tip');
     else b.dataset.tip = b.dataset.name;
   };
+  /** Disarms every pressed icon button in the pane. */
   const calmIcons = () => {
     for (const o of document.querySelectorAll('.pane .ibtn[aria-pressed="true"]'))
       armIcon(o, false);
   };
+  /** An icon button (tick or x) that asks first, like Quit, before running its row's action. */
   function iconArmed(icon, tip, k, id, aria) {
     const no = el('span', { className: 'no', 'aria-hidden': 'true' });
     no.innerHTML = pix(icon);
@@ -269,6 +291,7 @@
     return b;
   }
   // No title: the section is alone in its tab, which names it.
+  /** A settings group: optional title, count and description over its rows. */
   const group = (title, desc, n, ...kids) =>
     el(
       'div',
@@ -289,6 +312,7 @@
       ...kids,
     );
   // A page's tabs (Memory, Model, Appearance, Listening): one part of the page at a time. tabs: [id, label]; pick(id) switches.
+  /** A page's tab row: one button per tab, the picked one marked selected. */
   const tabRow = (label, panel, tabs, on, pick) =>
     el(
       'div',
@@ -320,14 +344,17 @@
       ),
     );
   // The tab picked on a page: the one kept from before when it's still offered, else the first.
+  /** The tab to show on a page: the kept one while it's still offered, else the first. */
   const pageTab = (page, tabs, first = tabs[0][0]) =>
     tabs.some(([id]) => id === ui.tabs[page]) ? ui.tabs[page] : first;
+  /** A tabpanel container labelled by the picked tab. */
   const tabPanel = (id, on, ...kids) =>
     el(
       'div',
       { className: 'tabpanel', role: 'tabpanel', id, 'aria-labelledby': `tab-${on}` },
       ...kids,
     );
+  /** A setting row: label, optional hint, and a switch button. */
   const toggle = (label, hint, on, onflip, k) =>
     el(
       'div',
@@ -349,6 +376,7 @@
       }),
     );
   // tips: { value: text } shown in a tooltip on hover or keyboard focus, and read out as the option's description.
+  /** A radiogroup of chord buttons for one value, with optional per-option tooltips. */
   const picks = (label, list, value, pick, k, tips = null) =>
     el(
       'div',
@@ -379,7 +407,9 @@
   // It can be hovered (it sits right against its control), Esc closes it, and it never covers its control.
   let tipFor = null,
     tipTimer = 0;
+  /** The shared tooltip box element. */
   const tipBox = () => $('tip');
+  /** Shows the tooltip beside its target, fitted to the window and never covering it. */
   function showTip(target, own = null) {
     clearTimeout(tipTimer);
     const t = tipBox(),
@@ -409,6 +439,7 @@
     t.style.left = `${x + (x - Math.round(at.left))}px`;
     t.style.top = `${y + (y - Math.round(at.top))}px`;
   }
+  /** Hides the tooltip; soon: after a short grace delay. */
   function hideTip(soon = false) {
     clearTimeout(tipTimer);
     if (soon) {
@@ -420,6 +451,7 @@
     if (t) t.hidden = true;
   }
   // A description cut to one line ("…") shows in full: on hover, and when its row's control has keyboard focus.
+  /** The element's full text when it's cut to one line, else null. */
   const clipped = (n) => (n && n.scrollWidth > n.clientWidth ? n.textContent : null);
   document.addEventListener(
     'pointerover',
@@ -454,6 +486,7 @@
   });
   document.addEventListener('focusout', () => hideTip(true));
 
+  /** A timestamp as 'now', minutes, hours, or a date for older. */
   const ago = (at) => {
     const s = Math.max(0, (Date.now() - at) / 1000);
     if (s < 45) return 'now';
@@ -462,6 +495,7 @@
     return new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
   };
   const REDUCED = matchMedia('(prefers-reduced-motion: reduce)');
+  /** A number as '1.2k' from a thousand up. */
   const tokens = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
   // Why pick each voice model: a line under the choice, and more in its tooltip with the cost.
   const WHY = {
@@ -475,6 +509,7 @@
   };
   // A spoken reply is about 200 characters (1 to 3 short sentences), so 100 replies are about 20,000. The offer's
   // last day is shown in Pacific time, as Fish states it (it ends Dec 1, 00:00 PT).
+  /** Fish Audio pricing as a sentence, with the promo's Pacific-time end while it runs. */
   const price = (c) => {
     const per100 = (perM) => `$${(perM * 0.02).toFixed(2)}`;
     const promo =
@@ -492,8 +527,10 @@
     'gemini-3.8-flash-lite-tts': 'The quick, cheaper one: good for everyday replies.',
     'gemini-3.8-flash-tts': "Google's best voice quality, with more feeling in it.",
   };
+  /** Gemini TTS pricing as a sentence about 100 replies. */
   const geminiPrice = (c) =>
     `About $${(c.per10s * 120).toFixed(2)} per 100 replies, billed to your Google AI Studio account (it has a free tier).`;
+  /** Where keys are stored, per the OS (Keychain, Windows encryption, keyring). */
   const where = () =>
     state?.os === 'mac'
       ? 'your Keychain'
@@ -504,6 +541,7 @@
           : 'this computer';
 
   // ---------------------------------------------------------------- header
+  /** Updates the header: LED, status line, version, update button and the avatar reaction. */
   function head() {
     const s = state.status;
     $('led').className = `led${s.state === 'ready' ? ' on' : s.state === 'busy' ? ' busy' : ''}`;
@@ -527,6 +565,7 @@
   // (it downloads, installs and restarts), then Done. "Up to date" shows for a few seconds after a check.
   const FRESH = 6000;
   let freshTimer = 0;
+  /** Updates the header's update button in place for the current update state. */
   function updateButton() {
     const u = state.update,
       b = $('head-update'),
@@ -571,6 +610,7 @@
   // Quit asks first: the first press turns it into Confirm for 4 s, the second quits.
   const quitB = $('head-quit');
   let quitTimer = 0;
+  /** Clears the quit button's Confirm state. */
   const unarmQuit = () => {
     clearTimeout(quitTimer);
     quitB.setAttribute('aria-pressed', 'false');
@@ -586,6 +626,7 @@
     quitB.setAttribute('aria-label', 'Confirm: quit Jarvis');
     quitTimer = setTimeout(unarmQuit, 4000);
   });
+  /** Flags a sidebar page as needing attention, with a screen-reader reason. */
   function mark(page, why) {
     const b = $(`nav-${page}`);
     b.classList.toggle('flag', !!why);
@@ -641,6 +682,7 @@
   // each size shows its own art (the full face, the small one, the pointer) at its real size next to the others.
   const ZOOM = 0.5,
     UNIT = 340;
+  /** Builds a Jarvis avatar on a canvas at the given size and adds it to the draw loop. */
   function liveJarvis(canvas, w, h, { look = 'jarvis', y = 0.56, form = 'default' } = {}) {
     if (!window.Jarvis?.ditherKit) return null;
     const dpr = Math.min(2, devicePixelRatio || 1);
@@ -690,24 +732,29 @@
           };
         },
       }).create(env),
+      /** Plays a short act (wave, hype), skipped under reduced motion. */
       act(name) {
         if (!K || REDUCED.matches) return;
         K.startAct(name);
         actUntil = clock + (ACT_SECS[name] ?? 3);
       },
+      /** Switches the avatar's look, if it changed. */
       setLook(l) {
         if (l === me.look) return;
         me.look = l;
         me.kit.setLook(l);
       },
+      /** Switches the avatar's form (size), if it changed. */
       setForm(f) {
         if (f === me.form) return;
         me.form = f;
         me.kit.setForm(f);
       },
+      /** Plays the appearance animation (crt under reduced motion). */
       appear(v = 'materialize') {
         me.kit.appear(REDUCED.matches ? 'crt' : v, w / 2, h * y);
       },
+      /** Advances and draws one frame; the eyes follow the cursor. */
       step(dt) {
         clock += dt;
         env.t += dt;
@@ -740,6 +787,7 @@
     return me;
   }
   let lastFrame = 0;
+  /** The animation-frame loop: steps every visible avatar, skipped while hidden or shut. */
   function loop(now) {
     requestAnimationFrame(loop);
     const dt = Math.min(1 / 30, (now - (lastFrame || now)) / 1000);
@@ -762,6 +810,7 @@
   };
   let quipTimer = 0,
     seen = { look: null, update: null, opened: 0 };
+  /** Shows a short line beside the avatar for a few seconds. */
   function quip(text, secs = 2.6) {
     const q = $('saying'),
       n = $('by');
@@ -774,6 +823,7 @@
       n.classList.remove('quiet');
     }, secs * 1000);
   }
+  /** Reacts to state: pose, look changes with a quip, and update hype. */
   function react() {
     if (!avatar) return;
     avatar.pose = state.busy ? 'think' : state.status.state === 'off' ? 'concerned' : null;
@@ -792,6 +842,7 @@
   }
 
   // ---------------------------------------------------------------- Home
+  /** Builds the Home page: the action buttons and the recent list. */
   function home() {
     const u = state.update;
     const mac = state.os === 'mac';
@@ -830,6 +881,7 @@
       recentList(),
     ].flat();
   }
+  /** The Recent group: paged activity rows with today's usage in the footer. */
   function recentList() {
     const { box, nav } = paged(
       'recent',
@@ -872,6 +924,7 @@
   // As many rows as fit (measured after drawing, see fit()), the rest a page away with the arrows in the footer.
   const EMPTY = 'Nothing yet…';
   // pin: the index of a row that must stay in view (an open key field), whatever page that puts it on.
+  /** A long list as pages of however many rows fit; pin keeps a row's page in view. */
   function paged(key, items, row, { label, empty = EMPTY, id, pin = -1 } = {}) {
     const per = ui.per[key] ?? 8,
       pages = Math.max(1, Math.ceil(items.length / per));
@@ -887,7 +940,9 @@
     );
     return { box, nav: pages > 1 ? pager(key, pg, pages, label) : null };
   }
+  /** The prev/next arrows and page number for a paged list. */
   function pager(key, pg, pages, label) {
+    /** Moves to the next or previous page, keeping focus on an arrow that still works. */
     const go = (d) => {
       ui.pg[key] = pg + d;
       disarm();
@@ -914,20 +969,24 @@
     );
   }
   // The page's footer: something about the whole list on the left, the arrows on the right; none when both are empty.
+  /** A page's footer: list info on the left, arrows on the right; null when both are empty. */
   const foot = (left, nav, id) =>
     left || nav
       ? el('div', { className: 'pfoot', id }, el('div', { className: 'pfoot-l' }, left), nav)
       : null;
   // How many rows fit in each list's box now; true when that changed (so it's drawn again). A plain row sets the
   // size; a taller one (an open key field, a note under the row) takes its extra room off the page.
+  /** Measures how many rows fit each list's box now; true when that changed. */
   function fit() {
     let changed = false;
     for (const box of document.querySelectorAll(`#pane-${tab} .pagebox`)) {
       const rows = [...box.querySelectorAll('.list > li')].filter((r) => r.offsetHeight > 0); // not one being removed (hidden)
       if (!rows.length || !box.clientHeight) continue;
+      /** True when the row is open (takes extra room). */
       const open = (r) => r.classList.contains('open');
       const shut = rows.filter((r) => !open(r));
       const unit = Math.min(...(shut.length ? shut : rows).map((r) => r.offsetHeight));
+      /** The extra height the rows take beyond a plain one. */
       const over = (list) => list.reduce((n, r) => n + Math.max(0, r.offsetHeight - unit), 0);
       // Regression: a taller row on one page (Ollama's note) made that page smaller, which moved every page and showed
       // rows twice. For the same box, the size without open rows only ever shrinks, so the pages hold still.
@@ -948,6 +1007,7 @@
 
   // ---------------------------------------------------------------- Memory
   // Two tabs, What I remember and Commitments, each a page at a time; Get to know me at the end of the tab row.
+  /** The Memory page: What I remember and Commitments tabs. */
   function memory() {
     const on = ui.mtab === 'commits' ? 'commits' : 'facts';
     return [
@@ -978,6 +1038,7 @@
     ['connections', 'Connections'],
     ['routines', 'Routines'],
   ];
+  /** The Abilities page: Skills, Connections and Routines tabs. */
   function abilitiesPage() {
     const t = pageTab('abilities', ABILITY_TABS);
     const head = el(
@@ -993,6 +1054,7 @@
   }
   // How-tos I learned (by asking me to remember how, or on my own after a long task that worked). View opens the file;
   // Remove, like the other Abilities tabs (Forget is for what I remember about them).
+  /** The Skills tab: learned how-tos with View and Remove. */
   function skillList() {
     const k = state.skills ?? [];
     const { box, nav } = paged(
@@ -1044,6 +1106,7 @@
       ),
     };
   }
+  /** The What I remember tab: searchable, paged facts with Forget. */
   function factList() {
     const f = state.facts,
       q = ui.q.trim().toLowerCase();
@@ -1132,6 +1195,7 @@
     ];
   }
   // Searching redraws just the list and its footer, so the search field keeps its focus and caret.
+  /** Redraws just the facts list and footer, keeping the search field's focus and caret. */
   function refreshFacts() {
     const [panel, ft] = factList(),
       box = $('facts-box');
@@ -1143,6 +1207,7 @@
     else if (ft) $('mem-panel').after(ft);
     if (fit()) refreshFacts();
   }
+  /** The Commitments tab: open commitments with Done and Drop. */
   function commitList() {
     const { box, nav } = paged(
       'commits',
@@ -1187,6 +1252,7 @@
     ];
   }
   // A page arrow: the search field (if it has focus) is kept by redrawing only the list.
+  /** A page arrow's redraw: the facts list alone while its search field has focus, else the page. */
   const refresh = (focusKey) =>
     tab === 'memory' && ui.mtab === 'facts' && document.activeElement?.id === 'find-facts'
       ? refreshFacts()
@@ -1195,6 +1261,7 @@
   // ---------------------------------------------------------------- Settings
   // A masked key field that opens in place. id: a provider, or a voice service ('fish', 'gemini'). kinds: the kinds of key it takes
   // (Kimi and Xiaomi: a plan key or a pay-per-token key), picked above the field; onsave gets the kind's id.
+  /** A masked key field that opens in place, with an optional key-kind picker above it. */
   function keyForm(id, label, onsave, kinds = null) {
     const kind = kinds?.find((x) => x.id === ui.kind[id]) ?? kinds?.[0];
     const name = kind?.label ?? label;
@@ -1207,6 +1274,7 @@
       'aria-label': `${name} API key`,
       maxLength: 1000,
     });
+    /** Saves the typed key and closes the field. */
     const save = () => {
       const v = input.value.trim();
       if (!v) return input.focus();
@@ -1248,17 +1316,20 @@
     );
   }
 
+  /** A Sign in link for a provider, disabled while a sign-in runs. */
   const signIn = (p) =>
     link('Sign in', () => act(`login:${p.id}`), {
       k: `login:${p.id}`,
       aria: `Sign in to ${p.label}`,
       disabled: !!state.loggingIn,
     });
+  /** A Connect link for a local server. */
   const connect = (s) =>
     link('Connect', () => act(`local:connect:${s.id}`), {
       k: `local:connect:${s.id}`,
       aria: `Connect ${s.label}`,
     });
+  /** An Add key / Cancel link toggling the provider's key field. */
   const addKey = (p) =>
     link(ui.key === p.id ? 'Cancel' : 'Add key', () => toggleKey(p.id), {
       k: `addkey:${p.id}`,
@@ -1266,6 +1337,7 @@
     });
 
   // A connected account's key: replace it (saving under the same kind overwrites it), or add one next to a sign-in.
+  /** A Change key / Add key / Cancel link for a connected account's key. */
   const changeKey = (p) =>
     link(
       ui.key === p.id ? 'Cancel' : p.keySaved ? 'Change key' : 'Add key',
@@ -1280,6 +1352,7 @@
     cursor: 'I become a little arrow pointer, like your cursor.',
   };
   // The runnable models, one optgroup per signed-in provider, values 'provider:modelId'; `current` is the selected one ('' for none).
+  /** One optgroup per signed-in provider of runnable models, values 'provider:modelId'. */
   const modelOptgroups = (current) =>
     state.providers
       .filter((p) => p.on)
@@ -1297,6 +1370,7 @@
         ),
       );
   // The model a 'provider:modelId' names (undefined when it isn't listed), and its display name (the raw id when it isn't).
+  /** The model a 'provider:modelId' names, undefined when it isn't listed. */
   const findModel = (v) => {
     const i = v.indexOf(':');
     return i < 0
@@ -1305,8 +1379,10 @@
           .find((p) => p.id === v.slice(0, i))
           ?.models.find((x) => x.id === v.slice(i + 1));
   };
+  /** A model's display name, the raw value when it isn't listed. */
   const modelName = (v) => findModel(v)?.name ?? v;
   // A model select with a first option `first` (value ''), for the value `current`; onpick gets the select element.
+  /** A model select with a first option, for the value current. */
   const modelSelect = (aria, k, current, first, onpick) =>
     el(
       'span',
@@ -1330,17 +1406,22 @@
     ultra: 'Ultra',
   };
   const EFFORT_HINT = 'Higher is smarter but slower.';
+  /** The slider's stops for a model: Off plus its thinking levels, null when it can't think. */
   const effortStops = (m) =>
     m?.levels?.length ? ['off', ...m.levels.filter((x) => x !== 'off')] : null;
   // Where a slider starts: the slot's level when its model has it, else low, else the model's lowest level.
+  /** The slider's starting index: the slot's level when the model has it, else low, else the lowest. */
   const effortStart = (stops, v) =>
     stops.indexOf(stops.includes(v) ? v : stops.includes('low') ? 'low' : stops[1]);
   // Max and Ultra can take a minute before the first word (GPT-6.2 Sol on Max: 37-52 s), so the hint says so.
+  /** The slider hint: Max and Ultra warn that answers can take a minute. */
   const effortNote = (level) =>
     level === 'max' || level === 'ultra' ? 'Much slower: answers can take a minute.' : EFFORT_HINT;
+  /** The standard effort hint paragraph. */
   const effortHint = () => el('p', { className: 'why wrap effort-hint', textContent: EFFORT_HINT });
   // The Effort slider for a slot ('default', a job kind, 'backup1' or 'backup2') running `value` ('provider:modelId').
   // Nothing when no model is chosen; a note when the model can't think. hint: show the explanation under it.
+  /** The Effort slider for a slot running a model; null when none chosen, a note when it can't think. */
   function effortRow(slot, value, hint = false) {
     const m = findModel(value);
     if (!m) return null;
@@ -1359,6 +1440,7 @@
     ticks.style.setProperty('--n', stops.length);
     // Moving the thumb (input) highlights its stop; letting go (change) sends it.
     const hintEl = hint ? effortHint() : null;
+    /** Highlights stop i: its tick, the thumb position and the aria value. */
     const show = (i) => {
       if (hintEl) hintEl.textContent = effortNote(stops[i]);
       range.style.setProperty('--p', i / (stops.length - 1));
@@ -1389,6 +1471,7 @@
       hintEl,
     );
   }
+  /** The Model page: default model, hybrid, subagents, backups and accounts tabs. */
   function modelPage() {
     const on = state.providers.filter((p) => p.on);
     const model = state.model ? `${state.model.provider}:${state.model.id}` : '';
@@ -1564,6 +1647,7 @@
   }
   // Hybrid models: a fast default for chatting, and the jobs that switch to a model picked here, then back. Shown once
   // an account is signed in. Each job's value is '' (the default model) or 'provider:modelId'.
+  /** The hybrid models group: a master switch and a model pick per job kind. */
   function hybridGroup() {
     const h = state.hybrid;
     if (!h || !state.providers.some((p) => p.on)) return null;
@@ -1629,12 +1713,14 @@
   }
   // If a limit is reached: up to two backup models, tried in order when a model hits its limit. Shown once an account
   // is signed in. state.fallbacks.slots are the first and second backup ('' or 'provider:modelId').
+  /** The backup models group: up to two tried in order when a model hits its limit. */
   function fallbackGroup() {
     const f = state.fallbacks;
     if (!f || !state.providers.some((p) => p.on)) return null;
     // The master switch: off leaves only the title, description and switch; on shows the backups and their status.
     const on = !!f.on;
     const slots = f.slots ?? ['', ''];
+    /** Status lines for the models at their limit. */
     const limits = (f.limited ?? []).map((x) =>
       el('p', {
         className: 'why',
@@ -1648,6 +1734,7 @@
       state.model && slots.some(Boolean)
         ? `Order: ${[state.model.name, ...slots.filter(Boolean).map(modelName)].join(' → ')}`
         : null;
+    /** One backup slot: its model pick and effort slider. */
     const row = (i, label) =>
       el(
         'div',
@@ -1693,6 +1780,7 @@
   // Subagents: specialists the chat hands background work to. Each runs on the model picked here; one with no model
   // follows the model hybrid models set for its kind of job (when those are on), else it is not on the crew.
   // The Codex (headless) engine for a subagent: its models, or one disabled option that says why it can't run here.
+  /** The Codex (headless) engine optgroup, or one disabled option saying why it cannot run. */
   const codexOptgroup = (cx, current) =>
     el(
       'optgroup',
@@ -1714,6 +1802,7 @@
           ],
     );
   // A subagent's engine and model in one pick: a signed-in provider's model (API or Claude Code), or Codex.
+  /** A subagent's engine and model pick: a provider's models plus Codex. */
   const crewSelect = (c, first, cx) => {
     const sel = modelSelect(`${c.label} engine and model`, `crew_${c.id}`, c.value, first, (x) =>
       act(`crew_${c.id}:${x.value}`),
@@ -1721,6 +1810,7 @@
     sel.querySelector('select').append(codexOptgroup(cx, c.value));
     return sel;
   };
+  /** The subagents group: master switch, hand-off mode and each specialist pick. */
   function subagentGroup() {
     const sa = state.subagents;
     if (!sa || (!state.providers.some((p) => p.on) && !sa.codex?.ok)) return null;
@@ -1795,6 +1885,7 @@
   }
   // A local server: connected (a lit dot) or not, its address if it was added, and why its models aren't in the
   // Model menu (not running, or none can see images). Ollama and LM Studio disconnect; added ones are removed.
+  /** A local server row: connection state, address tooltip, and Connect/Disconnect/Remove. */
   function serverRow(x) {
     const remove = armed(
       x.custom ? 'Remove' : 'Disconnect',
@@ -1851,9 +1942,11 @@
   // Any other OpenAI-compatible server (llama.cpp, vLLM, oMLX…): a name, its address, a key if it needs one, and
   // whether its models can see images (most servers don't say). Saved once it answers; the sidecar says if it didn't.
   const ADD = 'local-add';
+  /** The Add a server row: name, address, optional key and images toggle, saved once it answers. */
   function addServerRow() {
     const a = ui.add,
       open = ui.key === ADD;
+    /** A text input bound to the add-form's property. */
     const field = (id, prop, label, o = {}) =>
       el(
         'span',
@@ -1881,6 +1974,7 @@
           },
         }),
       );
+    /** Validates name and address, then sends the new server to the sidecar. */
     const save = () => {
       const label = a.label.trim(),
         url = a.url.trim();
@@ -1945,6 +2039,7 @@
         : null,
     );
   }
+  /** The Appearance page: Look and Size tabs. */
   function appearancePage() {
     const tabs = [
         ['look', 'Look'],
@@ -1977,6 +2072,7 @@
   // The looks as live tiles: each one's character, playing, at the size picked below. Kept between renders (a state update mustn't restart
   // them); hovering or focusing one makes it wave; picking it makes it cheer.
   const tiles = new Map();
+  /** The looks as live tiles, kept between renders; hover waves, click cheers and picks. */
   function lookTiles() {
     const g =
       tiles.get('_group') ??
@@ -1995,6 +2091,7 @@
           );
           const r = liveJarvis(cv, 104, 76, { look: id, y: 0.55, form: state.size });
           t = { b, r, waved: 0 };
+          /** Waves the tile Jarvis, at most once every few seconds. */
           const wave = () => {
             if (r && Date.now() - t.waved > 3500) {
               t.waved = Date.now();
@@ -2025,6 +2122,7 @@
     return g;
   }
   // VoiceStudio on this computer: whether it's ready (or exactly why not), its engine, the voice, and Check again.
+  /** The VoiceStudio rows: readiness status, Check again, and its voice pick. */
   function studioRows() {
     const vs = state.studio ?? { checking: true };
     const status = vs.checking
@@ -2092,6 +2190,7 @@
     ];
   }
   const TTS_NAMES = { fish: 'Fish Audio', gemini: 'Gemini', voicestudio: 'VoiceStudio' };
+  /** The Speaking page: voice mode, replies, provider, voices, models and the key. */
   function speakingPage() {
     // The service that speaks, each with its own key: Fish Audio's voice is the look's and it has models to pick
     // from; Gemini has a list of voices and two models; VoiceStudio runs on this computer and needs no key.
@@ -2302,6 +2401,7 @@
   }
   // Which mic I listen on (from #59, by overspend1): automatic (the system's default, or on a Mac the built-in mic while
   // that's a Bluetooth headset, which would drop to call-quality sound), or one picked here, kept while it's unplugged.
+  /** The microphone select: automatic or one picked, kept while unplugged. */
   function micPicker(v) {
     if (!v.mics?.length) return null;
     const gone = v.mic && !v.mics.some((m) => m.id === v.mic);
@@ -2358,6 +2458,7 @@
   const SPEAK_ONLINE =
     "This language goes to Apple's servers. Add it under Dictation in System Settings to keep it on this Mac.";
   // The Speak in select, shown on a Mac while voice control is on, with the online hint under it when it applies.
+  /** The Speak in language select (Mac), with the online hint when it applies. */
   function speakPicker(v) {
     const lang = v.lang ?? 'auto';
     const online =
@@ -2395,9 +2496,11 @@
     ['panel', 'This panel'],
   ];
   // Talking to me, and when the mic opens without a key.
+  /** The Listening page: Talking and Hands-free tabs. */
   function listeningPage() {
     const v = state.voice;
     if (!v) return [group('Listening', 'Voice input isn’t available on this computer.', null)];
+    /** The hint says so when voice control is off. */
     const needs = (hint) => (v.on ? hint : 'Needs Voice control on');
     const tabs = [
         ['talking', 'Talking'],
@@ -2539,6 +2642,7 @@
     snap: 'Ask about an area',
     list: 'Your list',
   };
+  /** The Shortcuts page: talk, highlight and type-to-ask keys, plus rebindable ones. */
   function shortcutsPage() {
     const b = state.bind,
       sc = state.shortcuts,
@@ -2672,6 +2776,7 @@
     ];
   }
   // Things I do on my own through the day.
+  /** The Routines tab: morning briefing, focus and scheduled jobs. */
   function routinesTab() {
     const f = state.focus;
     return {
@@ -2730,6 +2835,7 @@
     };
   }
   // Work an agent does at set times. They're made by asking (schedule_job); here they're run, paused or removed.
+  /** The scheduled jobs group: run, pause or remove each. */
   function jobGroup() {
     const jobs = state.jobs ?? [];
     return group(
@@ -2794,6 +2900,7 @@
     connecting: () => 'Connecting…',
     idle: () => 'Not connected yet',
   };
+  /** The Connections tab: MCP apps with state, sign-in, remove and an on/off switch. */
   function connectionsTab() {
     const list = state.connections ?? [];
     const { box, nav } = paged(
@@ -2872,6 +2979,7 @@
     };
   }
   // What I may do, and when I start.
+  /** The General page: permissions, startup, sync, and Help links. */
   function generalPage() {
     return [
       group(
@@ -3012,12 +3120,15 @@
     ['agents', 'Agents folder', 'Its skills/ folder is listed beside your skills', '.agents'],
   ];
   const SB_STATUS = { found: 'Found', missing: 'Missing', 'will create': 'Will create' };
+  /** The separator a path uses: backslash for Windows-style paths, else slash. */
   const sepOf = (p) =>
     /^[a-z]:\\/i.test(p) || (p.includes('\\') && !p.includes('/')) ? '\\' : '/';
+  /** Joins a directory and a name with the directory's separator. */
   const joinPath = (dir, name) =>
     dir && name ? `${dir.replace(/[\\/]+$/, '')}${sepOf(dir)}${name}` : '';
   // The page's own copy of what's being set: the mode, the locations typed or found, the ones chosen by hand (never
   // refilled), the new one's parent and name, and the sidecar's last check (seq: only the latest answer counts).
+  /** Starts the page's second-brain form from the saved setting, checking when there's a root. */
   function sbInit() {
     const b = state.secondBrain ?? {},
       saved = b.saved ?? {},
@@ -3038,6 +3149,7 @@
     };
     if (form.root) sbCheck();
   }
+  /** Asks the sidecar to check the form's paths; fill: adopt what's found afterwards. */
   function sbCheck(fill = false) {
     const sb = ui.sb;
     sb.seq += 1;
@@ -3045,6 +3157,7 @@
     send({ type: 'secondbrain', op: 'check', mode: sb.mode, form: sb.form, seq: sb.seq });
   }
   // Create: root is parent + name, and each location not chosen by hand is its default name in it.
+  /** Fills create mode defaults: root is parent + name, locations their default names. */
   function sbDefaults() {
     const sb = ui.sb,
       root = joinPath(sb.parent, sb.name.trim());
@@ -3052,6 +3165,7 @@
     for (const [k, , , name] of SB_LOCS)
       if (k !== 'root' && !sb.over.has(k)) sb.form[k] = root ? joinPath(root, name) : '';
   }
+  /** Switches between existing and create, resetting the form and re-checking. */
   function sbMode(m) {
     const sb = ui.sb;
     if (sb.mode === m) return;
@@ -3066,10 +3180,12 @@
     render(`sbmode:${m}`);
     if (sb.form.root) sbCheck(m === 'existing');
   }
+  /** Opens the system folder picker; null when it fails. */
   const pickFor = (title, start) =>
     invoke('pick_folder', { title, start: start || state.secondBrain?.using?.root || null }).catch(
       () => null,
     );
+  /** Picks a location's folder by hand; root clears the others' hand-picked paths. */
   async function sbChoose(k) {
     const sb = ui.sb,
       label = SB_LOCS.find(([x]) => x === k)[1];
@@ -3085,6 +3201,7 @@
     render(`sbpick:${k}`);
     sbCheck(k === 'root');
   }
+  /** Picks where to make the new second brain, then refills the defaults. */
   async function sbParent() {
     const dir = await pickFor('Choose where to make your second brain', ui.sb.parent);
     if (!dir) return;
@@ -3094,6 +3211,7 @@
     sbCheck();
   }
   // Back to what's found in the root (existing) or the default name (create).
+  /** Returns a location to what's found (existing) or the default name (create). */
   function sbAuto(k) {
     const sb = ui.sb;
     sb.over.delete(k);
@@ -3103,6 +3221,7 @@
     sbCheck();
   }
   let sbTimer = 0;
+  /** Handles the sidecar's second-brain check answers; only the latest seq counts. */
   function onBrain(m) {
     const sb = ui.sb;
     if (!sb) return;
@@ -3121,6 +3240,7 @@
     }
     if (tab === 'secondbrain') render();
   }
+  /** One location row: its path, status line, and Default/Choose folder links. */
   function sbRow(k, label, hint) {
     const sb = ui.sb,
       st = sb.status?.[k],
@@ -3173,6 +3293,7 @@
       ),
     );
   }
+  /** The Second brain page: in use, mode, locations, and Save/Create. */
   function secondBrainPage() {
     // Saved, cleared or made (the saved setting changed): start again from it.
     if (!ui.sb || ui.sb.savedKey !== JSON.stringify(state.secondBrain?.saved ?? null)) sbInit();
@@ -3202,6 +3323,7 @@
       }),
     );
     const using = b.using?.root;
+    /** Sends the form to the sidecar as save or create. */
     const save = () => send({ type: 'secondbrain', op: create ? 'create' : 'save', form: sb.form });
     return [
       group(
@@ -3303,6 +3425,7 @@
       if (state && tab === 'whatsnew') render();
     });
   const KIND = { new: 'New', improved: 'Improved', fixed: 'Fixed', removed: 'Removed' };
+  /** True when version a is newer than b (numeric, up to three parts). */
   const later = (a, b) => {
     const pa = String(a).split('.').map(Number),
       pb = String(b).split('.').map(Number);
@@ -3310,10 +3433,12 @@
       if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
     return false;
   };
+  /** The What's new page: this update's changes lit first, then the rest. */
   function whatsNewPage() {
     if (!news) return [];
     const from = state.whatsNewFrom,
       now = state.version;
+    /** True when the update is part of this one (since whatsNewFrom, else this version). */
     const fresh = (u) =>
       u.version == null ||
       (from ? later(u.version, from) && !later(u.version, now) : u.version === now);
@@ -3322,6 +3447,7 @@
     );
     all.sort((a, b) => b.fresh - a.fresh);
     const lit = all.filter((r) => r.fresh).length;
+    /** A date string as a local '7 Nov 2026' label. */
     const day = (d) =>
       new Date(`${d}T12:00:00`).toLocaleDateString(undefined, {
         day: 'numeric',
@@ -3385,6 +3511,7 @@
     whatsnew: whatsNewPage,
   };
   // focusKey: what to focus after (a data-k, or an element id); otherwise whatever had focus keeps it.
+  /** Draws the current tab into the pane, keeping focus, scroll and open blocks; animates on open. */
   function render(focusKey, animate = false) {
     if (!state) return;
     const active = document.activeElement;
@@ -3406,6 +3533,7 @@
       [...pane.querySelectorAll('[data-anim]')].filter(shown).map((n) => n.dataset.anim),
     );
     // A page with a list fits it to the room left and pages it; any other page scrolls.
+    /** Replaces the pane's children with the page's elements. */
     const draw = () => {
       pane.replaceChildren(...PANES[tab]().flat().filter(Boolean));
       pane.classList.toggle('paged', !!pane.querySelector('.pagebox'));
@@ -3449,8 +3577,10 @@
 
   // copy: the app has the full error behind this line; Copy details puts it on the clipboard (and the note stays
   // up longer, to leave time to press it).
+  /** Asks the app to copy the last error's full details. */
   const copyProblem = () => send({ type: 'copy_problem', from: 'panel' });
   let noteTimer = 0;
+  /** Shows the note strip, auto-hiding sooner for plain notes than for errors. */
   function note(text, bad = false, copy = false) {
     const n = $('note');
     n.replaceChildren(
@@ -3471,7 +3601,9 @@
 
   // ---------------------------------------------------------------- sidebar and keys
   const TABS = Object.keys(PANES);
+  /** The sidebar button for a tab. */
   const navi = (t) => $(`nav-${t}`);
+  /** Switches the sidebar to a page (mapping retired names), redrawing when it changed. */
   function show(name, focus = false) {
     // Pages that became Abilities tabs (and Memory's old Skills tab) open that tab.
     if (ABILITY_TABS.some(([id]) => id === name)) {
@@ -3616,6 +3748,7 @@
       body.classList.add('shut');
     }
   });
+  /** Called by main.rs as the window shows: plays the switch-on and reveals the page. */
   window.__panelOpen = (fromBottom = false) => {
     body.classList.remove('shut', 'shutting', 'opening');
     // Jarvis switches on with the panel, and waves if it's been a while.
@@ -3636,6 +3769,7 @@
     body.classList.add('opening');
     render(null, true);
   };
+  /** Called by main.rs before the window hides: plays the switch-off and resets armed states. */
   window.__panelShut = () => {
     disarm();
     ui.key = null;
@@ -3662,6 +3796,7 @@
     true,
   );
 
+  /** Handles a message from the app: state, note, second-brain check, or copy results. */
   window.__panel = (m) => {
     if (m.kind === 'state') {
       const first = !state;
@@ -3697,6 +3832,7 @@
   window.__panelOpen();
 
   // ---------------------------------------------------------------- browser preview
+  /** Runs the panel in a plain browser with sample data and a fake sidecar. */
   function preview() {
     document.title = 'Jarvis panel (preview with sample data)';
     const at = Date.now(),

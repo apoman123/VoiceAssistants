@@ -87,9 +87,11 @@ export const GEMINI_TAGS = {
   break: 'short pause',
   'long-break': 'long pause',
 };
+/** A sentence's Fish cues taken out: a mood becomes the style, known sounds become inline tags. */
 export function plain(text) {
   let s = String(text ?? ''),
     style = null;
+  /** One cue: a known sound's tag, or the sentence's first mood as its style. */
   const cue = (c) => {
     const tag = GEMINI_TAGS[c.toLowerCase()];
     if (tag) return `<${tag}> `;
@@ -105,6 +107,7 @@ export function plain(text) {
   return { text: s, style };
 }
 
+/** The Interactions API request body for one sentence. */
 export const speechRequest = (
   text,
   { voice = GEMINI_DEFAULT_VOICE, model = GEMINI_MODEL, style = null } = {},
@@ -151,6 +154,7 @@ export async function geminiAccount(key, { fetchImpl = fetch, timeout = 6000 } =
  * It never says a failure is the key's fault: a 400 is also what an unknown voice gets. The speaker checks.
  */
 export class GeminiVoice {
+  /** Configures the voice: key, voice, model, callbacks and limits. */
   constructor({
     key,
     voice = GEMINI_DEFAULT_VOICE,
@@ -180,10 +184,12 @@ export class GeminiVoice {
     this.stopper = new AbortController();
   }
 
+  /** Returns this; there is nothing to connect ahead of time. */
   open() {
     return this;
   } // nothing to connect ahead of time
 
+  /** Queues one sentence and starts what fits under the limit. */
   say(text) {
     if (this.state !== 'open') return;
     const p = plain(text);
@@ -192,17 +198,20 @@ export class GeminiVoice {
     this.pump();
   }
 
+  /** Marks the reply finished; onEnd fires once the last audio is handed on. */
   end() {
     if (this.state !== 'open') return;
     this.state = 'ending';
     this.drain();
   }
 
+  /** Stops at once, silently. */
   abort() {
     this.close();
   }
 
   // Start the sentences that are waiting, up to the limit.
+  /** Starts the waiting sentences, up to the limit. */
   pump() {
     let running = this.jobs.filter((j) => j.state === 'running').length;
     for (const j of this.jobs) {
@@ -214,8 +223,10 @@ export class GeminiVoice {
     }
   }
 
+  /** Streams one sentence's audio, failing the whole voice on any error. */
   async run(job) {
     job.state = 'running';
+    /** (Re)arms the no-audio timeout for this job. */
     const arm = () => {
       clearTimeout(job.timer);
       job.timer = setTimeout(
@@ -253,6 +264,7 @@ export class GeminiVoice {
       const text = new TextDecoder();
       let rest = '',
         got = false;
+      /** One SSE line: audio deltas are buffered, errors thrown. */
       const line = (l) => {
         // Server-sent events: only the "data:" lines matter ("event:" repeats what's in them; "[DONE]" ends it).
         const s = l.replace(/^data:\s*/, '').trim();
@@ -291,6 +303,7 @@ export class GeminiVoice {
   }
 
   // Hand on what's ready, in the order said; a sentence still streaming holds back the ones after it.
+  /** Hands on ready audio in order; a sentence still streaming holds back the rest. */
   drain() {
     while (this.state !== 'done' && this.head < this.jobs.length) {
       const j = this.jobs[this.head];
@@ -308,6 +321,7 @@ export class GeminiVoice {
   }
 
   // PCM samples are 2 bytes; a chunk can end mid-sample, so carry the odd byte into the sentence's next one.
+  /** The chunk with whole 16-bit samples only, carrying the odd byte to the next. */
   whole(job, b) {
     if (job.odd != null) {
       b = Buffer.concat([Buffer.from([job.odd]), b]);
@@ -320,6 +334,7 @@ export class GeminiVoice {
     return b;
   }
 
+  /** Marks it done, cancels the timers and aborts the fetches. */
   close() {
     if (this.state === 'done') return;
     this.state = 'done';
@@ -327,6 +342,7 @@ export class GeminiVoice {
     this.stopper.abort();
   }
 
+  /** Closes and reports the failure, with whether any audio had arrived. */
   fail(err) {
     if (this.state === 'done') return;
     this.close();

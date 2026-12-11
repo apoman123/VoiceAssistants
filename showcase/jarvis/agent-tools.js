@@ -5,6 +5,7 @@
   const R = window.Jarvis;
   const { clamp, lerp } = R;
   const T = (R.agentTools = {});
+  /** A stable pseudo-random 0..1 from a number, for per-run variation. */
   const hash = (n) => {
     const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
     return x - Math.floor(x);
@@ -14,9 +15,11 @@
   T.look = {
     variants: ['screen', 'window'],
     label: 'looking at your screen',
+    /** Ends the look a moment after it starts, unless a status already came. */
     update(st) {
       if (st.age > 0.5 && !st.status) st.finish(true);
     },
+    /** Nothing to act out: its usual face and pose. */
     pose: () => null, // its usual face and pose: nothing to act out
   };
 
@@ -28,12 +31,15 @@
     variants: ['screen', 'region', 'window'],
     label: 'screenshot',
     sound: 'focus',
+    /** Begins the aim; a window shot waits for the window to be found. */
     start(st) {
       st.d.aimAt = st.live && st.variant === 'window' && !st.target ? Infinity : 0.12;
     },
+    /** Starts aiming as soon as the target window turns up. */
     retarget(st) {
       if (st.d.aimAt === Infinity) st.d.aimAt = st.age;
     },
+    /** Runs the aim, scan and shutter beats, then finishes the shot. */
     update(st, c) {
       const d = st.d;
       if (d.aimAt === Infinity) {
@@ -59,6 +65,7 @@
         st.finish(true);
       }
     },
+    /** Looks at the target and sets the face for each beat of the shot. */
     pose(st, c) {
       const d = st.d,
         r = st.target,
@@ -75,10 +82,12 @@
   T.read = {
     variants: ['file', 'many', 'search'],
     label: 'read',
+    /** Picks how many pages the read will turn. */
     start(st) {
       st.d.page = 0;
       st.d.pages = st.variant === 'many' ? 3 + Math.floor(hash(st.seed) * 3) : 1;
     },
+    /** Turns pages (or waits for a search hit), then finishes. */
     update(st, c) {
       const d = st.d;
       if (st.variant === 'search') {
@@ -103,6 +112,7 @@
       }
       d.u = (((st.age % per) / per) * 6) % 1;
     },
+    /** Eyes sweep the page, or scan about while searching. */
     pose(st, c) {
       const d = st.d;
       if (st.variant === 'search') {
@@ -122,9 +132,11 @@
   T.write = {
     variants: ['edit', 'create', 'delete'],
     label: 'write',
+    /** Sets the number of lines the write will type. */
     start(st) {
       st.d.lines = 6;
     },
+    /** Types lines (or crumbles the file for a delete), with scribble sounds. */
     update(st, c, dt) {
       const d = st.d;
       if (st.variant === 'delete' || st.variant === 'crumble') {
@@ -142,6 +154,7 @@
       if (st.age > t0 && d.wline < d.lines && Math.random() < dt * 9) c.S('scribble');
       if (d.wline >= d.lines + 1) st.finish(true);
     },
+    /** Looks down at the work; frowns while a delete crumbles. */
     pose(st, c) {
       const d = st.d;
       c.look(c.bx, c.by + c.R);
@@ -155,10 +168,12 @@
   T.run = {
     variants: ['ok', 'progress', 'fail'],
     label: 'run',
+    /** Picks the command length to type out. */
     start(st) {
       st.d.typed = 0;
       st.d.cmdLen = 8 + Math.floor(hash(st.seed) * 6);
     },
+    /** Types the command, runs the output, then ends well or badly. */
     update(st, c) {
       const d = st.d;
       if (st.age < 0.9) {
@@ -178,6 +193,7 @@
         } else st.finish(true);
       }
     },
+    /** Looks down at its tag; the face follows the outcome. */
     pose(st, c) {
       const fail = st.status === 'fail';
       c.look(c.bx, c.by + c.R * 1.4); // down at its tag
@@ -192,12 +208,14 @@
   T.web = {
     variants: ['search', 'fetch'],
     label: 'web',
+    /** Pings and ticks while fetching or searching, then finishes. */
     update(st, c, dt) {
       if (st.variant === 'fetch' && st.age > 0.4 && st.age < 2.4 && Math.random() < dt * 3)
         c.S('ping');
       if (st.variant === 'search' && Math.random() < dt * 3) c.S('tick');
       if (st.age > (st.variant === 'fetch' ? 2.9 : 2.4)) st.finish(true);
     },
+    /** Looks off to the side, curious. */
     pose(st, c) {
       c.look(c.bx + c.R * 0.8, c.by - c.R * 1.4);
       return { mouth: 'o', brow: 'raised' };

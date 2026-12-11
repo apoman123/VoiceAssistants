@@ -52,6 +52,7 @@ const NOT_FOUND = 'Codex CLI not found. Install it: npm i -g @openai/codex';
 const SIGNED_OUT = 'Codex is signed out. Run codex login in a terminal.';
 
 // Newline-delimited JSON from a stream's chunks: onMessage gets each line that parses, blank or broken lines are skipped.
+/** A chunk handler that calls onMessage per parsed JSON line. */
 const ndjson = (onMessage) => {
   let buf = '';
   return (chunk) => {
@@ -71,12 +72,14 @@ const ndjson = (onMessage) => {
   };
 };
 
+/** A value as a TOML scalar or inline array. */
 const toml = (v) =>
   Array.isArray(v)
     ? `[${v.map(toml).join(',')}]`
     : typeof v === 'string'
       ? JSON.stringify(v)
       : String(v);
+/** Runs a command, resolving with { error, stdout, stderr } instead of throwing. */
 const run = (bin, args, timeout = 10_000) =>
   new Promise((resolve) => {
     execFile(bin, args, { timeout, windowsHide: true }, (error, stdout, stderr) =>
@@ -112,6 +115,7 @@ export async function probeCodex({ bin, args = [] } = resolveCodex()) {
   };
 }
 // `codex debug models`: the account's model catalog (refreshed from the server), the ones it lists, in its order.
+/** The account's model catalog from `codex debug models`, in its order. */
 function catalog({ error, stdout }) {
   if (error) return [];
   let list;
@@ -175,6 +179,7 @@ export function codexArgs({ model, cwd, mcp, threadId, write = false }) {
 }
 
 // Our tools on a local socket, one MCP session per connection (the relay Codex starts).
+/** Serves the tool bridge on a local socket, one MCP session per connection. */
 async function listenBridge(bridge) {
   let dir = null,
     where;
@@ -211,6 +216,7 @@ async function listenBridge(bridge) {
   });
   return {
     where,
+    /** Closes the socket server and removes its folder. */
     close() {
       for (const s of sockets) s.destroy();
       server.close();
@@ -221,6 +227,7 @@ async function listenBridge(bridge) {
 
 // Every Codex process this worker started: they go when it goes (stopped, or the sidecar quit).
 const children = new Set();
+/** SIGKILLs every Codex process this worker started. */
 const killAll = () => {
   for (const c of children) {
     try {
@@ -229,6 +236,7 @@ const killAll = () => {
   }
 };
 let hooked = false;
+/** Arranges for the child processes to die when the worker goes. */
 function hookExit() {
   if (hooked) return;
   hooked = true;
@@ -240,19 +248,23 @@ function hookExit() {
 }
 
 // A queue the turn's two sources (Codex's events, our tool calls) push into and the stream reads from.
+/** A queue both the turn's sources push into and the stream drains. */
 function eventQueue() {
   const items = [];
   let wake = null,
     closed = false;
   return {
+    /** Queues an event, waking the drainer. */
     push(e) {
       items.push(e);
       wake?.();
     },
+    /** Closes the queue, waking the drainer. */
     close() {
       closed = true;
       wake?.();
     },
+    /** Yields queued events until the queue is closed and empty. */
     async *drain() {
       for (;;) {
         while (items.length) yield items.shift();
@@ -273,6 +285,7 @@ const TOOL_OF_ITEM = {
   file_change: 'write_file',
   web_search: 'web_search',
 };
+/** One Codex exec event as gg-agent events pushed into the queue. */
 function mapEvent(e, push) {
   if (e.type === 'item.started' && TOOL_OF_ITEM[e.item?.type])
     push({
@@ -312,13 +325,17 @@ function mapEvent(e, push) {
 export class CodexAgent {
   #running = false;
   #threadId = null;
+  /** Stores the options. */
   constructor(options) {
     this.options = options;
   }
+  /** Whether a run is in flight. */
   get running() {
     return this.#running;
   }
-  steer() {} // no mid-run steering: agentrun queues it as the next turn
+  /** No mid-run steering: agentrun queues it as the next turn. */
+  steer() {}
+  /** Starts a run for this content as an AgentStream. */
   prompt(content) {
     if (this.#running) throw new Error('Agent is already running');
     this.#running = true;
@@ -326,6 +343,7 @@ export class CodexAgent {
       this.#running = false;
     });
   }
+  /** Spawns codex exec, relays its events and our tool calls, and ends with a failure or nothing. */
   async *#run(content) {
     const o = this.options,
       q = eventQueue();
@@ -366,6 +384,7 @@ export class CodexAgent {
       failure = null,
       lastError = '',
       exit = null;
+    /** Records the first failure, in words that say what to do. */
     const fail = (msg) => {
       failure ??= codexError(msg, o.model);
     };
@@ -391,6 +410,7 @@ export class CodexAgent {
     });
     child.stdin.on('error', () => {});
     child.stdin.end(input);
+    /** Kills the child: SIGTERM, then SIGKILL after a grace. */
     const abort = () => {
       child.kill('SIGTERM');
       setTimeout(() => child.kill('SIGKILL'), KILL_GRACE_MS).unref();

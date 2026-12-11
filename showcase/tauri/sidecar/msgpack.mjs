@@ -3,6 +3,7 @@
 const te = new TextEncoder(),
   td = new TextDecoder();
 
+/** Encodes a JS value as MessagePack bytes. */
 export function encode(value) {
   const out = [];
   const u8 = (...b) => out.push(...b);
@@ -67,6 +68,7 @@ export function encode(value) {
   return Uint8Array.from(out);
 }
 
+/** Decodes MessagePack bytes back into a JS value. */
 export function decode(buf) {
   const b = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
   const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);

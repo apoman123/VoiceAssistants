@@ -109,6 +109,7 @@ export function specialistFor(text, crew, jobs = jobKinds) {
   if (!crew.length || !t || t.startsWith('(') || isChitchat(t)) return null;
   const kinds = jobs(t);
   if (kinds.includes('computer') || kinds.includes('draw')) return null;
+  /** The crew member with this id, or null. */
   const by = (id) => crew.find((s) => s.id === id) ?? null;
   for (const id of ['reviewer', 'tidier', 'writer'])
     if (ROLE_WORDS[id].test(t) && by(id)) return by(id);

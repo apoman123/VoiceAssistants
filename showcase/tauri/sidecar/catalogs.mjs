@@ -25,6 +25,7 @@ const OPENROUTER_FIELDS = [
   'top_provider',
   'pricing',
 ];
+/** The provider's catalog body as gg-core model rows. */
 const parse = (p, body) =>
   (p === 'openrouter' ? parseOpenRouterCatalog(body) : parseOpenCodeCatalog(p, body)).models;
 
@@ -38,9 +39,11 @@ export function createCatalogs({
 }) {
   const nextRead = new Map(),
     inFlight = new Map();
+  /** The cache file for a provider's catalog. */
   const file = (p) => path.join(dir, `${p}-models.json`);
 
   // Where the list comes from: OpenRouter's is the key's own endpoint (a custom base URL lists its own models).
+  /** The URL and headers to fetch this provider's catalog from. */
   async function source(p) {
     if (p !== 'openrouter') return { url: OPENCODE_CATALOG_URLS[p], headers: {} };
     const creds = await auth.getCredentials('openrouter').catch(() => null);
@@ -51,6 +54,7 @@ export function createCatalogs({
     };
   }
 
+  /** Installs a fetched body into the catalog; true when the menu's list changed. */
   function install(p, body) {
     const models = parse(p, body);
     // An empty answer never wipes a working list.
@@ -59,6 +63,7 @@ export function createCatalogs({
     return JSON.stringify(setProviderCatalog(p, models)) !== before;
   }
 
+  /** Installs each provider's cached list when it still matches its source. */
   async function load() {
     for (const p of CATALOG_PROVIDERS) {
       const cached = readJson(file(p));
@@ -68,6 +73,7 @@ export function createCatalogs({
     }
   }
 
+  /** Fetches, caches and installs one provider's catalog; false on any failure. */
   async function read(p) {
     nextRead.set(p, now() + RETRY_MS);
     try {
@@ -98,6 +104,7 @@ export function createCatalogs({
     }
   }
 
+  /** refresh(p): one read per provider at a time, shared between callers. */
   const refresh = (p) => {
     let running = inFlight.get(p);
     if (!running) {
@@ -107,6 +114,7 @@ export function createCatalogs({
     return running;
   };
 
+  /** Refreshes every connected provider whose list is due; true if any changed. */
   const refreshStale = async (connected) =>
     (
       await Promise.all(

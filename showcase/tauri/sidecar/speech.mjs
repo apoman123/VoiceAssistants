@@ -238,6 +238,7 @@ export const CUE_INTENSITY = [
   'quietly',
   'deeply',
 ];
+/** Builds a regex alternation of the list's items (escaped, longest first). */
 const alt = (list) =>
   list
     .slice()
@@ -271,6 +272,7 @@ export class CueFilter {
     this.space = true;
     this.before = '';
   } // before: the end of what's been shown // space: what's been shown so far ends in a space (or is nothing) // trim: drop the spaces a removed cue leaves behind
+  /** Adds streamed text and returns the part safe to show, holding back a possibly-split cue. */
   push(text) {
     let s = this.held + text,
       out = '';
@@ -318,6 +320,7 @@ export class CueFilter {
       }
     }
   }
+  /** Records what was shown (trailing space, last 12 chars) and returns the output. */
   shown(out) {
     if (out) {
       this.space = /\s$/.test(out);
@@ -325,6 +328,7 @@ export class CueFilter {
     }
     return out;
   }
+  /** Returns any text held back for a cue that never completed (end of stream). */
   flush() {
     const h = this.held;
     this.held = '';
@@ -344,6 +348,7 @@ const SUPERSCRIPT = {
   '⁸': '8',
   '⁹': '9',
 };
+/** The spoken form of an exponent: ' squared', ' cubed', ' to the power of n' (or minus n). */
 const power = (minus, n) =>
   minus
     ? ` to the power of minus ${n} `
@@ -373,7 +378,7 @@ const MATH_WORDS = [
   [/¼/g, ' one quarter '],
   [/¾/g, ' three quarters '],
 ];
-// Voices read raw maths symbols oddly (3² or ÷), so they are said as words (#120).
+/** Voices read raw maths symbols oddly (3² or ÷), so they are said as words (#120). */
 function mathWords(s) {
   s = s
     .replace(/(⁻)?([⁰¹²³⁴⁵⁶⁷⁸⁹]+)/g, (_, m, d) =>
@@ -384,6 +389,7 @@ function mathWords(s) {
   return s;
 }
 
+/** Strips what should not be read aloud (markdown, links, URLs, code, paths, emoji) from a line of text. */
 export function speakable(text) {
   let s = String(text ?? '');
   s = s
@@ -408,11 +414,14 @@ export function speakable(text) {
   return /[\p{L}\p{N}]/u.test(s.replace(CUE, '')) ? s : '';
 }
 
-// VoiceStudio's first chunk (early): cut at the first clause break or sentence end that is EARLY_MIN characters in,
-// else at a word once EARLY_WORDS are in with no sentence ended. Returns { end, from } (the chunk is line.slice(0, end)
-// and the text goes on from `from`), or null to take the normal sentence rules.
+/**
+ * VoiceStudio's first chunk (early): cut at the first clause break or sentence end that is EARLY_MIN characters in,
+ * else at a word once EARLY_WORDS are in with no sentence ended. Returns { end, from } (the chunk is line.slice(0, end)
+ * and the text goes on from `from`), or null to take the normal sentence rules.
+ */
 const EARLY_MIN = 30,
   EARLY_WORDS = 60;
+/** Finds VoiceStudio's early first-chunk cut in a line: an early clause break or sentence end, else a word cut. */
 function earlyCut(line, nl, all) {
   let best = null;
   const take = (end, from) => {
@@ -458,6 +467,7 @@ export class SpeechText {
     if (EMOTE_TONE[action]) this.tone = EMOTE_TONE[action];
   }
 
+  /** Takes more streamed text and speaks whatever has finished a sentence. */
   push(text) {
     this.buf += text;
     this.drain(false);
@@ -468,6 +478,7 @@ export class SpeechText {
     this.drain(true);
   }
 
+  /** Cleans one sentence and emits it (with any pending tone), tracking the spoken cap. */
   out(s) {
     if (this.capped) return;
     let t = speakable(s);
@@ -482,6 +493,7 @@ export class SpeechText {
     if (this.cap && this.spoken >= this.cap) this.capped = true;
   }
 
+  /** Emits speakable sentences from the buffer: screen-only lines skipped, prose cut at sentence ends. */
   drain(all) {
     for (;;) {
       if (this.capped) {
@@ -573,5 +585,7 @@ export function endsWithQuestion(text) {
 // Auto-listen (#44): after a spoken reply that asks something, or after every one if they chose so. The mic then
 // waits one of these many seconds for words (8 unless picked).
 export const LISTEN_SECS = [3, 5, 8, 10, 15];
+/** The wait in seconds for auto-listen words: the picked one when valid, else 8. */
 export const listenWait = (secs) => (LISTEN_SECS.includes(secs) ? secs : 8);
+/** Whether the mic listens after this reply: always when 'every', else only when it ends in a question. */
 export const listensAfter = (reply, every) => !!every || endsWithQuestion(reply);

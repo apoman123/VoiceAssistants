@@ -23,6 +23,7 @@ const KEYS = [
   ],
   [/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '<email>'],
 ];
+/** Escapes a string so a RegExp matches it literally. */
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** Scrubs secrets and personal details from text: keys and tokens, emails, the home folder (as ~) and the user name. */
@@ -43,6 +44,7 @@ export function redact(text, { home = os.homedir(), user = safeUser() } = {}) {
 export const redactKeys = (text) =>
   KEYS.slice(0, -1).reduce((s, [re, to]) => s.replace(re, to), String(text));
 
+/** The OS user name, or '' when it can't be read. */
 function safeUser() {
   try {
     return os.userInfo().username;
@@ -85,8 +87,10 @@ export async function tail(file, max) {
   }
 }
 
+/** A section's dashed separator line for the report. */
 const line = (title) =>
   `\n${'-'.repeat(8)} ${title} ${'-'.repeat(Math.max(4, 72 - title.length))}\n`;
+/** A section body as text: strings as they are, anything else as pretty JSON. */
 const show = (v) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2));
 
 /** The report as text: a header, then each section ([title, text or object]) in order, all of it redacted. */
@@ -148,6 +152,7 @@ export async function reportDir(home = os.homedir()) {
   return home;
 }
 
+/** The diagnostics file's name, timestamped with `now`. */
 export const reportName = (now = new Date()) =>
   `jarvis-diagnostics-${now.toISOString().slice(0, 19).replace(/[T:]/g, '-')}.log`;
 

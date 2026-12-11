@@ -18,6 +18,7 @@
 (() => {
   const R = window.Jarvis;
   if (typeof document === 'undefined' || !R) return;
+  /** Clamps v to the range [a, b]. */
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 
   // ---------- look ----------
@@ -216,6 +217,7 @@
   const sr = document.createElement('p');
   sr.className = 'nc-sr';
   sr.setAttribute('role', 'status');
+  /** Puts text in the screen-reader region, markdown stripped. */
   const announce = (t) => {
     sr.textContent = '';
     setTimeout(() => {
@@ -262,11 +264,13 @@
     '<feMerge><feMergeNode in="band"/><feMergeNode in="rim"/><feMergeNode in="spec"/></feMerge></filter></svg>' +
     `<div class="g-layer g-fill">${shapes}</div><div class="g-layer g-rim">${shapes}</div>`;
   // Each shape is in both layers: set them together.
+  /** Pairs each fill-layer goo shape with its rim-layer twin. */
   const pair = (sel) => {
     const a = goo.querySelectorAll(`.g-fill ${sel}`),
       b = goo.querySelectorAll(`.g-rim ${sel}`);
     return [...a].map((x, i) => [x, b[i]]);
   };
+  /** Applies the same CSS to every element of a shape pair. */
   const place = (two, css) => {
     for (const e of two) Object.assign(e.style, css);
   };
@@ -275,6 +279,7 @@
     [gPill] = pair('.g-pill'),
     gDrops = pair('.g-drop');
   const gFill = goo.querySelector('.g-fill');
+  /** Adds the goo layer, capsule and live region to the page. */
   const mount = () => {
     if (!el.isConnected) document.body.append(goo, el, sr);
   };
@@ -283,6 +288,7 @@
   // Text is measured to size the capsule: measure again once the fonts are in (else 'Searching the web' gets cut).
   document.fonts?.ready?.then(() => refit?.());
   document.fonts?.addEventListener?.('loadingdone', () => refit?.());
+  /** Queries inside the capsule element. */
   const $ = (s) => el.querySelector(s);
   const globe = $('.nc-globe'),
     label = $('.nc-label'),
@@ -292,6 +298,7 @@
 
   // ---------- geometry ----------
   // The notch as the shell reported it (main.rs safe_js): left edge, width and height in this screen's CSS px.
+  /** The notch's rect in this screen's CSS px, or a stand-in without one. */
   const notch = () => {
     const n = R.safe?.notch;
     if (n && n.w > 0) return { x: n.x, w: n.w, h: n.h, real: true };
@@ -299,11 +306,14 @@
     const h = clamp(R.safe?.top || 30, 26, 40);
     return { x: innerWidth / 2 - 90, w: 180, h, real: false };
   };
+  /** Whether the user prefers reduced motion. */
   const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
   let shape = 'rest';
+  /** Whether the capsule is in drop style. */
   const drop = () => el.classList.contains('drop');
   // While it's open, the top of the screen down to its bottom edge (card included) is the capsule's: R.safe.top is
   // raised so drawings, cards and the sidekick are placed below it. Put back when it closes.
+  /** Keeps the safe-area top clear of the open capsule. */
   const reserve = (px) => {
     R.notchReserve = px;
     if (R.safeTop0 == null) R.safeTop0 = R.safe?.top ?? 0;
@@ -311,10 +321,12 @@
   };
   // The shape it should have now: open for a prompt or a reply (unless folded), else the slim one.
   // The card waits for the pill to split off the notch, and goes back in before the pill does.
+  /** The shape it should have now: full for a prompt or reply, else compact. */
   const want = () =>
     !st.retractT && st.liq?.dir !== 'out' && (st.prompt || (st.text && !st.folded))
       ? 'full'
       : 'compact';
+  /** Sizes and places the capsule for a shape, spread style. */
   const apply = (s) => {
     if (drop()) return applyDrop(s);
     el.style.setProperty('--y', '0px');
@@ -356,6 +368,7 @@
     reserve(s === 'rest' ? 0 : Math.round(h + 10));
   };
   // Drop: at rest a pill hidden inside the notch (or above the top edge); out, a pill floating GAP below it.
+  /** Sizes and places the pill for a shape, drop style. */
   const applyDrop = (s) => {
     const n = notch(),
       row = DROP_ROW;
@@ -443,10 +456,13 @@
   // The status slot (the waveform or the words) changes with a little motion: the old content lifts and blurs away,
   // the pill starts resizing for the new content at once, and the new content settles in once there's room for it.
   const statusEl = $('.nc-status');
+  /** Whether the status words show for this mode. */
   const labelShown = (m) => m !== 'talk' && !(drop() && m === 'listen');
+  /** A key for what the status slot shows: wave and/or words. */
   const looks = (m, words) =>
     `${m === 'listen' || m === 'talk' ? 'wave' : ''}|${labelShown(m) ? words : ''}`;
   // The status width a mode and words would take (laid out once, never painted).
+  /** The status width a mode and words would take. */
   const statusWidthFor = (m, words) => {
     const keepM = el.dataset.mode,
       keepW = label.textContent;
@@ -459,10 +475,12 @@
   };
   let swapTo = null,
     swapN = 0;
+  /** Shows the given mode and words in the status slot. */
   const settle = (to) => {
     el.dataset.mode = to.mode;
     label.textContent = to.words;
   };
+  /** Switches the status mode, animating the swap when its look changes. */
   const setMode = (m, words) => {
     st.mode = m;
     const cur = swapTo ?? { mode: el.dataset.mode ?? '', words: label.textContent };
@@ -488,6 +506,7 @@
     const grows = st.statusW > was + 2;
     swapTo = to;
     refit();
+    /** Swaps the new status content in with a little motion. */
     const settleIn = () => {
       if (tok !== swapN) return;
       swapTo = null;
@@ -528,6 +547,7 @@
       settleIn();
     };
   };
+  /** Opens the capsule and starts the frame loop. */
   const show = () => {
     mount();
     R.wake?.();
@@ -558,6 +578,7 @@
       raf = requestAnimationFrame(frame);
     }
   };
+  /** Folds the capsule back into the notch, then resets it. */
   const close = () => {
     if (!st.open || st.retractT) return;
     // A card out: it slides back up into the pill first, then the pill goes into the notch.
@@ -603,6 +624,7 @@
     );
   };
   // Which ends of the text have more past them (they fade), and whether the newest line is in view.
+  /** Toggles the edge fades and returns how much text is below. */
   const edges = () => {
     const below = textEl.scrollHeight - textEl.scrollTop - textEl.clientHeight;
     textEl.classList.toggle('top', textEl.scrollTop <= 1);
@@ -633,6 +655,7 @@
   // Grows (or shrinks) to fit what's in it, once the text has laid out.
   // One re-fit per frame at most, however fast the words stream in.
   let fitQ = 0;
+  /** Re-sizes the capsule to fit its text, at most once per frame. */
   const refit = () => {
     if (st.open && !fitQ)
       fitQ = requestAnimationFrame(() => {
@@ -652,6 +675,7 @@
         }
       });
   };
+  /** Renders the words as one block per line, each with its own direction. */
   const render = () => {
     const words = st.text || st.heard;
     textEl.classList.toggle('nc-heard', !st.text && !!st.heard);
@@ -673,11 +697,13 @@
     refit();
   };
   // It takes clicks only while it has buttons or something to read (hovering keeps it open).
+  /** Takes pointer events only while there is something to act on. */
   const hot = (on) => el.classList.toggle('hot', !!on);
 
   // ---------- the globe ----------
   const CELLS = 28;
   const gctx = globe.getContext('2d');
+  /** Draws one lens frame: the picked person, the globe, else the blob. */
   const drawGlobe = (dt) => {
     const dpr = devicePixelRatio || 1,
       px = Math.max(1, Math.round(dpr));
@@ -686,6 +712,7 @@
     }
     gctx.clearRect(0, 0, globe.width, globe.height);
     const buf = new Map();
+    /** Writes a level into the frame buffer, keeping the brightest. */
     const put = (x, y, l) => {
       const gx = Math.round(x),
         gy = Math.round(y);
@@ -724,6 +751,7 @@
   };
 
   // The original Jarvis in the lens: a glowing goo blob that breathes and talks, two dark eyes that blink and look.
+  /** Draws the original Jarvis blob: breathing, talking goo with blinking eyes. */
   const blob = (put, s) => {
     const c = CELLS / 2 - 0.5,
       v = s.voice ?? (s.mode === 'listen' ? s.heard * 0.6 : 0);
@@ -752,6 +780,7 @@
   const wv = new Float32Array(PTS),
     wv2 = new Float32Array(PTS);
   let wpeak = 0.2;
+  /** Draws the status wave from voice samples, or the mic level. */
   const drawWave = (t) => {
     const dpr = devicePixelRatio || 1,
       W = 64,
@@ -792,10 +821,12 @@
       }
     }
     // Pinned to the middle line at both ends (a Hann taper), so it reads as one wave and not a cut-off clip.
+    /** The wave's point for sample i at gain k. */
     const pt = (i, k) => [
       (i / (PTS - 1)) * W,
       H / 2 - wv[i] * k * (H / 2 - 2) * Math.sin((Math.PI * i) / (PTS - 1)) ** 2,
     ];
+    /** Traces the smoothed wave path at gain k. */
     const path = (k) => {
       wctx.beginPath();
       let [x0, y0] = pt(0, k);
@@ -829,6 +860,7 @@
     wctx.stroke();
   };
 
+  /** One frame: lens, glows, waveform and the linger timer. */
   const frame = (now) => {
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
@@ -903,6 +935,7 @@
   // the notch reaches down, the pill squashes, stretches up into it and melts away.
   const OUT_MS = 820,
     IN_MS = 620;
+  /** Starts the liquid pour out of, or back into, the notch. */
   const pour = (dir) => {
     if (!drop() || reduced()) {
       st.liq = null;
@@ -934,6 +967,7 @@
     [1, 0.5, 0.6],
   ];
   // cubic-bezier(.33, .1, .3, 1), the jelly's easing.
+  /** The jelly's cubic-bezier easing, solved by iteration. */
   const ease = (t) => {
     let u = t;
     for (let i = 0; i < 6; i++) {
@@ -945,6 +979,7 @@
     return 3 * 0.1 * u * (1 - u) ** 2 + 3 * u * u * (1 - u) + u ** 3;
   };
   // The capsule's scale this frame: the jelly while it pours, times a slight swell while the cursor is on it.
+  /** Applies this frame's squash-and-stretch to the capsule. */
   const jellyStep = (now) => {
     let sx = 1,
       sy = 1;
@@ -967,6 +1002,7 @@
         ? ''
         : `${(sx * st.hs).toFixed(4)} ${(sy * st.hs).toFixed(4)}`;
   };
+  /** Places the goo shapes for one frame of the pour. */
   const liquidStep = (now) => {
     const q = st.liq;
     if (!q) return;
@@ -1067,6 +1103,7 @@
   };
 
   // Drop: the lens looks at the cursor. The pill itself stays put under the notch.
+  /** Drop style: jelly, liquid and the lens following the cursor. */
   const dropStep = () => {
     const now = performance.now();
     jellyStep(now);
@@ -1085,7 +1122,9 @@
   };
 
   // ---------- pointer ----------
+  /** Whether a point is inside a bounding rect. */
   const within = (r, x, y) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+  /** Whether a point is over the capsule or its open card. */
   const inside = (x, y) => {
     if (!st.open) return false;
     // The drop card hangs below the pill, outside its box.
@@ -1095,7 +1134,9 @@
     );
   };
   // Clicks go to the app below unless there's something to act on: Allow buttons, or a reply to fold or open.
+  /** Whether there is something to act on: a prompt or a reply. */
   const takes = () => !!st.prompt || !!st.text;
+  /** Tracks the cursor and says whether the capsule takes this click. */
   R.notchHit = (x, y, sample = true) => {
     if (!sample) return inside(x, y) && takes();
     st.px = x;
@@ -1108,7 +1149,9 @@
     return take;
   };
   // Linux takes clicks by region (host.js): the capsule's box, while it has something to click.
+  /** Whether the capsule takes clicks right now (Linux regions). */
   R.notchTakes = () => st.open && takes();
+  /** The capsule's on-screen rect, or null when closed. */
   R.notchRect = () => {
     if (!st.open) return null;
     const a = el.getBoundingClientRect(),
@@ -1139,6 +1182,7 @@
 
   // ---------- API ----------
   // A new turn starts clean: anything left from the last one (a reply still lingering, or one folding away) goes.
+  /** Clears everything left from the last turn. */
   const fresh = () => {
     st.text = '';
     st.heard = '';
@@ -1154,7 +1198,9 @@
     choicesEl.textContent = '';
     if (st.open) refit();
   };
+  /** Whether the capsule is closed or on its way out. */
   const closing = () => !st.open || el.classList.contains('closing') || !!st.retractT;
+  /** Schedules the fold-away, scaled to the reply's reading time. */
   const linger = () => {
     // Long enough to read it: about a third of a second a word, between 3 and 14 seconds.
     const words = (st.text.match(/\S+/g) ?? []).length;
@@ -1163,19 +1209,23 @@
   };
   R.notch = {
     enabled: false,
+    /** The capsule style: 'drop' or 'spread'. */
     get style() {
       return drop() ? 'drop' : 'spread';
     },
     // The name on the capsule: the look's own (JARVIS, Sarah, …).
+    /** Sets the name on the capsule. */
     set name(v) {
       $('.nc-mark').textContent = String(v || 'JARVIS');
       if (st.open) apply(shape);
     },
     // The look in the lens: 'jarvis' (also for any look that's gone) or a person ('sarah', 'adrian', 'rita', 'ultren', 'glayos').
+    /** Sets the look shown in the lens. */
     set look(v) {
       st.look = String(v || 'jarvis');
       jst.swing = null;
     },
+    /** Switches between the drop and spread styles. */
     set style(v) {
       const d = v === 'drop';
       if (d === drop()) return;
@@ -1192,18 +1242,22 @@
         }, 800);
       } else el.classList.toggle('drop', d);
     },
+    /** Whether the capsule is open. */
     get active() {
       return st.open;
     },
+    /** Starts a listening turn. */
     listen() {
       fresh();
       setMode('listen', 'Listening');
       render();
       show();
     },
+    /** Sets the mic level behind the listening wave. */
     level(v) {
       st.mic = clamp(+v || 0, 0, 1);
     },
+    /** Shows what was heard so far. */
     heard(text) {
       st.heard = String(text ?? '');
       if (!st.text) render();
@@ -1211,6 +1265,7 @@
     // Where replies show: 'capsule' (default) or 'cursor' (the sidekick's bubble; the capsule shows the state only).
     replies: 'capsule',
     // Replies at the cursor: the capsule shows it's answering, the words are elsewhere.
+    /** Marks that the reply is being answered elsewhere. */
     replying() {
       st.tokAt = performance.now();
       st.lingerAt = 0;
@@ -1219,6 +1274,7 @@
     },
     // The answer is being drawn on screen: the capsule folds its text away (one place for the answer) and says so.
     // A click on the pill still opens the text.
+    /** Folds the text away while the answer is drawn on screen. */
     yieldTo(words) {
       st.folded = true;
       st.lingerAt = 0;
@@ -1227,22 +1283,26 @@
       refit();
     },
     // A new request: clears the last reply, then thinks.
+    /** Starts a new request: clears the last reply, then thinks. */
     begin() {
       fresh();
       this.think();
     },
+    /** Shows the thinking state. */
     think(text) {
       if (closing() || st.lingerAt) fresh();
       st.lingerAt = 0;
       if (st.mode !== 'tool' || text == null) setMode('think', 'Thinking');
       show();
     },
+    /** Shows the working state with a tool label. */
     tool(words) {
       if (closing() || st.lingerAt) fresh();
       st.lingerAt = 0;
       setMode('tool', words || 'Working');
       show();
     },
+    /** Appends a streamed reply chunk and shows it. */
     text(chunk) {
       if (closing()) fresh();
       st.lingerAt = 0;
@@ -1254,6 +1314,7 @@
       render();
       show();
     },
+    /** Ends the turn: announce, then linger before folding away. */
     done({ speech } = {}) {
       // A turn cut short by talking again ends while the mic is already on: the capsule stays listening.
       if (st.mode === 'listen' && st.open) return;
@@ -1267,6 +1328,7 @@
       if (st.text && !st.prompt && st.mode !== 'error') announce(st.text);
       linger();
     },
+    /** Shows a failure and lingers over it. */
     fail(message) {
       if (st.mode === 'listen' && st.open) return;
       if (closing()) fresh();
@@ -1279,6 +1341,7 @@
       announce(st.text);
     },
     // A line on its own (a reminder, a greeting): out, said, back in.
+    /** Says a line on its own: out, said, back in. */
     say(text) {
       if (R.notch._busy?.() && st.text) return;
       st.text = '';
@@ -1286,12 +1349,14 @@
       this.done();
     },
     // The reply moved to the research card: the capsule stops showing it.
+    /** Stops showing the reply; it moved elsewhere. */
     reset() {
       st.text = '';
       st.heard = '';
       render();
     },
     // Allow / Don't allow. onChoose(i): the first answers yes. The host's hidden field still takes Y, N, Tab, Enter.
+    /** Shows an Allow/Don't-allow prompt and returns its handle. */
     prompt(question, choices, onChoose) {
       if (closing()) fresh();
       const me = { onChoose };
@@ -1321,10 +1386,12 @@
       render();
       show();
       return {
+        /** Marks choice i as selected. */
         select: (i) =>
           [...choicesEl.querySelectorAll('button')].forEach((b, j) =>
             b.classList.toggle('sel', j === i),
           ),
+        /** Closes the prompt and brings the reply back. */
         close: () => {
           if (st.prompt !== me) return; // already answered, or the capsule went away
           st.prompt = null;
@@ -1339,11 +1406,14 @@
             linger();
           }
         },
+        /** No-op: the prompt has no settings field. */
         set() {},
+        /** No-op: the prompt is not focused. */
         focus() {},
       };
     },
     close,
+    /** The capsule's on-screen rect, or null. */
     rect: () => R.notchRect(),
     // The host says whether a turn is still going, so an answered prompt goes back to thinking instead of closing.
     _busy: null,

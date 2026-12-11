@@ -30,9 +30,12 @@ export const MODEL = {
   ],
 };
 
+/** Total size of the model's files, in bytes. */
 export const totalBytes = (model = MODEL) => model.files.reduce((n, f) => n + f.size, 0);
+/** The model's total size as a rounded "NN MB" label. */
 export const sizeLabel = (model = MODEL) => `${Math.round(totalBytes(model) / 1e6)} MB`;
 
+/** The folder the model files are downloaded into and read from. */
 export function modelDir(model = MODEL) {
   const root = process.env.LOCALAPPDATA
     ? path.join(process.env.LOCALAPPDATA, 'Jarvis')
@@ -52,12 +55,14 @@ export function isReady(dir, model = MODEL) {
   }
 }
 
+/** The file's SHA-256 as a hex string. */
 async function sha256(file) {
   const h = createHash('sha256');
   await pipeline(createReadStream(file), h);
   return h.digest('hex');
 }
 
+/** Builds an error tagged with a code the caller can branch on. */
 const fail = (code, message) => Object.assign(new Error(message), { code });
 
 /**
@@ -78,6 +83,7 @@ export async function downloadModel(
 ) {
   await fs.mkdir(dir, { recursive: true });
   const total = totalBytes(model);
+  /** Bytes already present for a file (finished or partial), up to its full size. */
   const have = async (f) => {
     for (const p of [path.join(dir, f.name), path.join(dir, `${f.name}.part`)]) {
       try {
