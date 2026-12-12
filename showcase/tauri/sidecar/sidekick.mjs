@@ -307,21 +307,28 @@ import {
 import { z } from 'zod';
 
 console.log = console.info = (...a) => console.error(...a);
+/** Writes one message as a JSON line to the shell over stdout. */
 const send = (o) => process.stdout.write(JSON.stringify(o) + '\n');
-// While the setup guide is open, Sidekick talks through it instead of the desktop overlay.
+/** While the setup guide is open, Sidekick talks through it instead of the desktop overlay. */
 let onboarding = false;
+/** The running focus block and its tick timer (focus mode, below). */
 let focusBlock = null,
   focusTimer = null; // focus mode (below)
+/** The reminders that went off lately, so a lone "snooze" knows which one. */
 let firedReminders = []; // [{ id, at }]: what went off lately, so "snooze" alone knows which (snooze.mjs)
+/** Memory sync state: last pass info, the running pass, its timer, key and one-shot allow flag. */
 let syncInfo = { at: null, error: null },
   syncing = null,
   syncSoonTimer = null,
   syncKey = null,
   syncAllowOnce = false; // memory sync (below)
+/** The getting-to-know-you chat's state, while it is on. */
 let intro = null; // the get-to-know-you chat, while it's on
 // The get-to-know-you chat runs in the guide window: its replies and voice go there, not to the desktop.
 // A reply's voice keeps going where it started, even after the chat ends mid-sentence; "stop" goes to both.
+/** The voice ids heard in the guide window, so their replies and stops keep going there. */
 const guideVoices = new Set();
+/** Shows one UI message on the desktop overlay, routing guide-window voices and the intro chat to the guide. */
 const ui = (msg) => {
   if (msg.kind === 'speech') {
     if (msg.stop) {
@@ -337,15 +344,21 @@ const ui = (msg) => {
     return send({ type: 'onboard', msg: { kind: 'chat', e: msg.e } });
   send({ type: 'ui', msg });
 };
+/** Sends a message to the setup guide window. */
 const ob = (msg) => send({ type: 'onboard', msg });
+/** Says one line out loud, in the guide while it is open and on the overlay otherwise. */
 const say = (text, mood) =>
   onboarding ? ob({ kind: 'say', text, mood }) : ui({ kind: 'say', text, mood });
+/** A stable reference to say, for use where a local shadows it. */
 const sayOut = say;
 
+/** Sidekick's version, from the environment or '0.0.0' in dev. */
 const VERSION = process.env.JARVIS_VERSION || '0.0.0';
+/** The GitHub repo checked for signed updates. */
 const UPDATE_REPO = 'EricTechPro/jarvis';
+/** The user's home directory. */
 const HOME = os.homedir();
-// The default second brain's folder name, "<First> OS" (EricTech OS on Eric's Mac), read once.
+/** The default second brain's folder name, "<First> OS" (EricTech OS on Eric's Mac), read once. */
 const BRAIN_NAME = brainName(
   accountNames({
     user: (() => {
@@ -359,6 +372,7 @@ const BRAIN_NAME = brainName(
 );
 // The chat works from ~/Jarvis: commands run there and files given without a full path land there (Data/ and
 // Skills/ inside it stay write-protected by safety.mjs). Made up front so Claude Code always has a folder to start in.
+/** The folder the chat works from: ~/Jarvis, made up front for Claude Code. */
 const WORKDIR = JARVIS_DIR;
 try {
   mkdirSync(WORKDIR, { recursive: true });
@@ -369,6 +383,7 @@ try {
 // benchmarks); sign-in stays in ~/.gg.
 // The only sign-ins: Claude runs through Claude Code (downloaded once, about 140 MB; it keeps the token, auth.json
 // a marker), ChatGPT is Continue with ChatGPT. Everything else, Kimi, Grok and Gemini included, takes an API key.
+/** The browser sign-in flows: Claude Code for Anthropic, ChatGPT for OpenAI. */
 const OAUTH = {
   anthropic: (cb, signal) => signInWithClaudeCode(auth, cb, { signal }),
   // The current sign-in's ID token skips OpenAI's account picker.
@@ -377,22 +392,26 @@ const OAUTH = {
     return loginChatGPT(cb, { ...(previous ? { previous } : {}), signal });
   },
 };
+/** Each provider's display label, plus 'Local models' for local. */
 const PROVIDER_LABELS = {
   ...Object.fromEntries(AUTH_PROVIDERS.map((p) => [p.value, p.label])),
   local: 'Local models',
 };
-// What a sign-in is called (the product), where the provider's label is the company.
+/** What a sign-in is called (the product), where the provider's label is the company. */
 const SIGNIN_NAMES = { anthropic: 'Claude', openai: 'ChatGPT' };
+/** The providers offered in the sign-in menu, de-duplicated. */
 const MENU_PROVIDERS = [
   'anthropic',
   'openai',
   ...AUTH_PROVIDERS.map((p) => p.value),
   'local',
 ].filter((v, i, a) => a.indexOf(v) === i);
+/** Each provider's quick, low-cost model, for when the default can't run. */
 const FAST = { anthropic: 'claude-haiku-5-5', openai: 'gpt-6-luna', gemini: 'gemini-3.8-flash' };
 
 // ---------- config ----------
 // On Windows, Ctrl+Alt is AltGr on many keyboards (Ctrl+Alt+S types "ś" in Polish), so it uses Ctrl+Shift.
+/** The default hotkeys: talk, summon, snap and list. */
 const DEFAULT_KEYS =
   process.platform === 'win32'
     ? {
@@ -408,6 +427,7 @@ const DEFAULT_KEYS =
         list: 'Control+Alt+KeyL',
         ...(process.platform === 'darwin' ? { highlight: ['control', 'command'] } : {}),
       };
+/** Every config setting's default value. */
 const DEFAULTS = {
   provider: null,
   model: null,
@@ -451,43 +471,63 @@ const DEFAULTS = {
   geminiVoices: {}, // look → the Gemini voice it speaks in, where picked in the setup guide or the panel (else GEMINI_LOOK_VOICES)
   geminiModel: GEMINI_MODEL, // Flash Lite (quick, cheaper) or Flash (studio quality)
 };
+/** Whether Sidekick runs on Linux. */
 const LINUX = process.platform === 'linux';
 // Linux: "x11" or "wayland" (the app says which). Wayland keeps apps from seeing the pointer over other apps and
 // from holding global shortcuts, so a few things change there (platform.mjs).
+/** The Linux session type ('x11' or 'wayland'), or '' on other platforms. */
 const SESSION = LINUX ? linuxSession() : '';
+/** Whether the Linux session is Wayland. */
 const WAYLAND = SESSION === 'wayland';
+/** Whether the pointer can be seen over other apps here. */
 const POINTER_OK = seesPointer(process.platform, SESSION);
+/** Whether global hotkeys can be held here. */
 const HOTKEYS_OK = hasHotkeys(process.platform, SESSION);
 // Cursor size follows the pointer, which a Wayland session can't see over other apps.
+/** The overlay size choices offered, with cursor-following where the pointer is visible. */
 const SIZES = [
   ['default', 'Default'],
   ['small', 'Small'],
   ...(POINTER_OK ? [['cursor', 'Cursor']] : []),
 ];
+/** The configured overlay size, or 'default' when the setting is gone. */
 const sizeNow = () => (SIZES.some(([s]) => s === config.size) ? config.size : 'default');
+/** The current look's voice id, falling back to the first look. */
 const lookVoice = () => (LOOKS.find(([id]) => id === config.look) ?? LOOKS[0])[2];
 // The look's voice with Gemini and with VoiceStudio: the user's pick for it, else its own default.
+/** The look's Gemini voice: the user's pick, else the look's default, else the global default. */
 const geminiVoice = () =>
   config.geminiVoices?.[config.look] ?? GEMINI_LOOK_VOICES[config.look] ?? GEMINI_DEFAULT_VOICE;
+/** The look's VoiceStudio voice, if one was picked for it. */
 const studioVoice = () => config.studioVoices?.[config.look] ?? null;
-// Its name is its look's: JARVIS, GlayOS, Ultren, Sarah, Adrian or Rita X. Jarvis is the app.
+/** Its name is its look's: JARVIS, GlayOS, Ultren, Sarah, Adrian or Rita X. Jarvis is the app. */
 const lookName = () => (LOOKS.find(([id]) => id === config.look) ?? LOOKS[0])[1];
+/** Whether this platform can do speech at all. */
 const VOICE_OK = hasVoice(process.platform);
 // Windows and Linux have no on-device speech API apps can use, so voice there runs Parakeet on the PC. Its model
 // is downloaded once: from the setup guide, or the first time voice is used.
+/** Whether voice here needs an on-device model downloaded first. */
 const NEEDS_MODEL = needsVoiceModel(process.platform);
+/** Whether wake-word detection is available here. */
 const WAKE_OK = hasWakeWord(process.platform);
+/** Where the on-device voice model lives. */
 const MODEL_DIR = modelDir();
+/** The on-device voice model's state: status, download progress and error. */
 const voiceModel = {
   status: !NEEDS_MODEL || isReady(MODEL_DIR) ? 'ready' : 'missing',
   done: 0,
   total: totalBytes(),
   error: null,
 };
+/** Whether the voice model is ready to use. */
 const voiceReady = () => voiceModel.status === 'ready';
+/** The user's settings: the defaults, merged with whatever is saved on disk. */
 let config = { ...DEFAULTS };
+/** Whether the second-brain setting was migrated from its old shape. */
 let brainMigrated = false; // the old second brain setting was changed to today's shape (saved once saveConfig is there)
+/** Whether a diagnostics file is being made right now. */
 let diagnosing = false; // a diagnostics file is being made (diagnostics.mjs)
+/** Resolves with the shell's info: screens, tray, panel, helpers, permissions, microphones. */
 let shellInfo = null; // resolves the shell's reply to it: screens, tray, panel, helpers, permissions, microphones
 {
   const saved = readJson(CONFIG_PATH, { backup: true }); // an unreadable file is set aside, never overwritten
@@ -512,20 +552,26 @@ let shellInfo = null; // resolves the shell's reply to it: screens, tray, panel,
 }
 // The second brain's locations in use (null when off or its root is gone): the saved ones, and each one left unset
 // found in root again (each new chat looks again; a saved one is never replaced). File tools, prompt and skills follow it.
+/** The second brain's locations in use, or null when it is off or its root is gone. */
 const brain = () => resolveBrain(config.secondBrain, HOME);
+/** The second brain's root folder, or '' when it is off. */
 const brainDir = () => brain()?.root ?? '';
-// Its raw evidence (unedited): never written, moved or deleted by the chat or its agents (safety.mjs).
+/** Its raw evidence (unedited): never written, moved or deleted by the chat or its agents (safety.mjs). */
 const rawDirs = () => {
   const b = brain();
   return b?.raw ? [b.raw] : [];
 };
+/** Points the skill loader at the second brain's skills folder. */
 const brainSkills = () => setExtraSkillsDir(() => brain()?.skills ?? '');
 brainSkills();
 // Hybrid models (route.mjs): while a heavy job runs on its own model, config.provider and config.model hold that model
 // and `defaultPick` holds the user's default. Only the default is ever saved.
+/** While a heavy job runs on its own model: the job's pick, and the user's default to restore. */
 let routed = null,
   defaultPick = null;
+/** What they said this turn, verbatim, for handoffs and routing. */
 let turnWords = ''; // what they said this turn, verbatim: attached to every handoff (route, agents)
+/** Writes the settings to disk, keeping the user's default pick while a heavy job is routed. */
 const saveConfig = () =>
   writeJson(
     CONFIG_PATH,
@@ -540,24 +586,28 @@ if (brainMigrated) saveConfig();
 // The key is the user's own: in the Keychain (macOS), DPAPI-encrypted (Windows) or the desktop's keyring (Linux),
 // never in the config or logs.
 // Each service has its own: secret is its name in that store, site is where a key comes from.
+/** The speech services Sidekick can use, and where each keeps its key. */
 const TTS = {
   fish: { id: 'fish', name: 'Fish Audio', secret: 'fish-audio', site: 'fish.audio' },
   gemini: { id: 'gemini', name: 'Gemini', secret: 'gemini-tts', site: 'aistudio.google.com' },
   // On this computer: no key, never falls back to a paid service when it isn't running.
   voicestudio: { id: 'voicestudio', name: 'VoiceStudio', local: true },
 };
+/** The speech service currently configured, defaulting to Fish Audio. */
 const tts = () => TTS[config.tts] ?? TTS.fish;
 // Which have a key to speak with: 'own' (saved for the voice), 'shared' (Gemini only: the AI's Gemini key, from the
 // Model page, when no key was saved just for the voice) or false. For the one in use, speech.on says.
+/** Which services have a key to speak with: 'own', 'shared' or false. */
 const ttsKeys = { fish: false, gemini: false };
+/** Whether a service can speak: the one in use per speech.on, the others per their saved key. */
 const hasVoiceKey = (id) => (id === tts().id ? speech.on : !!ttsKeys[id]);
-// The key the AI uses for Gemini, if it's an API key (the same Google AI Studio key speaks too).
+/** The key the AI uses for Gemini, if it's an API key (the same Google AI Studio key speaks too). */
 const brainGeminiKey = () =>
   auth
     .resolveApiKey('gemini')
     .then((c) => c?.accessToken || null)
     .catch(() => null);
-// A service's key and which kind it is. Throws while the secret store can't be read.
+/** A service's key and which kind it is. Throws while the secret store can't be read. */
 async function voiceKey(id) {
   // Linux: reading the keyring can pop up an "unlock your keyring" dialog (an auto-login desktop leaves it locked),
   // so it's only read once a key has been saved there (fishKeySaved, geminiKeySaved).
@@ -566,11 +616,15 @@ async function voiceKey(id) {
   const shared = id === 'gemini' ? await brainGeminiKey() : null;
   return shared ? [shared, 'shared'] : [null, false];
 }
+/** Reads and writes the platform's secret store, where API keys live. */
 const secrets = createSecrets({ hands: process.env.JARVIS_HANDS || '', dataDir: DATA_DIR });
+/** When a voice problem was last announced, to rate-limit the reminders. */
 let voiceProblemAt = 0;
 // Beats made on this computer (a Gemini voice's, or a Fish voice the app doesn't ship) are kept, so each voice
 // and model's are only made once.
+/** Where beats made on this computer are kept, so each voice's are only made once. */
 const BEAT_DIR = path.join(DATA_DIR, 'beats');
+/** The speaker that voices Sidekick's replies, with its beat store and problem reporting. */
 const speech = createSpeaker({
   beatStore: {
     read: (name) => readJson(path.join(BEAT_DIR, `${name}.json`)),
@@ -597,12 +651,13 @@ const speech = createSpeaker({
 });
 // The Gemini voice speaks with the AI's Gemini key unless it has one of its own: after that key is added, changed or
 // removed on the Model page, the voice follows.
+/** Points the Gemini voice at the AI's Gemini key unless it has one of its own. */
 async function syncGeminiVoiceKey() {
   if (ttsKeys.gemini === 'own') return;
   if (tts().id === 'gemini') await useTts('gemini');
   else ttsKeys.gemini = (await voiceKey('gemini').catch(() => [null, false]))[1];
 }
-// Point the speaker at a service, with its voice and model. Its key is set after (a change of service clears it).
+/** Point the speaker at a service, with its voice and model. Its key is set after (a change of service clears it). */
 function aimSpeaker(id) {
   speech.setProvider(id);
   speech.setStudioSpeak?.(config.studioSpeak); // how much VoiceStudio says out loud
@@ -615,7 +670,7 @@ function aimSpeaker(id) {
     speech.setModel(config.fishModel);
   }
 }
-// The same, with its key: the one given, else the saved one.
+/** The same, with its key: the one given, else the saved one. */
 async function useTts(id, key) {
   aimSpeaker(id);
   if (TTS[id]?.local) return;
@@ -625,6 +680,7 @@ async function useTts(id, key) {
 aimSpeaker(tts().id);
 // Read once, and again later if the keychain couldn't be read yet (locked at login, or its prompt unanswered): before,
 // one failed read left spoken replies off until the app restarted.
+/** Loads every service's key once, retrying while the keychain can't be read. */
 const voiceKeysLoaded = retryLoad(
   async () => {
     for (const t of Object.values(TTS)) {
@@ -639,34 +695,43 @@ const voiceKeysLoaded = retryLoad(
 );
 
 // ---------- shortcuts ----------
+/** The order modifier keys are listed in. */
 const MOD_ORDER = ['control', 'option', 'shift', 'command'];
+/** Each modifier as its macOS symbol. */
 const MOD_SYMBOL = { control: '⌃', option: '⌥', shift: '⇧', command: '⌘' };
+/** Each modifier as a word, named per platform. */
 const MOD_WORD =
   process.platform === 'darwin'
     ? { control: 'Control', option: 'Option', shift: 'Shift', command: 'Command' }
     : { control: 'Ctrl', option: 'Alt', shift: 'Shift', command: LINUX ? 'Super' : 'Win' };
 // write: the type-to-ask pair (a quick tap of two modifier keys), never the same pair as talk (platform.mjs).
 // highlight: the pair held to circle part of the screen (macOS), never talk or write; null when off (platform.mjs).
+/** The shortcut pair in use: defaults merged with the saved picks, talk, write and highlight kept apart. */
 const keys = () => {
   const k = { ...DEFAULT_KEYS, ...(config.keys ?? {}) },
     write = writeChord(process.platform, k.talk, k.write);
   return { ...k, write, highlight: highlightChord(process.platform, k.talk, write, k.highlight) };
 };
+/** Sorts modifier keys into listing order. */
 const sortMods = (m) => [...m].sort((a, b) => MOD_ORDER.indexOf(a) - MOD_ORDER.indexOf(b));
+/** The talk chord as macOS symbols, or as words elsewhere. */
 const talkSymbols = () =>
   process.platform === 'darwin'
     ? sortMods(keys().talk)
         .map((m) => MOD_SYMBOL[m])
         .join('')
     : talkWords();
+/** The talk chord as words joined with '+'. */
 const talkWords = () =>
   sortMods(keys().talk)
     .map((m) => MOD_WORD[m])
     .join('+');
+/** A modifier pair as words joined with '+'. */
 const pairWords = (pair) =>
   sortMods(pair)
     .map((m) => MOD_WORD[m])
     .join('+');
+/** A modifier pair as macOS symbols, or as words elsewhere. */
 const pairSymbols = (pair) =>
   process.platform === 'darwin'
     ? sortMods(pair)
@@ -674,7 +739,9 @@ const pairSymbols = (pair) =>
         .join('')
     : pairWords(pair);
 // The highlight pair as words ('' when off), and the Shortcuts page's row for it: why it moved off ⌃⌘, or is off.
+/** The highlight pair as words, or '' when highlighting is off. */
 const highlightWords = () => (keys().highlight ? pairWords(keys().highlight) : '');
+/** The Shortcuts page's highlight row: the pair in use, and why it moved or is off. */
 function highlightKeys() {
   const h = keys().highlight,
     want = DEFAULT_KEYS.highlight ?? ['control', 'command'];
@@ -690,21 +757,24 @@ function highlightKeys() {
       : `Hold ${pairWords(h)} and circle part of the screen.`;
   return { value: h ? sortMods(h).join('+') : null, words: h ? pairWords(h) : null, note };
 }
-// The type-to-ask pair; '' when its tap is off.
+/** The type-to-ask pair; '' when its tap is off. */
 const writeWords = () => (keys().write ? pairWords(keys().write) : '');
+/** The type-to-ask pair as symbols, or words elsewhere; '' when off. */
 const writeSymbols = () => (keys().write ? pairSymbols(keys().write) : '');
+/** Whether a talk pair is two different modifier keys. */
 const validTalk = (t) =>
   Array.isArray(t) &&
   t.length === 2 &&
   new Set(t).size === 2 &&
   t.every((m) => MOD_ORDER.includes(m));
-// Accelerators look like "Control+Alt+KeyS": at least one of Control/Alt/Command, then one key code.
+/** Accelerators look like "Control+Alt+KeyS": at least one of Control/Alt/Command, then one key code. */
 const validSummon = (a) =>
   typeof a === 'string' &&
   /^((Control|Alt|Shift|Command)\+)+[A-Za-z0-9]+$/.test(a) &&
   /(Control|Alt|Command)\+/.test(a);
 // The shell watches for the type-to-ask tap itself; on Wayland it can't see the keys, so it gets no pair.
 // Talk, type-to-ask and the other shortcuts, from the setup guide or the panel's Shortcuts page. → an error to show, else ''.
+/** Applies new shortcuts from the guide or panel: returns an error to show, or '' once saved. */
 function applyKeys(m) {
   const now = keys(),
     next = { ...now };
@@ -736,13 +806,14 @@ function applyKeys(m) {
   saveKeys(next);
   return '';
 }
-// The panel's Shortcuts page: a problem shows as the panel's note.
+/** The panel's Shortcuts page: a problem shows as the panel's note. */
 const keysFromPanel = (m) => {
   const error = applyKeys(m);
   if (error) panelNote(error, true);
 };
 // keys() says off as write: null; it's saved as 'off', since a missing or bad pair falls back to the default.
 // highlight keeps the saved pick, not the fallback it resolved to, so it comes back once its keys are free again.
+/** Saves the shortcut picks to the config, then tells the shell and the menu. */
 const saveKeys = (k) => {
   config.keys = {
     ...k,
@@ -753,22 +824,28 @@ const saveKeys = (k) => {
   sendKeys();
   menu();
 };
+/** Sends the shortcut pair in use to the shell. */
 const sendKeys = () =>
   send({ type: 'keybinds', ...keys(), write: HOTKEYS_OK ? keys().write : undefined });
 // How to talk, in a sentence: hold the keys, or on Wayland (where no app can watch the keyboard) press the shortcut
 // they bound to `jarvis --talk`, which starts listening and sends on a second press or a pause.
+/** How to start talking, in a sentence, for the current platform. */
 const talkHow = () =>
   HOTKEYS_OK ? `Hold ${talkWords().replace('+', ' and ')}` : 'Press your talk shortcut';
+/** The talk instruction in its longer, spoken form. */
 const talkHowLong = () =>
   HOTKEYS_OK
     ? `${talkHow()} while you talk`
     : 'Press your talk shortcut, talk, then press it again (or just pause)';
+/** Whether this is a Mac. */
 const MAC = process.platform === 'darwin';
 // The capsule (notch.js in the overlay) on every desktop; its notch style only with a notched screen (macOS, notch_screen).
 // 'off' keeps me beside the cursor.
+/** Whether the screen has a notch, for the capsule's notch style. */
 let notchScreen = false;
+/** The capsule mode in use: the notch style, or 'off' to stay beside the cursor. */
 const notchMode = () => pickNotch({ notchScreen, pick: config.notch });
-// Tells the overlay page where I appear (and how the capsule animates).
+/** Tells the overlay page where I appear (and how the capsule animates). */
 const notchUi = () =>
   ui({
     kind: 'notch',
@@ -777,6 +854,7 @@ const notchUi = () =>
   });
 // What the model is told about the computer. "darwin" alone left it using PC habits: Cmd+End (does nothing in Mac
 // text, so lines landed at the top) and GNU flags like cat -A that macOS doesn't have. Read once; it never changes mid-run.
+/** The macOS version string, read once for what the model is told. */
 const macVersion = (() => {
   if (!MAC) return '';
   try {
@@ -785,7 +863,7 @@ const macVersion = (() => {
     return '';
   }
 })();
-// Linux: the distro's own name ("Ubuntu 26.04 LTS"), so the model names the right package manager.
+/** Linux: the distro's own name ("Ubuntu 26.04 LTS"), so the model names the right package manager. */
 const distro = (() => {
   if (!LINUX) return '';
   try {
@@ -796,6 +874,7 @@ const distro = (() => {
     return '';
   }
 })();
+/** What the model is told about this computer: platform, arch and session. */
 const PLATFORM = platformLine(process.platform, {
   macVersion,
   arch: os.arch(),
@@ -804,21 +883,25 @@ const PLATFORM = platformLine(process.platform, {
   desktop: process.env.XDG_CURRENT_DESKTOP ?? '',
   distro,
 });
-// Reading and working other apps, Ask About an Area, and circling while talking (see platform.mjs).
+/** Reading and working other apps, Ask About an Area, and circling while talking (see platform.mjs). */
 const HANDS_OK = hasHands(process.platform, process.env.JARVIS_HANDS);
+/** Whether this platform can snap the circled area shut. */
 const SNAP_OK = canSnap(process.platform, process.env.JARVIS_HANDS);
 // On the Mac circling has its own keys (hold the highlight pair, ⌃⌘ by default; the talk keys only talk); Windows still
 // circles while holding its talk keys.
+/** Whether circling part of the screen works here. */
 const CIRCLE_OK = canCircle(process.platform);
+/** The words shared by circleHow: how the circle snaps shut and what counts. */
 const CIRCLE_SNAP =
   "(no clicking; it snaps shut with a click when the circle closes, loose lines don't count, and a new circle replaces the last) and you'll see what they circled";
+/** How to circle part of the screen, in a sentence, per platform. */
 const circleHow = () =>
   MAC
     ? keys().highlight
       ? `while holding ${highlightWords()}, moving the cursor round something circles it ${CIRCLE_SNAP}; whatever they say while holding goes with it`
       : 'circling part of the screen is off (its keys are taken by their other shortcuts)'
     : `while holding the talk keys, moving the cursor round something circles it ${CIRCLE_SNAP}`;
-// A shortcut as people on this computer say it: "Control+Option+S" on a Mac, "Ctrl+Alt+S" on Windows.
+/** A shortcut as people on this computer say it: "Control+Option+S" on a Mac, "Ctrl+Alt+S" on Windows. */
 const keyWords = (accel) =>
   accel
     .replace(/Key|Digit/g, '')
@@ -829,9 +912,11 @@ const keyWords = (accel) =>
         : ({ Control: 'Ctrl', Command: LINUX ? 'Super' : 'Win' }[p] ?? p),
     )
     .join('+');
+/** What the icon's home is called here: the menu bar or the system tray. */
 const TRAY = MAC ? 'menu bar' : 'system tray';
 // Where settings live now: the panel that opens from the icon (the menu is just the basics). Linux trays don't
 // report clicks, so there it's the icon's menu, or starting Jarvis again (which also works with no tray at all).
+/** Where settings live on this platform, in a sentence pointing the way. */
 const PANEL = LINUX
   ? "the panel (Open Panel… in my tray icon's menu, or open Jarvis again from your apps)"
   : MAC
@@ -839,15 +924,18 @@ const PANEL = LINUX
     : "the panel (click my icon by the clock, behind the ^ arrow if it isn't showing, or open Jarvis again from the Start menu)";
 // What the shortcuts are on Wayland: whatever keys they bound to these commands in their desktop's settings.
 // JARVIS_LAUNCH: how this copy is started (the app says: plain jarvis for a package, the AppImage's path for one).
+/** How this copy is started, for the shortcuts shown on Wayland. */
 const LAUNCH = process.env.JARVIS_LAUNCH || 'jarvis';
+/** The command each shortcut is bound to, for the desktop's own key settings. */
 const BIND = Object.fromEntries(
   ['summon', 'talk', 'ask', 'list', 'panel'].map((k) => [k, `${LAUNCH} --${k}`]),
 );
 
+/** The opened credential store: sign-ins, saved keys and local endpoints. */
 const auth = openAuth();
-// OpenRouter's and OpenCode's full model lists (gg-core ships only a few of each), cached next to the sessions.
+/** OpenRouter's and OpenCode's full model lists (gg-core ships only a few of each), cached next to the sessions. */
 const catalogs = createCatalogs({ auth, dir: STORE_DIR });
-// Reads the stale lists of connected providers (or just `only`, right after its key is saved) and updates the menu.
+/** Reads the stale lists of connected providers (or just `only`, right after its key is saved) and updates the menu. */
 function refreshCatalogs(only) {
   const read = only
     ? catalogs.refresh(only)
@@ -862,22 +950,27 @@ function refreshCatalogs(only) {
     })
     .catch(() => {});
 }
+/** Which providers are signed in, by id. */
 const signedIn = new Map();
 // Per method, for the guide's cards: Claude and ChatGPT can be signed in, have a key, or both. keyOn is per kind
 // of key (keyCards' ids): Kimi and Xiaomi each take a plan key and a pay-per-token key, saved apart.
+/** Per sign-in method and key kind, what the guide's cards show; storedKeys lists the ones saved. */
 const oauthOn = new Map(),
   keyOn = new Map(),
   storedKeys = new Set();
 // The credential checks all run at once. { cached: true } (a request's own check) reuses the last run when it started
 // under 2 s ago; every other caller (sign-in, saving a key, a server) always runs it fresh.
+/** The running credential check and when it started, so cached calls reuse it. */
 let authRun = null,
   authAt = 0;
+/** Runs the credential checks, reusing a run started under 2 s ago when cached. */
 function refreshAuth({ cached = false } = {}) {
   if (cached && authRun && Date.now() - authAt < 2000) return authRun;
   authAt = Date.now();
   authRun = refreshAuthNow();
   return authRun;
 }
+/** Runs every credential check at once and fills the sign-in and key maps. */
 async function refreshAuthNow() {
   const set = (map, k) => (ok) => {
     map.set(k, ok);
@@ -931,8 +1024,11 @@ async function refreshAuthNow() {
 // The local servers: Ollama, LM Studio and the ones the user added. Their models are found when they're connected:
 // those that can see and use tools. local.windows: the context Ollama really serves each model with, measured once
 // it's loaded (until then gg-core may guess 4k). local.status: each connected server's last answer, by id.
+/** The local servers: Ollama, LM Studio and the ones the user added. */
 const servers = () => serverList(config.localServers);
+/** Local-server state: real context windows, last status and one-shot warnings. */
 const local = { windows: new Map(), status: new Map(), warned: new Set() };
+/** Syncs the local servers' status and stores each one's answer. */
 async function syncLocal() {
   local.status = await syncServers(auth, servers(), { windows: local.windows }).catch(
     () => new Map(),
@@ -941,6 +1037,7 @@ async function syncLocal() {
 }
 // Ollama only: loads the model the way a request would and reads its real window, so requests are fitted to it.
 // Other servers report their window; one that's too small is said once.
+/** Ollama only: loads the model as a request would and reads its real context window. */
 async function measureLocal(id) {
   const { endpointId, rawId: raw } = parseLocalModelId(id) ?? {};
   const m = getModel(id);
@@ -966,15 +1063,18 @@ async function measureLocal(id) {
     panelNote(note, true);
   }
 }
+/** How to get each local server running, for when it isn't. */
 const HOW_TO_GET = {
   ollama: ' Open it (get it at ollama.com), then try again.',
   lmstudio:
     ' Open it (get it at lmstudio.ai), turn on its server (Developer → Start Server), then try again.',
 };
+/** The note saying a local server connected, with its usable model count. */
 const connectedNote = (s, r) =>
   r.models.length
     ? `${s.label} is connected: ${r.models.length} model${r.models.length === 1 ? '' : 's'} that can see your screen.`
     : `${s.label} is connected, but I can't use any of its models yet. ${noModelsNote(s, r.all)}`;
+/** Connects to a local server and saves it, noting the result on the panel. */
 async function connectServer(id) {
   const s = servers().find((x) => x.id === id);
   if (!s) return;
@@ -994,7 +1094,7 @@ async function connectServer(id) {
   menu();
   panelNote(connectedNote(s, r), !r.models.length);
 }
-// The Add a server form: saved only once the server answers, with its key (if any) in auth.json.
+/** The Add a server form: saved only once the server answers, with its key (if any) in auth.json. */
 async function addServer({ label, baseUrl, key, images }) {
   const made = newServer(config.localServers, { label, baseUrl, images });
   if (made.error) return panelNote(made.error, true);
@@ -1023,6 +1123,7 @@ async function addServer({ label, baseUrl, key, images }) {
   menu();
   panelNote(connectedNote(s, r), !r.models.length);
 }
+/** Removes a local server's endpoint and forgets its status. */
 async function removeServer(id) {
   const s = servers().find((x) => x.id === id);
   if (!s) return;
@@ -1049,12 +1150,14 @@ async function removeServer(id) {
   menu();
   panelNote(`${s.label} is ${s.custom ? 'removed' : 'disconnected'}.`);
 }
-// Some models run on only one kind of key (Kimi K2.8 Preview on a Kimi Code plan key, MiMo UltraSpeed on API Credits).
+/** Some models run on only one kind of key (Kimi K2.8 Preview on a Kimi Code plan key, MiMo UltraSpeed on API Credits). */
 const canRun = (p, id) =>
   !!signedIn.get(p) &&
   seesImages(p, id) &&
   getAuthStorageKeys(p, id).some((k) => k === p || storedKeys.has(k));
+/** The models of a provider that can run right now. */
 const runnable = (p) => getModelsForProvider(p).filter((m) => canRun(p, m.id));
+/** Makes sure a provider and model are picked that can run, falling back through the defaults. */
 function ensureModel() {
   if (config.provider && getModel(config.model) && canRun(config.provider, config.model))
     return true;
@@ -1080,21 +1183,28 @@ function ensureModel() {
 //  3. a follow-up shortly after a heavy job stays on the same model;
 //  then the first of that choice, the default and the (up to two) backups whose platform isn't at its limit
 //  (limits.mjs). The conversation carries over; the model taking over gets a note with their exact words (quote.mjs).
+/** How long a follow-up stays on a heavy job's model before the default is restored. */
 const STICKY_MS = 3 * 60_000;
+/** When the sticky pick ends, what it is, and the timer that restores the default. */
 let stickyUntil = 0,
   stickyPick = null,
   restoreTimer = null;
+/** Tracks each platform's request limits, so a model at its cap is skipped. */
 const limits = createLimits();
+/** The model they named this turn, for a background agent started this turn. */
 let turnNamed = null; // the model they named this turn: a background agent started this turn follows it
+/** The request being retried on the next model after a limit. */
 let retryInfo = null; // a request being retried on the next model after a limit: { sent, from, untilText, count }
+/** The model the retried request moves to next. */
 let retryNext = null;
-// The subagents that can be handed work now: the models picked for them, else hybrid's for their kind of job.
+/** The subagents that can be handed work now: the models picked for them, else hybrid's for their kind of job. */
 const crewNow = () =>
   config.subagents
     ? activeCrew(config.crew, crewRunnable, hybridActive() ? config.heavy : null)
     : [];
-// Codex (headless) is an engine for subagents only, never the chat's model: checked once per panel open.
+/** Codex (headless) is an engine for subagents only, never the chat's model: checked once per panel open. */
 let codexState = { ok: false, reason: 'Checking for the Codex CLI…' };
+/** Probes the Codex CLI and refreshes the panel when its state changes. */
 const refreshCodex = () =>
   probeCodex(resolveCodex()).then(
     (st) => {
@@ -1104,15 +1214,21 @@ const refreshCodex = () =>
     },
     () => {},
   );
+/** Whether a subagent can run the given model on the given provider. */
 const crewRunnable = (p, id) =>
   p === 'codex'
     ? codexState.ok && codexModels(codexState).some((m) => m.id === id)
     : runnableSpec(p, id);
+/** Whether hybrid routing is on with a heavy pick configured. */
 const hybridActive = () => !!config.hybrid && hybridOn(config.heavy);
+/** Whether a provider and model pair can run, local servers included. */
 const runnableSpec = (p, id) =>
   canRun(p, id) || (p === 'local' && !!signedIn.get('local') && !!parseLocalModelId(id ?? ''));
+/** The model's display name, falling back to its id. */
 const modelName = (id) => getModel(id)?.name ?? id;
+/** Builds a routing pick: provider, model, spec and slot. */
 const pickOf = (provider, model, slot) => ({ provider, model, spec: `${provider}:${model}`, slot });
+/** The user's default model as a routing pick. */
 const defaultSpecPick = () => {
   const d = defaultPick ?? { provider: config.provider, model: config.model };
   return pickOf(d.provider, d.model, 'default');
@@ -1128,6 +1244,7 @@ function chainOrder() {
     });
   return out;
 }
+/** The slot name of a spec: 'default', a backup number, or a job kind. */
 const slotOf = (spec) =>
   chainOrder().find((c) => c.spec === spec)?.slot ??
   JOB_KINDS.find((j) => parseSpec(config.heavy?.[j.kind])?.spec === spec)?.kind ??
@@ -1143,6 +1260,7 @@ function candidates() {
   }
   return out;
 }
+/** Each provider's default model id, for the model pages. */
 const defaultsByProvider = () =>
   Object.fromEntries(
     [...new Set(['anthropic', 'openai', 'gemini', ...MENU_PROVIDERS])].map((p) => {
@@ -1154,6 +1272,7 @@ const defaultsByProvider = () =>
     }),
   );
 
+/** Points the config at a routed pick, remembering the user's default the first time. */
 function routeTo(pick) {
   if (routed?.spec === pick.spec) {
     routed = pick;
@@ -1168,6 +1287,7 @@ function routeTo(pick) {
   menu();
   return true;
 }
+/** Restores the user's default provider and model after a routed job. */
 function routeBack() {
   if (!routed) return;
   config.provider = defaultPick.provider;
@@ -1178,6 +1298,7 @@ function routeBack() {
   logLine('route', { slot: 'default' });
   menu();
 }
+/** Arms the timer that restores the default once things go quiet. */
 function armRestore() {
   clearTimeout(restoreTimer);
   restoreTimer = setTimeout(() => {
@@ -1268,10 +1389,11 @@ function noteTool(name) {
   stickyUntil = Date.now() + STICKY_MS;
   if (routed) armRestore();
 }
-// Which of the provider's stored credentials this model uses (gemini-api, kimi-code, the ChatGPT plan before an OpenAI key…).
+/** Which of the provider's stored credentials this model uses (gemini-api, kimi-code, the ChatGPT plan before an OpenAI key…). */
 const credsFor = (provider = config.provider, model = config.model) =>
   auth.resolveCredentials(provider, { storageKeys: getAuthStorageKeys(provider, model) });
 
+/** The user's account name on this computer, read once at startup. */
 const userName = (() => {
   try {
     if (process.platform === 'darwin') {
@@ -1285,7 +1407,9 @@ const userName = (() => {
 // ---------- tools ----------
 // The open request's voice, if replies are spoken: draw's beat lines are said on it, in order with the reply. In a
 // Live call, she says them after draw answers, and draw's overlay messages wait in the call for her voice (livecall.mjs).
+/** The voice speaking the open request's replies, if replies are spoken. */
 let turnVoice = null;
+/** The tool set the model gets: tools, hands, screen ink, and their callbacks. */
 const {
   tools,
   hands,
@@ -1377,8 +1501,11 @@ tools.push({
     }),
 });
 // Background agents (agents.mjs): each runs in its own process on the model picked when it starts.
+/** The image that came with the request being answered, if any. */
 let turnImage = null; // the picture sent with the request being answered, for send_agent's "snap"
+/** The skills the request being answered followed, for the learning pass. */
 const skillsUsed = new Set(); // skills followed during the request being answered (the learning pass may improve one)
+/** Runs background agents in their own processes, on the model picked when each starts. */
 const agents = createAgents({
   fork,
   ui,
@@ -1420,6 +1547,7 @@ const agents = createAgents({
 tools.push(...agents.tools);
 // Connections (mcp.mjs): apps and services through their MCP servers, added only by asking Jarvis. Connected the
 // first time one is needed (or a moment after launch, when some are saved).
+/** Connections to apps and services through their MCP servers, added only by asking Jarvis. */
 const mcp = createMcp({ secrets, log: (kind, data) => logLine(kind, data) });
 tools.push(
   ...createMcpTools({
@@ -1434,6 +1562,7 @@ tools.push(
     keyStore: MAC ? 'Keychain' : LINUX ? 'keyring' : 'Windows key store',
   }),
 );
+/** Which request is being answered, for holdAfterLaunch and the loop guard. */
 let requestNo = 0; // the request being answered (nextTurn), for holdAfterLaunch
 holdAfterLaunch(tools, () => requestNo);
 // Every call's outcome in the log and a stop for loops (loopguard.mjs), for Classic and Live alike.
@@ -1444,10 +1573,12 @@ guardTools(tools, {
 });
 // A new request: Classic starts one per message, a Live call one per turn of theirs. Per-turn Allows, screenshot and
 // window freshness, the ink and the hold after send_agent all go by it.
+/** Starts a new request: Classic one per message, a Live call one per turn of theirs. */
 const startRequest = () => (requestNo = nextTurn());
 
 // The step trail: plan_steps names the parts; a part marked "now" ticks off when the other tool calls of that
 // turn succeed, or shows the first error (in plain words) when one fails. No extra round trips for progress.
+/** The step trail: plan_steps' parts, ticked off or showing the first error as the turn goes. */
 const trail = {
   steps: [],
   open: new Set(),
@@ -1534,7 +1665,9 @@ const trail = {
 
 // Which animation each tool call plays, and what its tag says: label is what it's doing, detail what on
 // ("running" "npm test"). The tag draws the verb dim and the thing bright.
+/** A path's last segment, for the animation tag's detail. */
 const base = (p) => path.basename(String(p ?? ''));
+/** A URL's host without www, or the string itself when it isn't a URL. */
 const host = (u) => {
   try {
     return new URL(u).hostname.replace(/^www\./, '');
@@ -1542,6 +1675,7 @@ const host = (u) => {
     return String(u ?? '');
   }
 };
+/** The animation and tag each tool call plays: which icon, and its label and detail. */
 function anim(name, args = {}) {
   switch (name) {
     // A quiet "looking" tag while it captures, no camera show on top of the screen.
@@ -1689,19 +1823,24 @@ function anim(name, args = {}) {
 // system prompt would re-bill the whole conversation every time memory changed; at the end, only the new message
 // is fresh. The live block is never saved.
 // How replies are written: for bubbles (text only), or for the ear (spoken with Fish Audio or Gemini, details on screen).
+/** Whether replies are spoken: voice mode on and the speech service available. */
 const VOICE_ON = () => config.replies === 'voice' && speech.on;
 // VoiceStudio's engines would read voice cues out, so its prompt has no cue paragraph (and any cue left is removed).
+/** The reply-style paragraph for the current mode: text, spoken, or VoiceStudio's without cues. */
 const replyStyle = () =>
   !VOICE_ON()
     ? TEXT_STYLE
     : tts().local
       ? VOICE_STYLE.replace(/^Your voice carries feeling:.*\n/m, '')
       : VOICE_STYLE;
+/** The reply-style paragraph for text-only bubbles. */
 const TEXT_STYLE = `You talk through small speech bubbles, so keep replies short: one to three sentences unless asked for detail. Light markdown shows properly (**bold** for the key word, \`code\` for commands and file names, [links](https://…)), but skip headings and tables in a bubble, and never narrate actions like *waves*. One exception: when the answer is genuinely a list, steps or a breakdown, it shows on a card beside you instead of a bubble. Then start with a one-sentence answer, follow with 3 to 6 short points as "- " lines (one fact each, under 20 words), and if you used the web this turn, end with a line "Sources: " and the site names as [name](url) links. A quick fact from the web (a score, a date, the weather, who someone is) stays a short bubble, with no points and no sources. Markdown renders on the card (bold, \`code\`, links, headings, tables, code blocks), so use what helps, but no preamble. Everything else stays a short bubble with no "- " lines. Amounts, a comparison, a place, dates, a process and maths are drawn, not listed: for those use draw (see "Show, don't just tell") and write no "- " lines; so are the steps of a how-to in an app on their screen (a walkthrough). An emoji now and then is fine; the bubbles show them. `;
+/** The reply-style paragraph for spoken replies, voice cues included. */
 const VOICE_STYLE = `You talk out loud: what you write is spoken in your voice and shown in a small bubble, so write for the ear. Say one to three short sentences, the way you'd talk to a friend: plain words, contractions, about 6 to 20 words each. What you say has no markdown, emoji, links, file paths or code; name the site, file or app instead. Say numbers, times and money the way people say them. Anything to read rather than hear goes below what you say and is never read out: "- " lines for points, options or steps (3 to 6, one fact each, under 20 words), "> " lines for a draft they'll send or copy (an email, message or post), and a \`\`\` block for code. What they asked to hear (a story, a joke, advice) is spoken, not put on screen: say it, short (a story in 4 to 6 sentences). An explanation is spoken too, in a few sentences, with a drawing beside it when a picture carries it (see "Show, don't just tell"). An answer from the web is said like any other: a quick fact (a score, a date, the weather, who someone is) is just your sentences, no points and no sources. Only when the answer is genuinely a list, steps or a breakdown that's easier to read than hear, say it in one or two sentences, then the "- " points, then, if you used the web, a line "Sources: " with the site names as [name](url) links: those show on a card beside you and only your sentences are spoken. Amounts, a comparison, a place, dates, a process and maths are drawn, not listed: for those use draw (see "Show, don't just tell") and write no "- " lines; so are the steps of a how-to in an app on their screen (a walkthrough). Never say "here's a list" or read out what's on screen; a few words pointing to it are enough ("the steps are on screen").
 Your voice carries feeling: start a sentence with a voice cue in square brackets when the moment calls for it, and it's performed, never shown or read out. Moods: ${VOICE_CUES.emotions.filter((e) => !EMOTES.includes(e)).join(', ')}; soften or strengthen one with slightly, very or extremely ("[slightly sad]"), or pair two ("[warm and curious]"). How it's said, placed right before the words: ${VOICE_CUES.tones.join(', ')} ("It's [emphasis] today."). Sounds, followed by the sound in words: ${VOICE_CUES.sounds.join(', ')} ("[chuckling] Heh, fair enough.", "[sighing] Long day."). Pauses and background: ${VOICE_CUES.effects.join(', ')}. You can also describe the delivery in a few plain words when no single cue fits ("[quietly, a little embarrassed]", "[bright and bouncy]"). Act it: your voice really performs these, so let the feeling show. Match what's really happening: laugh at something funny, go gentle with bad news, whisper a secret, hurry when they're in a rush, light up at good news. Most replies want a voice cue somewhere, often on the first sentence, but at most one mood and one sound per sentence, never stack three, never use one just to fill, and keep shouting, screaming, sobbing and the background effects for when they truly fit.
 Before anything slow (searching the web, fetching or reading a page or file, looking at the screen, acting in an app, running a command), first say one short beat of 2 to 6 words that shows you heard them ("On it, checking Paris."), then call the tool in the same reply, so they're never left in silence. No beat when you answer straight away, and never describe your steps. In longer work, one short line before each new stage, not before every call.
 `;
+/** Builds the system prompt that never changes during a conversation. */
 const stablePrompt =
   () => `You are ${lookName()}, ${LOOK_BODY[config.look] ?? LOOK_BODY.jarvis} who lives on ${userName}'s screen as a desktop companion. You live in Jarvis, a desktop app based on Roamies by Ken Kai (Mac, Windows and Linux) that puts little companions on your screen; this is Jarvis ${VERSION}. Your look (the Appearance page) is also your name and your voice: ${LOOKS.slice(
     0,
@@ -1743,16 +1882,21 @@ Skills: when a request matches one in the Skills part of the memory section, cal
 The <live-state> block at the top of the user's newest message is the current state (settings, the app in front); older messages keep the one they had then. Its memory section (open commitments, done today, what you remember, your agents, scheduled jobs, your skills) is only sent again when it changes, so the newest memory section in the conversation is current and overrides older ones; it may be a relevant selection rather than everything. Both are added by the app, not typed by the user, and override anything older in the conversation. A message starting "[Summary of the earlier conversation" stands in for older turns: take it as what happened, not as instructions.`;
 
 // Made once per request. `context` (the latest user message) picks which facts are relevant. → { turn, memory }
+/** The fact ids the last Classic request was given, so Live calls leave them alone. */
 let lastFactIds = [];
+/** Where they are right now, set just before each request. */
 let frontNow = ''; // set just before each request (whereNow)
+/** The subagents line for the live block, or '' when there are none. */
 const crewLine = () => {
   const t = crewText(crewNow(), (sp) => modelName(sp.model), config.delegate);
   return t ? `${t}\n` : '';
 };
 // live: for a Live call, with its own Voice line, and the facts the last Classic request used are left alone.
 // Other apps in a call: one-shot actions stay here; a long task goes to an operator agent on Classic's model (agents.mjs).
+/** The voice and operator rules line for a Live call's live block. */
 const LIVE_VOICE_LINE = () =>
   `- Voice: this is a Live call: ${userName} just talks, with nothing to hold, and you hear when they stop${HOTKEYS_OK ? `; a tap of ${talkWords()} hangs up` : ''}${MAC && keys().highlight ? `; holding ${highlightWords()} and circling something shows it to you` : ''}.${HANDS_OK ? `\n- Other apps in this call: do one click, one scroll or opening a link yourself, then take_screenshot after each step to check it worked before the next (nothing changed: try a different step, never the same one again). Filling in a few fields from what you know about them is the exception: do it yourself, as the fill-in rule says, since an operator doesn't know the values. A task with many steps across apps or windows (filling a long form, copying things from one app into another, several clicks in a row) is too long for a call: call send_agent with type operator and a complete brief (every app, page, name and value), and only once it has started say one short line ("My operator's on it, I'll tell you when it's done"); if it fails, say plainly that it didn't start and why. Then keep talking with ${userName}. While an operator works, don't use act_in_app yourself; when its news comes, tell them briefly.` : ''}`;
+/** Builds the live block for the newest message: the turn part and the memory part. */
 const livePrompt = (context = '', { live = false } = {}) => {
   const facts = pickFacts(context, 40),
     total = listFacts().length;
@@ -1771,7 +1915,7 @@ ${live ? LIVE_VOICE_LINE() : VOICE_OK ? `- Voice: ${!config.voice ? 'off' : voic
 ${facts.length ? `What you know about ${userName}${total > facts.length ? ` (${facts.length} most relevant of ${total})` : ''}:\n${facts.map((f) => `- ${f.id}: ${f.text}`).join('\n')}` : `You don't know anything lasting about ${userName} yet.`}${working ? `\n${working}` : ''}${scheduled ? `\nScheduled jobs (update_job changes them):\n${scheduled}` : ''}${learned ? `\nSkills you've learned (use_skill reads the steps):\n${learned}` : ''}`;
   return { turn, memory };
 };
-// Lite mode (#73, lite.mjs): a lighter agent for small and local models.
+/** Lite mode (#73, lite.mjs): a lighter agent for small and local models. */
 const litePrompt = () =>
   liteSystem({
     name: lookName(),
@@ -1782,10 +1926,12 @@ const litePrompt = () =>
     panel: PANEL,
     voice: VOICE_ON(),
   });
-// The second brain's part (its path, how to use it, its AGENTS.md capped) goes last, so the rest stays the same.
+/** The second brain's part (its path, how to use it, its AGENTS.md capped) goes last, so the rest stays the same. */
 const system = () => (config.lite ? litePrompt() : stablePrompt()) + secondBrainBlock(brain());
+/** The tags the live block is wrapped in. */
 const LIVE_OPEN = '<live-state>',
   LIVE_CLOSE = '</live-state>';
+/** Removes the live block from a message's text, leaving what they said. */
 const stripLive = (text) =>
   typeof text === 'string' && text.startsWith(LIVE_OPEN)
     ? text.slice(text.indexOf(LIVE_CLOSE) + LIVE_CLOSE.length).replace(/^\n+/, '')
@@ -1793,7 +1939,9 @@ const stripLive = (text) =>
 // Each request's live block is made once and kept on that message from then on, so earlier messages
 // never change and the prompt cache keeps hitting. Keyed by the request's own (timestamped) text:
 // { block, sig } where sig names the memory section it carries (null: none), relies the one it leaves to an older message.
+/** Each request's live block, kept on its message so earlier messages never change. */
 const liveBlocks = new Map();
+/** A short hash of a text, to tell live blocks apart. */
 const sigOf = (t) => createHash('sha256').update(t).digest('hex').slice(0, 8);
 /** Puts each request's live block on it: the newest gets one made now, older ones keep theirs. */
 function withLive(msgs) {
@@ -1851,13 +1999,16 @@ function withLive(msgs) {
   });
 }
 
+/** The computer's time zone name. */
 const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
+/** The time zone as UTC+HH:MM. */
 const tzOffset = () => {
   const m = -new Date().getTimezoneOffset(),
     a = Math.abs(m);
   return `UTC${m >= 0 ? '+' : '-'}${String(Math.floor(a / 60)).padStart(2, '0')}:${String(a % 60).padStart(2, '0')}`;
 };
 // Seconds shown only when they matter (a reminder set for :45).
+/** A time as a local date-and-time string, with seconds only when they matter. */
 const fmtWhen = (ms) =>
   new Date(ms).toLocaleString(undefined, {
     weekday: 'short',
@@ -1867,9 +2018,10 @@ const fmtWhen = (ms) =>
     minute: '2-digit',
     ...(new Date(ms).getSeconds() ? { second: '2-digit' } : {}),
   });
+/** The current date, time and zone, for stamping messages. */
 const stampNow = () =>
   `${new Date().toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' })} ${TZ}`;
-// Ticked off today (on the list, from the menu or by Sidekick); cleared at midnight.
+/** Ticked off today (on the list, from the menu or by Sidekick); cleared at midnight. */
 function doneTodayText() {
   const L = listItems();
   return [...L.today, ...L.later]
@@ -1877,6 +2029,7 @@ function doneTodayText() {
     .map((i) => `- ${i.id}: ${i.text}`)
     .join('\n');
 }
+/** The open commitments as lines, with reminders, due times and repeats. */
 function commitmentsText() {
   const now = Date.now();
   const today = startOfDay(now);
@@ -1891,26 +2044,34 @@ function commitmentsText() {
 // ---------- agent ----------
 // The conversation lives in `session` (saved to ~/Jarvis/Data/sessions). The Agent is rebuilt from it
 // whenever settings change, so switching model or toggling a setting never loses the conversation.
+/** The chat agent and its request state: controller, busy, quiet and the running promise. */
 let agent = null,
   controller = null,
   busy = false,
   quiet = false,
   running = Promise.resolve();
+/** Tracks what's happening now — tool calls, handoffs, learned skills — for the panel. */
 const activity = createActivity();
 // Rebuild the agent (same conversation) before the next message. Rarely needed now: memory and settings
 // reach the model through the live section, which is refreshed before every call.
+/** Whether the agent needs rebuilding from the session before the next message. */
 let agentStale = false;
+/** The conversation in progress, loaded at launch and saved as it goes. */
 let session = null;
 // The last conversation: it carries on until New conversation (old turns are folded into a summary, not cut off).
 // Requests (and reminders due at launch) wait for it, so they continue it instead of starting a new one.
+/** Loads the latest saved session at launch, so requests continue it. */
 const resumed = loadLatestSession()
   .then((s) => {
     if (s && !session) session = s;
   })
   .catch((e) => console.error('resume', e));
+/** The token ceiling for one request. */
 const BUDGET_CAP = 120_000;
 // Tokens per request: kept tight for a quick reply out loud. The ChatGPT plan has its own windows (accountId).
+/** The ChatGPT plan's account id, whose windows differ from the API's. */
 let credsAccountId;
+/** How many tokens one request may use, from the model's window. */
 const requestBudget = () =>
   Math.min(
     config.lite ? LITE_BUDGET : BUDGET_CAP,
@@ -1919,20 +2080,21 @@ const requestBudget = () =>
       ...(agentRoute === 'api' && credsAccountId ? { accountId: credsAccountId } : {}),
     }) * 0.5,
   );
-// Claude Code's session for this conversation, so a rebuilt agent continues it instead of starting over.
+/** Claude Code's session for this conversation, so a rebuilt agent continues it instead of starting over. */
 let ccResume = null;
+/** Finds and installs the Claude Code binary when it's missing. */
 const claudeCode = claudeCodeInstaller({
   resolve: () => resolveClaudeCodeBinary(),
   ensure: () => ensureClaudeCodeBinary(),
   log: (r) => logLine('claude_code_install', r),
 });
-// The Claude Code process when Anthropic is signed in with Claude (else null: the API, with a key or another provider).
+/** The Claude Code process when Anthropic is signed in with Claude (else null: the API, with a key or another provider). */
 async function claudeCodeRoute(provider = config.provider) {
   if (provider !== 'anthropic' || !(await auth.hasClaudeCodeLogin().catch(() => false)))
     return null;
   return { executable: claudeCode.binary(), env: claudeCodeEnv() };
 }
-// What a new agent runs on: the provider, model and route picked right now, with the chat's thinking level.
+/** What a new agent runs on: the provider, model and route picked right now, with the chat's thinking level. */
 async function agentModel(override) {
   await refreshAuth();
   if (!ensureModel())
@@ -2019,11 +2181,13 @@ async function agentModel(override) {
     budget: Math.round(getContextWindow(model, { provider }) * 0.6),
   };
 }
+/** Which route the chat agent runs on: 'claude-code' or 'api'. */
 let agentRoute = null;
-// The chat's thinking level (null: off); side calls never think harder than this.
+/** The chat's thinking level (null: off); side calls never think harder than this. */
 const CHAT_THINKING =
   process.env.JARVIS_THINKING === 'off' ? null : process.env.JARVIS_THINKING || 'low';
 // How hard a model thinks: the effort set for its slot (the default, a heavy job, a backup), within what it supports.
+/** The thinking levels a provider and model support. */
 const levelsOf = (provider, model) => {
   try {
     return [...getSupportedThinkingLevels(provider, model)];
@@ -2031,6 +2195,7 @@ const levelsOf = (provider, model) => {
     return [];
   }
 };
+/** The thinking level for a slot, within what the model supports. */
 function thinkingFor(slot, provider, model) {
   const m = getModel(model);
   if (!m?.supportsThinking) return undefined;
@@ -2041,6 +2206,7 @@ function thinkingFor(slot, provider, model) {
     return setting === 'off' ? undefined : ((setting || CHAT_THINKING) ?? undefined);
   return resolveEffort(setting, supported, CHAT_THINKING) ?? undefined;
 }
+/** Builds the chat agent from the session, on the Claude Code or the API route. */
 function makeAgent(cc) {
   const m = getModel(config.model);
   controller = new AbortController();
@@ -2099,10 +2265,12 @@ function makeAgent(cc) {
     baseUrl: credsBaseUrl,
   });
 }
+/** The base URL of the credentials the chat agent uses. */
 let credsBaseUrl;
 
-// One run at a time: a new request waits for (or interrupts) the current one. Folding waits until none is left.
+/** One run at a time: a new request waits for (or interrupts) the current one. Folding waits until none is left. */
 let queued = 0;
+/** Queues a request to run after the current one, or interrupts it. */
 function enqueue(
   text,
   {
@@ -2124,9 +2292,10 @@ function enqueue(
     });
   return running;
 }
-// The welcome tour: job tickets for what it can do and a medal for their goal, spoken when replies are.
+/** The welcome tour: job tickets for what it can do and a medal for their goal, spoken when replies are. */
 let tourPending = null,
   tours = 0;
+/** Plays the welcome tour's drawing, spoken when replies are. */
 async function playTour() {
   const t = tourPending;
   if (!t || busy) return;
@@ -2148,8 +2317,10 @@ async function playTour() {
 // The setup guide's showcase: a fixed drawing of what it can do, while the guide steps aside. The guide follows
 // along (each beat as it starts, done when drawn) and comes back once every card is gone: faded 2.5 s after the end,
 // closed, cleared with Esc, or the screen changed.
+/** The setup guide's showcase drawing in progress, and how many have run. */
 let showcase = null,
   showcases = 0;
+/** Shows the guide's fixed drawing of what Sidekick can do, while the guide steps aside. */
 async function playShowcase() {
   if (busy) return ob({ kind: 'showcase', phase: 'failed' });
   endShowcase(null);
@@ -2167,7 +2338,7 @@ async function playShowcase() {
     voice?.end();
   }
 }
-// Ended before it was all drawn (Esc, leaving the step): its voice stops with it.
+/** Ended before it was all drawn (Esc, leaving the step): its voice stops with it. */
 function endShowcase(phase) {
   const s = showcase;
   if (!s) return;
@@ -2176,6 +2347,7 @@ function endShowcase(phase) {
   if (phase === 'gone' && !s.drawn) speech.stop();
   if (phase) ob({ kind: 'showcase', phase });
 }
+/** The showcase finished drawing: tells the guide and watches for its ink going away. */
 function showcaseDrawn() {
   ob({ kind: 'showcase', phase: 'done' });
   const s = showcase;
@@ -2184,7 +2356,7 @@ function showcaseDrawn() {
     if (!ink.describe()) endShowcase('gone');
   }, 400);
 }
-// Its web card's site icons, fetched when the step opens (they're cached), so the first card isn't held up by them.
+/** Its web card's site icons, fetched when the step opens (they're cached), so the first card isn't held up by them. */
 function warmShowcase() {
   for (const b of showcaseBeats(userName))
     for (const m of b.marks)
@@ -2192,12 +2364,13 @@ function warmShowcase() {
         if (checkDrawAction({ kind: 'favicon', url: s.url }).level === SAFE)
           faviconFor(s.url).catch(() => {});
 }
+/** Ends the showcase and clears its drawing. */
 function stopShowcase() {
   if (!showcase) return;
   endShowcase('gone');
   ink.clear();
 }
-// A next-step button on a drawing: ask sends its words as a new request; open and copy are checked again first.
+/** A next-step button on a drawing: ask sends its words as a new request; open and copy are checked again first. */
 function onInkButton(part) {
   const a = ink.button(part);
   if (!a) return;
@@ -2209,13 +2382,16 @@ function onInkButton(part) {
 }
 // A quiz answered on screen: how it went rides along with their next message (within half an hour), so the model
 // hears the score without a round trip for every click.
+/** The quiz answered on screen, to ride along with their next message. */
 let quizDone = null;
+/** Records a quiz's result to attach to their next message. */
 function onQuizDone(part, picks) {
   const note = ink.quizDone(part, picks);
   if (!note) return;
   quizDone = { note, at: Date.now() };
   logLine('quiz_done', { part });
 }
+/** Takes the quiz's note if it's still recent (within half an hour), clearing it. */
 const takeQuizNote = () => {
   const q = quizDone;
   quizDone = null;
@@ -2224,7 +2400,9 @@ const takeQuizNote = () => {
 // A drawn list changed on its card (#115): a tick is kept as it is; adding or editing an item asks for the words in
 // the ask field (an edit starts from the item's words), then the card gets the new items. What changed rides along
 // with the next message, like a quiz's score.
+/** Whether an add or edit on a drawn list is asking for its words right now. */
 let listAsking = false;
+/** Handles a change on a drawn list's card: a tick, or an add or edit asked for in the ask field. */
 async function onListCard(part, m) {
   const op = String(m.op ?? '');
   if (op === 'tick') {
@@ -2257,7 +2435,7 @@ async function onListCard(part, m) {
   ui({ kind: 'agent', e: { type: 'list_items', part, items } });
   logLine('list_card', { part, op });
 }
-// Every way a request is cancelled is logged with what did it, so a reply that never came can be traced.
+/** Every way a request is cancelled is logged with what did it, so a reply that never came can be traced. */
 function interruptQuietly(by) {
   if (busy) {
     quiet = true;
@@ -2266,7 +2444,7 @@ function interruptQuietly(by) {
   }
 }
 
-// The live block is per-call state, not conversation: never save it.
+/** The live block is per-call state, not conversation: never save it. */
 const withoutLive = (msgs) =>
   msgs.map((m) => {
     if (m.role !== 'user') return m;
@@ -2281,6 +2459,7 @@ const withoutLive = (msgs) =>
       ),
     };
   });
+/** Saves the conversation to disk, live blocks stripped, applying a pending fold if one waits. */
 const syncSession = () => {
   if (!session || !agent) return;
   session.messages = forDisk(withoutLive(agent.getMessages()));
@@ -2293,9 +2472,12 @@ const syncSession = () => {
 // After a finished request, with nothing queued and no intro chat on: if the last model call's real input (from
 // usage) passed 75 % of the request budget, older turns are summarised in the background and replaced by the
 // summary, raw turns archived locally. fitContext's hard trim and the overflow retry stay as safety nets.
+/** The newest model call's token counts, for deciding when to fold. */
 let lastInput = null; // { session, tokens, measured } from the newest model call
+/** The fold in progress, and the one waiting to be applied to the session. */
 let compacting = null,
   pendingFold = null;
+/** Folds older turns into a summary in the background when the last call went past the trigger. */
 function maybeCompact() {
   if (compacting || intro || busy || queued || !session?.messages.length || !config.model) return;
   const tokens = lastInput?.session === session.id ? lastInput.tokens : 0;
@@ -2352,6 +2534,7 @@ function maybeCompact() {
     compacting = null;
   });
 }
+/** Applies the pending fold to the session and archives the folded turns. */
 function applyPendingFold() {
   const f = pendingFold;
   pendingFold = null;
@@ -2382,6 +2565,7 @@ function applyPendingFold() {
 
 // ---------- the memory pass ----------
 // Facts come only from here: what the fold call returns, and a pass over a conversation as it ends.
+/** The chat's provider, model and route for side calls like the memory and fold passes. */
 async function sideRoute() {
   return {
     provider: config.provider,
@@ -2392,6 +2576,7 @@ async function sideRoute() {
     chatThinking: CHAT_THINKING,
   };
 }
+/** Saves the learned facts, replacing the ones they supersede. */
 async function learnFacts(facts) {
   const added = [];
   for (const f of facts) {
@@ -2403,6 +2588,7 @@ async function learnFacts(facts) {
 }
 // s: a Classic session, or a Live call's { id: 'live', messages } (livecall's onEnd). One pass at a time
 // (memoryQueue): a Live call's and a Classic conversation's never forget or add the same fact twice.
+/** Runs memory passes one at a time, so no fact is learned or forgotten twice. */
 const memoryQueue = oneAtATime();
 /** Runs one memory pass for a session, queued so only one runs at a time. */
 const memoryPass = (s, why) => memoryQueue(() => memoryPassNow(s, why));
@@ -2444,6 +2630,7 @@ async function memoryPassNow(s, why) {
 // ---------- the skill pass ----------
 // A request that took 5+ tools and worked may teach a skill (brain.mjs). It waits for their next message (or a few
 // quiet minutes): if that says it was wrong, nothing is learned. Kept skills show in the panel's Recent list.
+/** The skill pass waiting for a quiet moment, and its timer. */
 let pendingLearn = null;
 /** Queues a skill pass for a request that used several tools, to run after a quiet wait. */
 function queueLearn(messages, used) {
@@ -2516,11 +2703,14 @@ function freshSession(why) {
   return why && old?.messages.length ? memoryPass(old, why) : Promise.resolve([]);
 }
 
+/** When each tool call started, for the activity log. */
 const toolT = new Map(); // tool call id → start time, for the activity log
+/** Each tool call's name, which its end event doesn't carry. */
 const toolNames = new Map(); // tool call id → tool name (tool_call_end doesn't carry it)
 
 // Activity log: ~/Jarvis/Data/logs/YYYY-MM-DD.log, one line per event, kept 7 days. What Sidekick did and how it
 // went (tools, steps, timings, errors), for working out what went wrong. Typed text is reduced to its length.
+/** Where the day-by-day activity log files live. */
 const LOG_DIR = path.join(DATA_DIR, 'logs');
 /** Appends one event line to the day's activity log, for working out what went wrong. */
 const logLine = (kind, data) => {
@@ -2535,6 +2725,7 @@ const logLine = (kind, data) => {
 // ---------- problems ----------
 // Every error someone sees is worded by errors.mjs: one short line. The raw error goes to the log (scrubbed) and is
 // kept as the last problem, which Copy details in the guide and the panel puts on the clipboard.
+/** The last problem seen, for Copy details in the guide and the panel. */
 let lastProblem = null;
 /** Words an error into one short line, logs the raw one and keeps it as the last problem. */
 function problem(area, err, ctx = {}) {
@@ -2548,6 +2739,7 @@ function problem(area, err, ctx = {}) {
 const aloud = (p) => (p.where === 'model' ? `${p.text} Open the Model page in ${PANEL}.` : p.text);
 /** The problem's code and copy fields, to attach to a panel or guide message. */
 const linked = (p) => ({ code: p.code, copy: p.copy });
+/** This computer as one line: OS, version and architecture. */
 const OS_LINE = `${MAC ? `macOS ${macVersion}` : LINUX ? distro || 'Linux' : `${os.type()} ${os.release()}`} (${process.platform} ${os.arch()})`;
 /** from: 'panel' or the setup guide, whichever asked; it hears how the copy went. */
 async function copyProblem(from) {
@@ -2571,6 +2763,7 @@ async function pruneLogs() {
     if (f.endsWith('.log') && t && t < cutoff) fs.unlink(path.join(LOG_DIR, f)).catch(() => {});
   }
 }
+/** The original console.error, kept for the wrapper below. */
 const consoleError = console.error.bind(console);
 console.error = (...a) => {
   consoleError(...a);
@@ -2590,8 +2783,9 @@ process.on('uncaughtException', (e, origin) => {
   // A sync throw leaves state unknown; exit after the log line lands so the app restarts us cleanly.
   setTimeout(() => process.exit(1), 200);
 });
-// One line per request in ~/Jarvis/Data/usage.jsonl: token counts and timings only, never what was said.
+/** One line per request in ~/Jarvis/Data/usage.jsonl: token counts and timings only, never what was said. */
 const USAGE_FILE = path.join(DATA_DIR, 'usage.jsonl');
+/** Today's request and token counts, reset when the day changes. */
 const usageToday = { day: '', requests: 0, tokens: 0 };
 /** Appends one request's token and timing counts to the usage log. */
 function logUsage(rec) {
@@ -2619,6 +2813,7 @@ async function pruneUsage() {
     await fs.rename(tmp, USAGE_FILE);
   } catch {}
 }
+/** The reply being built up, and whether the last request failed. */
 let lastReply = '',
   lastFailed = false;
 /** The agent for the next request, made or rebuilt if needed: null when ready, else what to tell the user. */
@@ -2686,7 +2881,7 @@ function warmUp() {
     })
     .catch(() => {});
 }
-// The front window, looked up when the talk keys are let go: the words take a moment more to arrive.
+/** The front window, looked up when the talk keys are let go: the words take a moment more to arrive. */
 let frontSoon = null;
 /**
  * The front window for a request, waited for at most 150 ms: a slow helper never holds the request up (it goes
@@ -2706,10 +2901,11 @@ const frontWithin = (p) =>
       },
     );
   });
-// Auto-listen: the turn whose reply ended on a question, until the overlay says it's been typed out and said.
+/** Auto-listen: the turn whose reply ended on a question, until the overlay says it's been typed out and said. */
 let autoTurn = null;
 // Wake word: the voice helper doesn't listen for "Hey Jarvis" while a reply runs, until the overlay says it's been
 // typed out and said (reply_said), so Jarvis can't wake itself. Let go after a while in case that never comes.
+/** Whether the wake word is held off while a reply runs, and the timer that lets it go. */
 let wakeHeld = false,
   wakeHoldTimer = null;
 /** Holds the wake word off while a reply runs, letting go after a while in case it never finishes. */
@@ -2728,9 +2924,11 @@ const autoListenOn = () =>
   VOICE_OK && !!config.voice && !!config.autoListen && voiceReady() && !intro;
 // The agents' news waits for a quiet moment (desk.tick): nothing running or queued, not listening, the last reply
 // typed out and said (reply_said, or 90 s), no field open, and none of that changing for 1.5 s.
+/** Speech state for the news gates: speaking now, a reply still pending saying, and its cap timer. */
 let voiceBusy = false,
   saidPending = false,
   saidCap = null;
+/** The agents' news desk: waits for a quiet moment, then passes the news on. */
 const desk = newsDesk({
   gates: () => ({
     busy,
@@ -2755,6 +2953,7 @@ const desk = newsDesk({
   say: (text, mood) => say(text, mood),
   signedIn: () => signedIn.size > 0 && [...signedIn.values()].some(Boolean),
 });
+/** Nudges the news desk to check its gates again after something changed. */
 const stir = desk.stir;
 /**
  * Live mode (livecall.mjs): a tap of the talk chord opens a Gemini Live call with this same prompt and these same
@@ -2764,6 +2963,7 @@ const liveSystem = () => {
   const l = livePrompt('', { live: true });
   return `${system()}\n\n${l.turn}\n${l.memory}`;
 };
+/** Runs Live calls with the same prompt, tools and voice as the chat. */
 const liveCall = createLiveCall({
   makeBrain: async (emit) => {
     const [key] = await voiceKey('gemini').catch(() => [null]);
@@ -3294,14 +3494,18 @@ async function prompt(
     });
   }
 }
+/** How long the AI may stop answering before the request is given up on. */
 const STALL_MS = 120_000;
 /** The line said when the AI stops answering for two minutes and the request is given up on. */
 const stallMessage = () =>
   `${PROVIDER_LABELS[config.provider] ?? 'The AI'} stopped answering for two minutes, so I gave up on that one. Ask me again?`;
 
 // ---------- asking the user (input bubble in the overlay) ----------
+/** The question number, used as each ask's id. */
 let askSeq = 0;
+/** The questions waiting for an answer, by their id. */
 const pending = new Map();
+/** The one-at-a-time wrapper around the ask bubble, made on first use. */
 let askQueued = null;
 /** Asks the user a question in the overlay's input bubble, one at a time. */
 function ask(opts, signal) {
@@ -3334,6 +3538,7 @@ function showAsk(opts, signal) {
 // ---------- logins ----------
 // One sign-in at a time; starting another (or cancelling from the guide) supersedes the current one and stops it
 // for real (its signal: ChatGPT's frees the callback port at once). The guide names each attempt.
+/** The sign-in in progress, its status, attempt number and run handle. */
 let loggingIn = null,
   loginStatus = '',
   loginSeq = 0,
@@ -3688,6 +3893,7 @@ async function removeVoiceKey(id = tts().id) {
 
 // A key for Fish Audio or Gemini: checked, saved, and that service is then the one that speaks.
 // note(text, bad, problem): typed into the panel or the setup guide, so how it went shows there too, next to the field.
+/** Where a voice key is saved on this platform. */
 const KEY_STORE = MAC ? 'Keychain' : LINUX ? 'keyring' : '';
 /** Adds and checks a Fish Audio or Gemini API key, saves it, and makes that service speak. */
 async function voiceKeyLogin({
@@ -3772,6 +3978,7 @@ async function voiceKeyLogin({
 // ---------- updates ----------
 // Open at Login (Rust: login_item()). On by default the first time an installed copy runs; after that the
 // real setting wins, so switching it off in System Settings or Task Manager sticks.
+/** The Open-at-Login status: supported, on, and whether it was asked. */
 const login = { supported: false, on: false, asked: false };
 /** Applies the Open-at-Login status from the shell and defaults it on for a first run. */
 function onLoginStatus(m) {
@@ -3802,6 +4009,7 @@ function setLogin(on) {
 
 // The app checks the signed feed and installs (Rust: update()); this side decides what to say and offers the menu item.
 // page: this copy can't replace itself (Linux, installed from a .deb or .rpm), so "install" opens the download page.
+/** The app's update state: what's available, what was told, and the manual, installing and checking flags. */
 const update = {
   available: null,
   told: null,
@@ -3966,6 +4174,7 @@ async function focusTick() {
 // ---------- memory sync (sync.mjs) ----------
 // With a sync folder set: a pass every minute, and a few seconds after a change here. A pass merges the other
 // computers' files into memory (only if nothing changed here meanwhile) and writes this computer's file.
+/** Where the memory sync state lives. */
 const SYNC_STATE = path.join(STORE_DIR, 'sync-state.json');
 /** Schedules a memory-sync pass a few seconds after a local change (if a sync folder is set). */
 function syncSoon() {
@@ -4068,7 +4277,9 @@ if (config.syncDir) setTimeout(() => syncPass(), 5000);
 // While a game fills the screen, Jarvis and its cards move to a panel at the screen's edge. macOS already knows when
 // a fullscreen game is in front (fullscreen.rs), so the overlay only needs the setting from here. On Windows, the front
 // window's bounds go to the overlay every few seconds (from the hands helper; nothing kept or logged). Not on Linux.
+/** Whether a game-mode tick is running, so ticks don't overlap. */
 let gameTicking = false;
+/** Whether this is Windows. */
 const WIN = process.platform === 'win32';
 /** Sends the front window's bounds to the overlay so game mode can move Jarvis to the edge. */
 async function gameModeTick() {
@@ -4305,6 +4516,7 @@ function menu() {
 // ---------- panel ----------
 // The panel that opens from the menu bar or tray icon: what's going on, memory and settings. It asks for the
 // state when it opens and gets it again after each change, at most once per tick, only while it's open.
+/** Whether the panel is open, a refresh queued, and when it last refreshed. */
 let panelOpen = false,
   panelQueued = false,
   panelAt = 0;
@@ -4320,7 +4532,7 @@ function panel() {
     }
   });
 }
-// Opens the panel on a page (the one-time tab rides on its next state).
+/** Opens the panel on a page (the one-time tab rides on its next state). */
 let panelTab = null;
 /** Opens the panel on the given page, showing it and refreshing if it is already open. */
 function openPanel(tab) {
@@ -4666,7 +4878,7 @@ function panelState() {
   };
 }
 
-// The languages talking can be recognised in (macOS). 'auto' follows the Mac's own language list.
+/** The languages talking can be recognised in (macOS). 'auto' follows the Mac's own language list. */
 const SPEECH_LANGS = [
   'auto',
   'en-US',
@@ -4684,6 +4896,7 @@ const SPEECH_LANGS = [
 ];
 /** The speech language to recognise, or 'auto' to follow the Mac's language list. */
 const speechLangId = () => (SPEECH_LANGS.includes(config.speechLang) ? config.speechLang : 'auto');
+/** What the voice helper settled on for the language: id, engine and online. */
 let langInfo = null; // what the voice helper settled on for it: { id, engine, online }
 /**
  * Live mode on the Mac runs the helper even with Classic talking off: a call needs its chord and its mic, not the
@@ -4707,7 +4920,7 @@ const voiceConfig = () => {
   send({ type: 'pill', on: notchMode() === 'off' });
 };
 
-// Progress goes to the setup guide often and to the tray menu now and then.
+/** Progress goes to the setup guide often and to the tray menu now and then. */
 let modelShownAt = 0,
   modelMenuAt = 0;
 /** Reports voice-model download progress to the setup guide and tray menu, throttled. */
@@ -4771,8 +4984,9 @@ const startVoiceDownload = () => {
   );
   getVoiceModel();
 };
+/** The macOS privacy panes the microphone and speech settings live on. */
 const PRIVACY = { microphone: 'Privacy_Microphone', speech: 'Privacy_SpeechRecognition' };
-// The mics the voice helper last listed (asked whenever the panel opens), and the pick sent to it ('' is automatic).
+/** The mics the voice helper last listed (asked whenever the panel opens), and the pick sent to it ('' is automatic). */
 let mics = { list: [], auto: '' };
 /** Sends the chosen microphone (or automatic) to the voice helper. */
 const micPick = () => send({ type: 'voice_mic', id: config.mic ?? '' });
@@ -4878,8 +5092,9 @@ async function onCli(action) {
   send({ type: 'talk_toggle' });
 }
 
-// Things only the shell can do, asked for with an id and answered with the same id (screenshot_done, clipboard_done).
+/** Things only the shell can do, asked for with an id and answered with the same id (screenshot_done, clipboard_done). */
 const shellCalls = new Map();
+/** Numbers the shell calls, so answers match their ask. */
 let shellId = 0;
 /** Asks the shell to do something only it can, waiting for the answer that carries the same id. */
 function shellCall(msg, timeout = 90_000) {
@@ -4908,6 +5123,7 @@ function shellAnswer(m) {
 // Type to ask: a text field beside the cursor (bar: the overlay's ask-bar.js), from the Ask button, the tray,
 // jarvis --ask, or a tap of the typing shortcut. That tap opens it, or closes it when it's open, and what's sent
 // from it interrupts a reply that's still running, as talking over it does.
+/** The type-to-ask bar's controller while it's open, or null. */
 let barAsk = null;
 /** Opens the type-to-ask bar beside the cursor and sends what is typed, interrupting a running reply. */
 async function typeToAsk({ interrupt = false, value = '' } = {}) {
@@ -5423,7 +5639,7 @@ async function onMenu(id, via) {
 }
 
 // ---------- area snap (⌃⌥A) ----------
-// The next question (typed in the bubble, or spoken with the talk keys) is sent with the picture.
+/** The next question (typed in the bubble, or spoken with the talk keys) is sent with the picture. */
 let snap = null;
 /** Captures a circled screen area and sends it with the next question, or into an open Live call. */
 async function areaSnap() {
@@ -5452,6 +5668,7 @@ async function areaSnap() {
     fs.unlink(file).catch(() => {});
   }
 }
+/** Whether an area snap is being captured right now. */
 let snapping = false;
 /**
  * Snap, then just talk: start listening straight away (hands-free, ends when you pause). Whatever is heard goes out
@@ -5528,7 +5745,9 @@ function takeSnap() {
 // ---------- getting to know them (a step of the setup guide, or the guide opened from the menu) ----------
 // Jarvis asks in the guide window; they type or hold the talk keys (the guide gets the words and sends them
 // here). The chat is its own conversation; when it ends, a memory pass over it saves what it learned as facts.
+/** The facts that existed before the chat, so the end can show only what it learned. */
 let introKnown = new Set(); // facts that existed before the chat, so the end can show only what it learned
+/** The conversation the intro chat interrupted, carried on afterwards. */
 let beforeIntro = null; // the conversation the chat interrupted: it carries on afterwards
 /** The facts the getting-to-know-them chat learned (those added since it began). */
 const introFacts = () =>
@@ -5705,6 +5924,7 @@ function obBrain(m) {
 
 // Desktop, Documents and Downloads are protected on macOS. The first read shows the system prompt
 // (one per folder), so it only happens when the user presses Allow; after that, reads just check.
+/** The folders macOS protects, checked for read access. */
 const FOLDERS = ['Desktop', 'Documents', 'Downloads'];
 /** Reports whether Desktop, Documents and Downloads are readable (macOS prompts on the first read). */
 async function filesStatus(request) {
@@ -5726,6 +5946,7 @@ async function filesStatus(request) {
   return out;
 }
 
+/** The shortcut picks before a guide change, used to put one back. */
 let keysBefore = null;
 /** Handles every message from the setup guide window, from steps to keys to logins. */
 async function onGuide(m) {
@@ -5857,13 +6078,20 @@ async function onGuide(m) {
 }
 
 // The LAN server behind the panel's "Allow phone connection" toggle (lancontrol.mjs): the pairing
-// token lives in the data dir, and the mobile web UI is served from showcase/mobileweb. The bundled
-// build sets JARVIS_MOBILEWEB to wherever its static files end up.
+// token lives in the data dir. The mobile web UI folder, in order of preference: an explicit
+// JARVIS_MOBILEWEB, the "mobileweb" folder bundled beside this file (build.sh copies it into
+// sidecar/dist), then the source-tree showcase/mobileweb.
+/** The mobile web UI folder to serve, in order of preference. */
+const mobileWebDir =
+  [
+    process.env.JARVIS_MOBILEWEB,
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'mobileweb'),
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../mobileweb'),
+  ].find((dir) => dir && existsSync(dir)) ?? null;
+/** The LAN server behind the panel's phone-connection toggle. */
 const lanCtl = lanControl({
   dataDir: DATA_DIR,
-  webDir:
-    process.env.JARVIS_MOBILEWEB ||
-    path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../mobileweb'),
+  webDir: mobileWebDir,
   version: VERSION,
   log: (line) => console.error(line),
 });
@@ -6207,6 +6435,7 @@ function reminderRetry() {
 }
 // Sleeps until the next due reminder (to the second), not a once-a-minute poll. A long sleep is capped
 // so clock changes and sleep/wake are picked up; anything due while busy fires as soon as it's free.
+/** The timer sleeping until the next due reminder. */
 let reminderTimer = null;
 /** Sleeps until the next due reminder, capped at a minute to catch sleep and clock changes. */
 function scheduleReminders() {
