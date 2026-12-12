@@ -1,0 +1,189 @@
+// Fetch wrapper for the desktop LAN server API.
+// - base: same origin + /api (overridable for tests / alternate mounts)
+// - Bearer token from an injected storage (sessionStorage in the browser)
+// - JSON error normalization: every failure becomes { code, message, status }
+// - extractTokenFromHash is PURE (no DOM) so it can be unit-tested in node.
+
+export const TOKEN_STORAGE_KEY = 'hermes.mobile.token';
+
+/**
+ * PURE: pull a pairing token out of a location hash and return what remains.
+ * Accepts a fragment containing a token parameter (with or without a leading
+ * route segment), a bare parameter string, or a full URL.
+ * Returns { token, hash } where hash is the input with the token fragment
+ * removed (and '#' preserved when the rest is empty). Never throws.
+ */
+export function extractTokenFromHash(input) {
+  const raw = String(input ?? '');
+  if (!raw) return { token: null, hash: '' };
+  // Tolerate full URLs: keep only the fragment part.
+  const hashPart = raw.includes('#')
+    ? raw.slice(raw.indexOf('#') + 1)
+    : raw.startsWith('?')
+      ? ''
+      : raw;
+  const segments = hashPart.split('#');
+  let token = null;
+  const kept = [];
+  for (const seg of segments) {
+    const m = /(^|&)token=[^&]*/.exec(seg);
+    if (m) {
+      if (token == null) {
+        const val = m[0].slice(m[1].length + 'token='.length);
+        if (val !== '') {
+          try {
+            token = decodeURIComponent(val);
+          } catch {
+            token = val;
+          }
+        }
+      }
+      // Drop this token=... occurrence, keep any sibling params in the segment.
+      const cleaned = seg.slice(0, m.index).replace(/&$/, '');
+      const after = seg.slice(m.index + m[0].length).replace(/^&/, '');
+      const rebuilt = [cleaned, after].filter(Boolean).join('&');
+      if (rebuilt) kept.push(rebuilt);
+    } else if (seg) {
+      kept.push(seg);
+    }
+  }
+  const hash = kept.length > 0 ? `#${kept.join('#')}` : '';
+  return { token: token && token !== '' ? token : null, hash };
+}
+
+/** Default storage: browser sessionStorage, degrading to an in-memory map. */
+export function defaultStorage() {
+  try {
+    const probe = '__hermes_probe__';
+    window.sessionStorage.setItem(probe, '1');
+    window.sessionStorage.removeItem(probe);
+    return window.sessionStorage;
+  } catch {
+    const map = new Map();
+    return {
+      getItem: (k) => (map.has(k) ? map.get(k) : null),
+      setItem: (k, v) => map.set(k, String(v)),
+      removeItem: (k) => map.delete(k),
+    };
+  }
+}
+
+/**
+ * Create the API client.
+ * @param {object} opts
+ * @param {function} [opts.fetchImpl] injectable fetch (defaults to global fetch)
+ * @param {object} [opts.storage]    injectable { getItem, setItem, removeItem }
+ * @param {string} [opts.base]       API base (defaults to '<origin>/api')
+ * @param {string} [opts.origin]     origin for default base (defaults to location.origin)
+ */
+export function createApi({ fetchImpl = null, storage = null, base = null, origin = null } = {}) {
+  const doFetch = fetchImpl ?? ((...args) => globalThis.fetch(...args));
+  const store = storage ?? defaultStorage();
+  const apiBase =
+    base ??
+    `${origin ?? (typeof location !== 'undefined' ? location.origin : 'http://localhost')}/api`;
+
+  function getToken() {
+    try {
+      const t = store.getItem(TOKEN_STORAGE_KEY);
+      return t == null || t === '' ? null : t;
+    } catch {
+      return null;
+    }
+  }
+
+  function setToken(token) {
+    try {
+      if (token == null || token === '') store.removeItem(TOKEN_STORAGE_KEY);
+      else store.setItem(TOKEN_STORAGE_KEY, String(token));
+    } catch {
+      /* storage unavailable: token simply won't persist */
+    }
+  }
+
+  /**
+   * GET json. Resolves with parsed body on 2xx.
+   * Rejects with Error carrying { code, message, status } on any failure:
+   *   - HTTP error with JSON { error: { code, message } } -> that code/message
+   *   - HTTP error without usable JSON                  -> http_<status>
+   *   - network/abort/timeout                           -> 'network'
+   *   - 2xx with unparseable body                       -> 'bad_response'
+   */
+  async function request(path, { signal } = {}) {
+    const url = `${apiBase}${path.startsWith('/') ? path : `/${path}`}`;
+    const headers = { Accept: 'application/json' };
+    const token = getToken();
+    if (token != null) headers.Authorization = `Bearer ${token}`;
+
+    let res;
+    try {
+      res = await doFetch(url, { headers, signal });
+    } catch (err) {
+      if (err != null && err.name === 'AbortError') throw abortError();
+      const e = new Error('Could not reach the desktop server.');
+      e.code = 'network';
+      e.status = 0;
+      throw e;
+    }
+
+    let body = null;
+    const text = await res.text().catch(() => '');
+    if (text) {
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = null;
+      }
+    }
+
+    if (!res.ok) {
+      const serverError =
+        body != null && typeof body === 'object' && body.error != null ? body.error : null;
+      const e = new Error(
+        serverError != null && serverError.message != null
+          ? String(serverError.message)
+          : `Request failed (${res.status}).`,
+      );
+      e.code =
+        serverError != null && serverError.code != null
+          ? String(serverError.code)
+          : `http_${res.status}`;
+      e.status = res.status;
+      throw e;
+    }
+    if (body == null) {
+      const e = new Error('Server returned an unreadable response.');
+      e.code = 'bad_response';
+      e.status = res.status;
+      throw e;
+    }
+    return body;
+  }
+
+  function abortError() {
+    const e = new Error('Request aborted.');
+    e.code = 'aborted';
+    e.status = 0;
+    e.name = 'AbortError';
+    return e;
+  }
+
+  // Endpoint helpers — each mirrors one route of the LAN server contract.
+  return {
+    getToken,
+    setToken,
+    status: () => request('/status'),
+    profiles: () => request('/hermes/profiles'),
+    profile: (name) => request(`/hermes/profiles/${encodeURIComponent(String(name))}`),
+    sessions: ({ limit, source } = {}) => {
+      const params = new URLSearchParams();
+      if (limit != null) params.set('limit', String(limit));
+      if (source != null && source !== '') params.set('source', String(source));
+      const qs = params.toString();
+      return request(`/hermes/sessions${qs ? `?${qs}` : ''}`);
+    },
+    session: (id) => request(`/hermes/sessions/${encodeURIComponent(String(id))}`),
+    cron: () => request('/hermes/cron?all=1'),
+    cronJob: (id) => request(`/hermes/cron/${encodeURIComponent(String(id))}`),
+  };
+}
