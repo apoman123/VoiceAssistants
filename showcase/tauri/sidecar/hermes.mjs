@@ -322,17 +322,25 @@ export async function profileInfo(name, { env, run = runHermes } = {}) {
 }
 
 /** Recent sessions (title, workspace, last active, id), newest first as the CLI lists them. */
-export async function listSessions({ limit = 20, source, env, run = runHermes } = {}) {
-  const args = ['sessions', 'list', '--limit', String(limit)];
+export async function listSessions({ limit = 20, source, profile, env, run = runHermes } = {}) {
+  const args = [...(profile ? ['-p', profile] : []), 'sessions', 'list', '--limit', String(limit)];
   if (source) args.push('--source', source);
   return parseSessionsList(await run(args, { env }));
 }
 
 /** One session's metadata and full transcript (the UI slices what it renders; exports are not truncated). */
-export async function exportSession(id, { env, run = runHermes } = {}) {
-  return parseExport(
-    await run(['sessions', 'export', '--session-id', id, '--format', 'jsonl', '-'], { env }),
-  );
+export async function exportSession(id, { profile, env, run = runHermes } = {}) {
+  const args = [
+    ...(profile ? ['-p', profile] : []),
+    'sessions',
+    'export',
+    '--session-id',
+    id,
+    '--format',
+    'jsonl',
+    '-',
+  ];
+  return parseExport(await run(args, { env }));
 }
 
 /** Scheduled jobs for one profile (`-p` when named; the CLI's active profile otherwise). */

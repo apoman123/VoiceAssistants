@@ -1,0 +1,187 @@
+// The panel console protocol: hermes_console messages map onto hermes.mjs calls (with -p profile
+// forwarding), answers come back as panel envelopes carrying an echo, and CLI failures become typed
+// error states instead of throws. Fixtures mirror the shapes test/hermes.test.mjs pins. Run: npm test
+import assert from 'node:assert/strict';
+import { HermesCliError } from '../hermes.mjs';
+import { handleHermesConsole } from '../hermesconsole.mjs';
+
+// ---------- fixtures ----------
+const PROFILE_LIST = [
+  ' Profile          Model                        Gateway      Alias        Distribution',
+  ' ───────────────    ───────────────────────────    ───────────    ───────────    ────────────────────',
+  '  default         orcarouter/Qwen3.8-27B-Unc   running      —            —',
+  ' ◆edith           Qwen4-35B-A3B                running      edith        —',
+].join('\n');
+const SESSIONS = [
+  'Title                        Workspace          Last Active   ID',
+  '────────────────────────────────────────────────────────────────────────────',
+  'Fixture session              —                  5m ago        local-abc',
+].join('\n');
+const EXPORT_LINE = JSON.stringify({
+  id: 'local-abc',
+  title: 'Fixture session',
+  source: 'local',
+  profile_name: 'edith',
+  message_count: 2,
+  messages: [
+    { role: 'user', content: 'hello', timestamp: '2026-12-01T00:00:01' },
+    { role: 'assistant', content: [{ text: 'part one ' }, { text: 'part two' }] },
+  ],
+});
+const CRON_LIST = [
+  '┌─────────────────────────────────────────────────────────────────────────┐',
+  '│                        Scheduled Jobs (profile: joseph)                 │',
+  '└─────────────────────────────────────────────────────────────────────────┘',
+  '',
+  '  07405a338531 [active]',
+  '    Name:      Fixture job',
+  '    Schedule:  0 9 * * *',
+  '    Last run:  2026-12-12T09:00:00+08:00  ok',
+].join('\n');
+const RUNS = [
+  '4642de9e518c4852b0d1c03a07a8321c  failed     job=07405a338531  source=builtin  2026-12-12T09:00:00+08:00',
+  '    interrupted',
+].join('\n');
+const STATUS = [
+  '  Scheduler host: the host gateway (PID 18520) serving profiles default, edith',
+  '✓ Gateway is running — cron jobs will fire automatically',
+  '  PID: 18520',
+  '  Ticker heartbeat: 19s ago',
+  '  No active jobs',
+].join('\n');
+
+/** A fixture runner: records args, answers from the fixtures, or fails on a marked command. */
+const makeRun = (calls, fail) => async (args) => {
+  calls.push(args);
+  const key = args.join(' ');
+  if (fail && key.includes(fail)) throw new HermesCliError('hermes_failed', `CLI failed on ${key}`);
+  if (key === '--version') return 'Hermes Agent v0.23.0 · stable';
+  if (args.includes('profile') && args.includes('list')) return PROFILE_LIST;
+  if (args.includes('sessions') && args.includes('list')) return SESSIONS;
+  if (args.includes('sessions') && args.includes('export')) return EXPORT_LINE;
+  if (args.includes('cron') && args.includes('list')) return CRON_LIST;
+  if (args.includes('cron') && args.includes('runs')) return RUNS;
+  if (args.includes('cron') && args.includes('status')) return STATUS;
+  throw new HermesCliError('hermes_failed', `unexpected hermes command: ${key}`);
+};
+
+/** One request as { msg, opts }; the handler never throws, so every answer is an envelope. */
+const ask = async (msg, calls, fail) =>
+  handleHermesConsole(msg, { hermes: { env: {}, run: makeRun(calls, fail) } });
+
+// ---------- profiles ----------
+{
+  const calls = [];
+  const res = await ask({ view: 'profiles' }, calls);
+  assert.equal(res.type, 'panel');
+  assert.equal(res.msg.kind, 'hermes');
+  assert.equal(res.msg.view, 'profiles');
+  assert.deepEqual(res.msg.echo, {});
+  assert.equal(res.msg.profiles.length, 2);
+  assert.equal(res.msg.profiles[1].name, 'edith');
+  assert.equal(res.msg.profiles[1].current, true);
+  assert.deepEqual(calls[0], ['profile', 'list']);
+}
+
+// ---------- sessions: default limit, profile forwarding, echo ----------
+{
+  const calls = [];
+  const res = await ask({ view: 'sessions' }, calls);
+  assert.equal(res.msg.sessions[0].id, 'local-abc');
+  assert.equal(res.msg.limit, 20, 'the default limit rides along');
+  assert.deepEqual(calls[0], ['sessions', 'list', '--limit', '20']);
+}
+{
+  const calls = [];
+  const res = await ask({ view: 'sessions', profile: 'joseph', limit: 5 }, calls);
+  assert.deepEqual(calls[0], ['-p', 'joseph', 'sessions', 'list', '--limit', '5']);
+  assert.deepEqual(res.msg.echo, { profile: 'joseph', limit: 5 });
+}
+
+// ---------- session transcript ----------
+{
+  const calls = [];
+  const res = await ask({ view: 'session', sessionId: 'local-abc' }, calls);
+  assert.equal(res.msg.session.id, 'local-abc');
+  assert.equal(res.msg.messages.length, 2);
+  assert.equal(res.msg.messages[1].text, 'part one part two');
+  assert.deepEqual(calls[0], [
+    'sessions',
+    'export',
+    '--session-id',
+    'local-abc',
+    '--format',
+    'jsonl',
+    '-',
+  ]);
+}
+{
+  const calls = [];
+  await ask({ view: 'session', sessionId: 'local-abc', profile: 'joseph' }, calls);
+  assert.deepEqual(calls[0].slice(0, 2), ['-p', 'joseph']);
+}
+{
+  const calls = [];
+  const res = await ask({ view: 'session' }, calls);
+  assert.equal(res.msg.error.code, 'bad_request');
+}
+
+// ---------- cron ----------
+{
+  const calls = [];
+  const res = await ask({ view: 'cron', profile: 'joseph' }, calls);
+  assert.equal(res.msg.cron.profile, 'joseph');
+  assert.equal(res.msg.cron.jobs[0].name, 'Fixture job');
+  assert.deepEqual(calls[0], ['-p', 'joseph', 'cron', 'list', '--all']);
+}
+{
+  const calls = [];
+  const res = await ask({ view: 'cronJob', jobId: '07405a338531', profile: 'joseph' }, calls);
+  assert.equal(res.msg.job.id, '07405a338531');
+  assert.equal(res.msg.runs[0].status, 'failed');
+  assert.equal(res.msg.runs[0].detail, 'interrupted');
+}
+{
+  const calls = [];
+  const res = await ask({ view: 'cronJob', jobId: 'deadbeef00' }, calls);
+  assert.equal(res.msg.job, null, 'an unknown job reads as null, not an error');
+  assert.deepEqual(res.msg.runs, []);
+}
+{
+  const calls = [];
+  const res = await ask({ view: 'cronJob' }, calls);
+  assert.equal(res.msg.error.code, 'bad_request');
+}
+
+// ---------- status is the default view ----------
+{
+  const calls = [];
+  const res = await ask({ view: 'nonsense' }, calls);
+  assert.equal(res.msg.view, 'status');
+  assert.deepEqual(res.msg.presence, { found: true, version: '0.23.0' });
+  assert.equal(res.msg.status.gatewayRunning, true);
+  assert.equal(res.msg.status.pid, 18520);
+}
+
+// ---------- failure shapes ----------
+{
+  const calls = [];
+  const res = await ask({ view: 'profiles' }, calls, 'profile list');
+  assert.equal(res.msg.error.code, 'hermes_failed');
+  assert.match(res.msg.error.message, /CLI failed/);
+}
+{
+  const res = await handleHermesConsole(
+    { view: 'profiles' },
+    {
+      hermes: {
+        env: {},
+        run: async () => {
+          throw new Error('not a HermesCliError');
+        },
+      },
+    },
+  );
+  assert.equal(res.msg.error.code, 'internal');
+}
+console.log('hermesconsole tests: passed');

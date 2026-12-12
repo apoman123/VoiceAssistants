@@ -1,0 +1,156 @@
+// lancontrol.mjs — the desktop side of "Allow phone connection": it starts and stops the LAN server,
+// persists the pairing token in the data dir (atomic write, the store.mjs pattern), and reports status
+// without ever putting the token into a log line or a status payload. The token is handed out exactly
+// once, in the enable()/reset() result, so the user can pair their phone; after that only a reset shows
+// it again. Tests in test/lancontrol.test.mjs.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { generateToken, startLanServer } from './lan.mjs';
+
+const TOKEN_FILE = 'lan-token.json';
+const TOKEN_RE = /^[0-9a-f]{32}$/;
+const DEFAULT_PORT = 8742;
+
+/** The saved pairing token, or null when there is none or the file is malformed. */
+export function loadToken(dataDir) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(dataDir, TOKEN_FILE), 'utf8'));
+    return TOKEN_RE.test(raw.token ?? '') ? raw.token : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Saves the pairing token atomically (temp file + rename), creating the data dir when needed. */
+export function saveToken(dataDir, token) {
+  fs.mkdirSync(dataDir, { recursive: true });
+  const file = path.join(dataDir, TOKEN_FILE);
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify({ token }, null, 2)}\n`);
+  fs.renameSync(tmp, file);
+}
+
+/** The first non-internal IPv4 of this machine, for the "open on your phone" URL (null when offline). */
+export function lanAddress() {
+  for (const addrs of Object.values(os.networkInterfaces())) {
+    for (const a of addrs ?? []) {
+      if (a.family === 'IPv4' && !a.internal) return a.address;
+    }
+  }
+  return null;
+}
+
+/** Wraps a LAN control result in the panel envelope Rust forwards to window.__panel. */
+const lanMsg = (msg) => ({ type: 'panel', msg: { kind: 'lan', ...msg } });
+
+/**
+ * The LAN server lifecycle behind the panel toggle.
+ *
+ * Args:
+ *   opts.dataDir: where the pairing token is stored (required for enable/reset).
+ *   opts.webDir: folder served at /m. opts.hermes/opts.version: forwarded to startLanServer.
+ *   opts.port: preferred port (default 8742). opts.log: line logger (never receives the token).
+ *
+ * Returns: { status, enable, disable, reset, close }.
+ */
+export function lanControl(opts = {}) {
+  const {
+    dataDir,
+    webDir = null,
+    hermes = {},
+    version = null,
+    port = DEFAULT_PORT,
+    log = () => {},
+  } = opts;
+  let server = null;
+  let boundPort = 0;
+
+  /** Whether the server runs, on which port, and whether a token is stored — never the token itself. */
+  const status = () => ({ running: !!server, port: boundPort, hasToken: !!loadToken(dataDir) });
+
+  /** Stops the server if it runs; resolves either way. */
+  const disable = async () => {
+    if (!server) return { ok: true, ...status() };
+    const lan = server;
+    server = null;
+    boundPort = 0;
+    await lan.close();
+    return { ok: true, ...status() };
+  };
+
+  /** Starts the server on all interfaces with the stored or a fresh token; returns the token once. */
+  const enable = async () => {
+    await disable();
+    if (!dataDir)
+      return { ok: false, error: { code: 'lan_failed', message: 'No data dir for the token.' } };
+    let token = loadToken(dataDir);
+    if (!token) {
+      token = generateToken();
+      saveToken(dataDir, token);
+    }
+    const lan = startLanServer({ host: '0.0.0.0', port, token, webDir, hermes, version, log });
+    try {
+      await lan.ready;
+    } catch (error) {
+      log(`lan: could not bind: ${error.message}`);
+      await lan.close().catch(() => {});
+      return {
+        ok: false,
+        error: { code: 'lan_bind_failed', message: `Could not bind port ${port}.` },
+      };
+    }
+    server = lan;
+    boundPort = lan.address().port;
+    const addr = lanAddress();
+    log(`lan: serving on port ${boundPort}`);
+    return {
+      ok: true,
+      token,
+      port: boundPort,
+      url: addr ? `http://${addr}:${boundPort}/m/` : null,
+      ...status(),
+    };
+  };
+
+  /** Issues a fresh token (and restarts the server with it when running). */
+  const reset = async () => {
+    if (!dataDir)
+      return { ok: false, error: { code: 'lan_failed', message: 'No data dir for the token.' } };
+    const token = generateToken();
+    saveToken(dataDir, token);
+    if (!server) return { ok: true, token, ...status() };
+    return { ...(await enable()), token };
+  };
+
+  /** Stops the server (sidekick shutdown and tests). */
+  const close = () => disable();
+
+  return { status, enable, disable, reset, close };
+}
+
+/**
+ * Handles one panel message of type lan_control.
+ *
+ * Args:
+ *   msg: { action: 'status' | 'enable' | 'disable' | 'reset' }; an unknown action reads as 'status'.
+ *   control: the lanControl() instance to act on.
+ *
+ * Returns: { type: 'panel', msg: { kind: 'lan', action, ... } }; the token appears only in an
+ * enable/reset result, never in a status payload.
+ */
+export async function handleLanControl(msg = {}, control) {
+  const action = ['status', 'enable', 'disable', 'reset'].includes(msg.action)
+    ? msg.action
+    : 'status';
+  try {
+    if (action === 'status') return lanMsg({ action, ...control.status() });
+    return lanMsg({ action, ...(await control[action]()) });
+  } catch (error) {
+    return lanMsg({
+      action,
+      ok: false,
+      error: { code: 'lan_failed', message: error?.message ?? 'LAN control failed.' },
+    });
+  }
+}

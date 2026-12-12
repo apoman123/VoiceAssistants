@@ -205,7 +205,11 @@ export function startLanServer(opts = {}) {
 
   server.listen(port, host);
   server.on('error', (error) => log(`lan: server error: ${error.message}`));
-  const ready = new Promise((resolve) => server.once('listening', resolve));
+  const ready = new Promise((resolve, reject) => {
+    server.once('listening', resolve);
+    server.once('error', reject);
+  });
+  ready.catch(() => {}); // an awaited ready still sees the error; an unawaited one never warns
   return {
     server,
     ready,
