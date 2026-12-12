@@ -1,0 +1,324 @@
+// The hermes.mjs data layer: parsers over the CLI's output shapes, home/bin resolution, arg building, and the
+// missing-binary error path. Fixtures mirror `hermes` v0.23.0 output with synthetic names. Run: npm test
+import assert from 'node:assert/strict';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  HermesCliError,
+  cronRuns,
+  cronStatus,
+  exportSession,
+  hermesBin,
+  hermesHome,
+  hermesPresence,
+  listCron,
+  listProfiles,
+  listSessions,
+  parseCronList,
+  parseCronRuns,
+  parseCronStatus,
+  parseExport,
+  parseProfileList,
+  parseProfileShow,
+  parseSessionsList,
+  profileInfo,
+  runHermes,
+  stripAnsi,
+  versionFromText,
+} from '../hermes.mjs';
+
+// ---------- home / bin resolution ----------
+if (process.platform === 'win32') {
+  // LOCALAPPDATA is the parent of the hermes folder (…\AppData\Local), so home joins 'hermes' onto it.
+  assert.equal(hermesHome({ LOCALAPPDATA: 'L:\\AppData\\Local' }), 'L:\\AppData\\Local\\hermes');
+  assert.equal(
+    hermesBin({ LOCALAPPDATA: 'L:\\AppData\\Local' }),
+    path.join('L:\\AppData\\Local', 'hermes', 'bin', 'hermes.exe'),
+  );
+} else {
+  assert.equal(hermesHome({}), path.join(os.homedir(), '.hermes'));
+  assert.equal(hermesBin({}), 'hermes');
+}
+assert.equal(hermesHome({ JARVIS_HERMES_HOME: '/tmp/h' }), '/tmp/h');
+assert.equal(hermesBin({ JARVIS_HERMES_BIN: '/tmp/h/bin/hermes' }), '/tmp/h/bin/hermes');
+
+// ---------- small helpers ----------
+assert.equal(stripAnsi('\u001b[31mred\u001b[0m ok'), 'red ok');
+assert.equal(
+  versionFromText('Hermes Agent v0.23.0 (2026.9.24) · stable · local 2bd378ed1b8d'),
+  '0.23.0',
+);
+assert.equal(versionFromText('no version here'), null);
+
+// ---------- profile list ----------
+const PROFILE_LIST = [
+  '',
+  ' Profile          Model                        Gateway      Alias        Distribution',
+  ' ───────────────    ───────────────────────────    ───────────    ───────────    ────────────────────',
+  '  default         orcarouter/Qwen3.8-27B-Unc   running      —            —',
+  ' ◆edith           Qwen4-35B-A3B                running      edith        —',
+  '  karen           gpt-5.6-terra                stopped      karen        beta',
+  '',
+].join('\n');
+const profiles = parseProfileList(PROFILE_LIST);
+assert.equal(profiles.length, 3, 'header, rule and blanks skipped');
+assert.deepEqual(
+  {
+    name: profiles[1].name,
+    current: profiles[1].current,
+    model: profiles[1].model,
+    alias: profiles[1].alias,
+  },
+  { name: 'edith', current: true, model: 'Qwen4-35B-A3B', alias: 'edith' },
+);
+assert.equal(profiles[0].current, false);
+assert.equal(profiles[0].distribution, null, 'em dash reads as nothing');
+assert.equal(profiles[2].gateway, 'stopped');
+assert.equal(parseProfileList('').length, 0);
+
+// ---------- profile show ----------
+const show = parseProfileShow(
+  [
+    '',
+    'Profile: edith',
+    'Path:    C:\\Users\\someone\\AppData\\Local\\hermes\\profiles\\edith',
+    'Model:   Qwen4-35B-A3B (custom)',
+    'Gateway: running',
+    'Skills:  1',
+    '.env:    exists',
+    'SOUL.md: missing',
+    'Alias:   edith → hermes -p edith  (C:\\Users\\someone\\.local\\bin\\edith.bat)',
+  ].join('\r\n'),
+);
+assert.equal(show.name, 'edith', 'single-space "Profile: edith" still parses');
+assert.equal(show.skills, 1);
+assert.equal(show.dotEnv, true);
+assert.equal(show.soulMd, false);
+assert.equal(show.alias, 'edith', 'alias is the first token of the alias line');
+assert.ok(show.aliasRaw.includes('edith.bat'));
+
+// ---------- sessions list ----------
+const SESSIONS = [
+  'Title                        Workspace          Last Active   ID',
+  '──────────────────────────────────────────────────────────────────────────────────────────────────────────────',
+  'VoiceAssistants project co   —                  just now      local-a2b2f3392776a642df0074fb991033eb911167',
+  '壓縮 context 的問題請幫我處理   jarvis-interface   22h ago       local-a2f73e05365332009adbaaaa3734d49ca58970',
+  '  … more not shown (use --limit 8 to see more)',
+].join('\n');
+const sessions = parseSessionsList(SESSIONS);
+assert.equal(sessions.length, 2, 'header, rule and overflow lines skipped');
+assert.deepEqual(sessions[0], {
+  title: 'VoiceAssistants project co',
+  workspace: null,
+  lastActive: 'just now',
+  id: 'local-a2b2f3392776a642df0074fb991033eb911167',
+});
+assert.equal(sessions[1].workspace, 'jarvis-interface');
+assert.equal(sessions[1].lastActive, '22h ago', 'a two-word "last active" survives the split');
+
+// ---------- export ----------
+const EXPORT_LINE = JSON.stringify({
+  id: 'local-abc',
+  title: 'A session',
+  model: 'm1',
+  source: 'local',
+  profile_name: 'edith',
+  started_at: '2026-12-01T00:00:00',
+  last_activity_at: '2026-12-02T00:00:00',
+  message_count: 2,
+  tool_call_count: 0,
+  input_tokens: 10,
+  output_tokens: 5,
+  estimated_cost_usd: 0.01,
+  messages: [
+    { role: 'user', content: 'hello', timestamp: '2026-12-01T00:00:01' },
+    {
+      role: 'assistant',
+      content: [{ text: 'part one ' }, { text: 'part two' }],
+      timestamp: '2026-12-01T00:00:02',
+    },
+    { role: 'tool', content: '', tool_name: 'x' },
+  ],
+});
+const exported = parseExport(EXPORT_LINE);
+assert.equal(exported.session.id, 'local-abc');
+assert.equal(exported.session.profile, 'edith');
+assert.equal(exported.session.inputTokens, 10);
+assert.equal(exported.messages.length, 3);
+assert.equal(exported.messages[0].text, 'hello');
+assert.equal(exported.messages[1].text, 'part one part two', 'content parts join');
+assert.equal(exported.messages[2].text, '');
+assert.throws(() => parseExport('not json'), HermesCliError, 'a garbage line throws a typed error');
+assert.throws(() => parseExport('not json'), /export line 1 is not JSON/);
+
+// ---------- cron list ----------
+const CRON_LIST = [
+  '',
+  '┌─────────────────────────────────────────────────────────────────────────┐',
+  '│                         Scheduled Jobs (profile: joseph)                │',
+  '└─────────────────────────────────────────────────────────────────────────┘',
+  '',
+  '  07405a338531 [active]',
+  '    Name:      每日綜合市場分析報告',
+  '    Schedule:  0 0 * * *',
+  '    Repeat:    ∞',
+  '    Next run:  2026-12-13T00:00:00+08:00',
+  '    Deliver:   telegram',
+  '    Skills:    macro-analysis, onchain-analysis',
+  '    Last run:  2026-12-12T00:58:18.634556+08:00  error: interrupted',
+  '    Execution: failed  4642de9e518c4852b0d1c03a07a8321c',
+  '    ⚠ Last failure at 2026-12-12T00:58:18.634556+08:00: interrupted',
+  '',
+  '  a158c9e4d65b [paused]',
+  '    Name:      每日熱門永續合約掃描',
+  '    Schedule:  30 0 * * *',
+  '',
+].join('\n');
+const cron = parseCronList(CRON_LIST);
+assert.equal(cron.profile, 'joseph', 'banner names the profile');
+assert.equal(cron.empty, false);
+assert.equal(cron.jobs.length, 2);
+assert.deepEqual(cron.jobs[0].lastRun, {
+  at: '2026-12-12T00:58:18.634556+08:00',
+  status: 'error: interrupted',
+});
+assert.deepEqual(cron.jobs[0].execution, {
+  status: 'failed',
+  id: '4642de9e518c4852b0d1c03a07a8321c',
+});
+assert.equal(cron.jobs[0].warnings.length, 1);
+assert.ok(cron.jobs[0].warnings[0].startsWith('Last failure at'));
+assert.equal(cron.jobs[0].repeat, '∞');
+assert.equal(cron.jobs[1].state, 'paused');
+assert.equal(cron.jobs[1].nextRun, null, 'absent rows stay null');
+const emptyCron = parseCronList(
+  "No scheduled jobs in profile 'edith'.\nCreate one with 'hermes cron create ...'.",
+);
+assert.equal(emptyCron.empty, true);
+assert.equal(
+  emptyCron.profile,
+  null,
+  'the empty message quotes the profile, the banner pattern does not match',
+);
+assert.deepEqual(emptyCron.jobs, []);
+
+// ---------- cron runs ----------
+const runs = parseCronRuns(
+  [
+    '4642de9e518c4852b0d1c03a07a8321c  failed     job=07405a338531  source=builtin  2026-12-12T00:49:26.642918+08:00',
+    '    interrupted',
+    'bfcd8db04c9e4267a9132b7eb3d9decc  completed  job=07405a338531  source=builtin  2026-12-11T00:00:23.861865+08:00',
+  ].join('\n'),
+);
+assert.equal(runs.length, 2);
+assert.deepEqual(runs[0], {
+  id: '4642de9e518c4852b0d1c03a07a8321c',
+  status: 'failed',
+  jobId: '07405a338531',
+  source: 'builtin',
+  at: '2026-12-12T00:49:26.642918+08:00',
+  detail: 'interrupted',
+});
+assert.equal(runs[1].detail, null);
+
+// ---------- cron status ----------
+const status = parseCronStatus(
+  [
+    '  Scheduler host: the host gateway (PID 18520) serving profiles default, edith, friday, jarvis, joseph, karen',
+    '✓ Gateway is running — cron jobs will fire automatically',
+    '  PID: 18520',
+    '  Ticker heartbeat: 19s ago',
+    '',
+    '  No active jobs',
+  ].join('\n'),
+);
+assert.equal(status.gatewayRunning, true);
+assert.equal(status.pid, 18520);
+assert.equal(status.heartbeat, '19s ago');
+assert.equal(status.hosts, 'default, edith, friday, jarvis, joseph, karen');
+assert.equal(status.noActiveJobs, true);
+
+// ---------- model functions: args and injection ----------
+const fakeRun = (output) => {
+  const calls = [];
+  return {
+    calls,
+    run: async (args) => {
+      calls.push(args);
+      return typeof output === 'function' ? output(args) : output;
+    },
+  };
+};
+
+{
+  const { calls, run } = fakeRun(PROFILE_LIST);
+  const got = await listProfiles({ run });
+  assert.deepEqual(calls[0], ['profile', 'list']);
+  assert.equal(got.length, 3);
+}
+{
+  const { calls, run } = fakeRun((args) =>
+    args[1] === 'show' ? 'Profile: edith\nSkills:  2' : '',
+  );
+  const got = await profileInfo('edith', { run });
+  assert.deepEqual(calls[0], ['profile', 'show', 'edith']);
+  assert.equal(got.skills, 2);
+}
+{
+  const { calls, run } = fakeRun(SESSIONS);
+  await listSessions({ limit: 8, source: 'local', run });
+  assert.deepEqual(calls[0], ['sessions', 'list', '--limit', '8', '--source', 'local']);
+  await listSessions({ run });
+  assert.deepEqual(calls[1], ['sessions', 'list', '--limit', '20'], 'limit defaults to 20');
+}
+{
+  const { calls, run } = fakeRun(EXPORT_LINE);
+  await exportSession('local-abc', { run });
+  assert.deepEqual(calls[0], [
+    'sessions',
+    'export',
+    '--session-id',
+    'local-abc',
+    '--format',
+    'jsonl',
+    '-',
+  ]);
+}
+{
+  const { calls, run } = fakeRun(CRON_LIST);
+  await listCron({ profile: 'joseph', run });
+  assert.deepEqual(calls[0], ['-p', 'joseph', 'cron', 'list', '--all']);
+  await listCron({ profile: 'joseph', all: false, run });
+  assert.deepEqual(calls[1], ['-p', 'joseph', 'cron', 'list'], 'all=false drops --all');
+}
+{
+  const { calls, run } = fakeRun('');
+  await cronRuns('07405a338531', { profile: 'joseph', run });
+  assert.deepEqual(calls[0], ['-p', 'joseph', 'cron', 'runs', '07405a338531']);
+}
+{
+  const { calls, run } = fakeRun('');
+  await cronStatus({ run });
+  assert.deepEqual(calls[0], ['cron', 'status'], 'no -p when no profile is named');
+}
+
+// ---------- presence and the missing-binary path ----------
+{
+  const found = await hermesPresence({ run: async () => 'Hermes Agent v0.23.0 · stable' });
+  assert.deepEqual(found, { found: true, version: '0.23.0' });
+}
+{
+  const missing = await hermesPresence({
+    run: async () => {
+      throw new HermesCliError('hermes_missing', 'nope');
+    },
+  });
+  assert.deepEqual(missing, { found: false, version: null, code: 'hermes_missing' });
+}
+await assert.rejects(
+  runHermes(['--version'], { bin: path.join(os.tmpdir(), 'definitely-not-a-hermes-binary.xyz') }),
+  (error) => error instanceof HermesCliError && error.code === 'hermes_missing',
+  'a spawn ENOENT becomes hermes_missing',
+);
+
+console.log('hermes tests: passed');
