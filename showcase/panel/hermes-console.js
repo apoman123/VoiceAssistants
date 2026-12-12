@@ -1,9 +1,9 @@
 // hermes-console.js — the panel's "Hermes" page: agent profiles, past sessions, cron jobs, gateway status,
-// a Hermes-style text chat with each agent, plus the "Allow phone connection" toggle that pairs the mobile
-// app. Self-contained on purpose: it builds its own DOM from cached console messages (the panel re-renders
-// call page() again and the data survives), talks to the sidekick through the same invoke bridge as panel.js,
-// and wears the Hermes design tokens from hermes-theme.css. In a plain browser preview (no Tauri bridge) it
-// shows a gentle notice instead of data.
+// a Hermes-style text chat with each agent (with a run-target toggle: desktop vs phone execution), plus
+// the "Allow phone connection" toggle that pairs the mobile app. Self-contained on purpose: it builds its
+// own DOM from cached console messages (the panel re-renders call page() again and the data survives),
+// talks to the sidekick through the same invoke bridge as panel.js, and wears the Hermes design tokens
+// from hermes-theme.css. In a plain browser preview (no Tauri bridge) it shows a gentle notice instead of data.
 window.HermesConsole = (() => {
   'use strict';
 
@@ -14,6 +14,22 @@ window.HermesConsole = (() => {
   const send = (msg) => {
     if (!TAURI) return;
     TAURI('sidecar_send', { msg }).catch(() => {});
+  };
+
+  /**
+   * Extracts the ```phone-run fenced blocks from an agent reply — the same contract the phone app's
+   * lib/phoneexec.js parses, so both consoles agree on what the agent may hand over.
+   */
+  const extractPhoneRunBlocks = (text) => {
+    if (typeof text !== 'string' || text === '') return [];
+    const re = /```phone-run[^\S\n]*\n([\s\S]*?)```/g;
+    const blocks = [];
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      const code = m[1].trim();
+      if (code !== '') blocks.push(code);
+    }
+    return blocks;
   };
 
   /** Makes an element: text/class/listeners go through props, everything else is an attribute. */
@@ -38,9 +54,19 @@ window.HermesConsole = (() => {
   let openJob = null; // cron job id whose runs are expanded
   let lan = null; // last lan_control result
   // Chat send state: the key whose composer is live, the in-flight flag, the last error, the
-  // draft text (kept across re-renders) and whether the new-chat card is open.
-  let chat = { key: null, sending: false, error: null, text: '', pendingText: '', newChat: false };
+  // draft text (kept across re-renders), whether the new-chat card is open, and the last
+  // "sent to phone" note.
+  let chat = {
+    key: null,
+    sending: false,
+    error: null,
+    text: '',
+    pendingText: '',
+    newChat: false,
+    execNote: '',
+  };
   let newChatProfile = ''; // profile picked for a new chat ('' = the CLI's active one)
+  let execMode = 'desktop'; // run target chosen in the composer: 'desktop' | 'phone'
 
   /** The cache entry for a view key, created on first use. */
   const entry = (key) => {
@@ -156,9 +182,10 @@ window.HermesConsole = (() => {
     );
 
   /**
-   * The Hermes-style composer: one text field and a send button; Enter sends. The draft text
-   * lives in `chat` so a re-render mid-typing keeps it. opts.msg builds the sidekick message;
-   * opts.before (optional) sets the send context — which transcript folds the answer in.
+   * The Hermes-style composer: the run-target toggle, one text field and a send button; Enter
+   * sends. The draft text lives in `chat` so a re-render mid-typing keeps it. opts.msg builds
+   * the sidekick message; opts.before (optional) sets the send context — which transcript folds
+   * the answer in.
    */
   const composer = (opts) => {
     const submit = () => {
@@ -168,6 +195,7 @@ window.HermesConsole = (() => {
       chat.pendingText = text;
       chat.sending = true;
       chat.error = null;
+      chat.execNote = '';
       if (opts.before) opts.before(text);
       send(opts.msg(text));
       renderPane();
@@ -189,19 +217,47 @@ window.HermesConsole = (() => {
         }
       },
     });
+    const modes = el(
+      'div',
+      { class: 'hz-modes', role: 'group', 'aria-label': 'Run target' },
+      modeButton('desktop', '🖥 Desktop'),
+      modeButton('phone', '📱 Phone'),
+    );
     return el(
       'div',
-      { class: 'hz-composer' },
-      input,
-      el('button', {
-        type: 'button',
-        class: 'px btn ghost mini hz-composer-send',
-        text: chat.sending ? '…' : 'Send',
-        disabled: chat.sending || undefined,
-        onclick: submit,
-      }),
+      { class: 'hz-composer-dock' },
+      modes,
+      el(
+        'div',
+        { class: 'hz-composer' },
+        input,
+        el('button', {
+          type: 'button',
+          class: 'px btn ghost mini hz-composer-send',
+          text: chat.sending ? '…' : 'Send',
+          disabled: chat.sending || undefined,
+          onclick: submit,
+        }),
+      ),
     );
   };
+
+  /**
+   * One run-target toggle button. Switching redraws the pane; the draft survives because the
+   * input value is bound to chat.text.
+   */
+  const modeButton = (mode, label) =>
+    el('button', {
+      type: 'button',
+      class: `hz-mode-btn${execMode === mode ? ' hz-mode-btn-on' : ''}`,
+      'aria-pressed': execMode === mode ? 'true' : 'false',
+      text: label,
+      onclick: () => {
+        if (execMode === mode) return;
+        execMode = mode;
+        renderPane();
+      },
+    });
 
   /** The profile choice for a new chat ('' keeps the CLI's active profile); hidden with <2 profiles. */
   const newChatPicker = () => {
@@ -244,12 +300,14 @@ window.HermesConsole = (() => {
             text: chat.error.message ?? 'Chat failed.',
           })
         : null,
+      chat.execNote ? el('p', { class: 'hz-note', text: chat.execNote }) : null,
       composer({
         msg: (text) => ({
           type: 'hermes_console',
           view: 'chatSend',
           text,
           profile: newChatProfile || undefined,
+          execMode: execMode === 'phone' ? 'phone' : undefined,
         }),
         before: () => {
           chat.newChat = true;
@@ -279,6 +337,7 @@ window.HermesConsole = (() => {
                         text: chat.error.message ?? 'Chat failed.',
                       })
                     : null,
+                  chat.execNote ? el('p', { class: 'hz-note', text: chat.execNote }) : null,
                   composer({
                     msg: (text) => ({
                       type: 'hermes_console',
@@ -286,6 +345,7 @@ window.HermesConsole = (() => {
                       text,
                       sessionId: s.id,
                       profile: profile || undefined,
+                      execMode: execMode === 'phone' ? 'phone' : undefined,
                     }),
                     before: () => {
                       chat.key = `session:${s.id}`;
@@ -649,6 +709,23 @@ window.HermesConsole = (() => {
               { role: 'assistant', text: m.reply ?? '' },
             ],
           };
+      }
+      // Phone run target: hand the agent's phone-run snippets to the paired phone through the
+      // shared exec queue, carrying the conversation so the phone can route the results back.
+      if (!m.error && execMode === 'phone') {
+        const blocks = extractPhoneRunBlocks(m.reply ?? '');
+        if (blocks.length > 0) {
+          chat.execNote = `Sent ${blocks.length} snippet${blocks.length === 1 ? '' : 's'} to the phone…`;
+          for (const code of blocks) {
+            send({
+              type: 'hermes_console',
+              view: 'execJobEnqueue',
+              code,
+              sessionId: m.sessionId ?? undefined,
+              profile: profile || newChatProfile || undefined,
+            });
+          }
+        }
       }
       renderPane();
       return;

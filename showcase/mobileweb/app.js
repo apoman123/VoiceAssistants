@@ -4,6 +4,7 @@
 
 import { createApi, extractTokenFromHash } from './lib/api.js';
 import { relativeTime, formatSchedule, truncate } from './lib/format.js';
+import { extractPhoneRunBlocks, formatExecFeedback, runPhoneSandbox } from './lib/phoneexec.js';
 import {
   applyChatReply,
   buildHash,
@@ -36,6 +37,27 @@ const api = createApi();
 
 // ── App state ─────────────────────────────────────────────────────────
 
+/** sessionStorage key for the run-target choice. */
+const EXEC_MODE_KEY = 'hermes.exec.mode';
+
+/** Reads the persisted run target ('desktop' when absent or storage is unavailable). */
+function loadExecMode() {
+  try {
+    return window.sessionStorage.getItem(EXEC_MODE_KEY) === 'phone' ? 'phone' : 'desktop';
+  } catch {
+    return 'desktop';
+  }
+}
+
+/** Persists the run-target choice; best effort when storage is unavailable. */
+function saveExecMode(mode) {
+  try {
+    window.sessionStorage.setItem(EXEC_MODE_KEY, mode);
+  } catch {
+    // Storage unavailable: the choice simply won't persist.
+  }
+}
+
 /** Mutable app state: current route, per-view state machines, filters and caches. */
 const state = {
   route: parseHash(window.location.hash),
@@ -60,6 +82,10 @@ const state = {
   newChatProfile: null,
   // One-shot cache of the profile list for the chat picker.
   profilesCache: null,
+  // Run target chosen in the composer ('desktop' | 'phone'), persisted per tab.
+  execMode: loadExecMode(),
+  // Transient note while the phone runs the agent's snippets ({ key, text } | null).
+  execNote: null,
 };
 
 /** Monotonic render counter: a render commits only while its sequence is still the newest. */
@@ -385,6 +411,7 @@ async function renderSessionDetail(id) {
       chatPendingBubble(key),
     ),
     chatErrorNote(key),
+    execNote(),
     bar,
   );
 }
@@ -409,8 +436,8 @@ function chatErrorNote(key) {
 }
 
 /**
- * The Hermes-style composer: one text field and a send button. Enter sends; while a message is
- * in flight both controls are disabled.
+ * The Hermes-style composer: the run-target toggle, one text field and a send button. Enter
+ * sends; while a message is in flight both controls are disabled.
  */
 function chatBar({ key, placeholder, onSend }) {
   const sending = state.chat.key === key && state.chat.sending;
@@ -440,19 +467,54 @@ function chatBar({ key, placeholder, onSend }) {
     if (text === '' || (state.chat.key === key && state.chat.sending)) return;
     onSend(text);
   }
-  return el('div', { class: 'composer' }, input, button);
+  const modes = el(
+    'div',
+    { class: 'composer-modes', role: 'group', 'aria-label': 'Run target' },
+    modeButton('desktop', '🖥 Desktop'),
+    modeButton('phone', '📱 Phone'),
+  );
+  return el(
+    'div',
+    { class: 'composer-dock' },
+    modes,
+    el('div', { class: 'composer' }, input, button),
+  );
+}
+
+/** One run-target toggle button; switching updates state in place (a re-render would drop a half-typed message). */
+function modeButton(mode, label) {
+  const btn = el('button', {
+    class: `mode-btn${state.execMode === mode ? ' active' : ''}`,
+    type: 'button',
+    'aria-pressed': String(state.execMode === mode),
+    text: label,
+    onclick: () => {
+      if (state.execMode === mode) return;
+      state.execMode = mode;
+      saveExecMode(mode);
+      for (const sibling of btn.parentElement.children) {
+        const active = sibling === btn;
+        sibling.classList.toggle('active', active);
+        sibling.setAttribute('aria-pressed', String(active));
+      }
+    },
+  });
+  return btn;
 }
 
 /**
  * Send one chat message through the desktop and fold the exchange into the transcript cache.
  * A new chat (no sessionId yet) jumps to the session the CLI created once the reply arrives.
+ * In phone mode the agent's phone-run snippets are executed on this phone first (see
+ * handlePhoneRunBlocks); the feedback round counts against MAX_EXEC_ROUNDS.
  */
-async function sendChat({ key, sessionId, profile, text }) {
+async function sendChat({ key, sessionId, profile, text, round = 0 }) {
+  const execMode = state.execMode;
   state.chat = { key, sending: true, error: null };
   render();
   let body;
   try {
-    body = await api.chat({ text, sessionId, profile });
+    body = await api.chat({ text, sessionId, profile, execMode });
   } catch (err) {
     state.chat = { key, sending: false, error: normalizeError(err) };
     render();
@@ -468,12 +530,54 @@ async function sendChat({ key, sessionId, profile, text }) {
     body: applyChatReply(seeded, { userText: text, reply: body.reply, sessionId: body.sessionId }),
   };
   state.chat = { key: null, sending: false, error: null };
+  // Phone mode: run the agent's snippets here and send the results back to the agent.
+  if (execMode === 'phone' && round < MAX_EXEC_ROUNDS) {
+    await handlePhoneRunBlocks({
+      key,
+      sessionId: body.sessionId || sessionId || null,
+      profile,
+      reply: body.reply,
+      round,
+    });
+  }
   if (sessionId == null && body.sessionId != null && body.sessionId !== '') {
     // The CLI stored the new conversation: open it so the server-side transcript takes over.
     window.location.hash = buildHash('sessions', body.sessionId);
     return; // the hashchange listener renders the session detail
   }
   render();
+}
+
+/** The most automatic execution rounds per user message — a loop guard for a chatty agent. */
+const MAX_EXEC_ROUNDS = 2;
+
+/**
+ * The phone side of a phone-mode reply: run each phone-run snippet in the on-device sandbox,
+ * show a progress note while running, then send the results back to the agent as one follow-up
+ * message (the round counter bounds the automatic follow-ups).
+ */
+async function handlePhoneRunBlocks({ key, sessionId, profile, reply, round }) {
+  const blocks = extractPhoneRunBlocks(reply);
+  if (blocks.length === 0) return;
+  state.execNote = {
+    key,
+    text: `Running ${blocks.length} snippet${blocks.length === 1 ? '' : 's'} on this phone…`,
+  };
+  render();
+  const results = [];
+  for (const block of blocks) {
+    results.push({ ...(await runPhoneSandbox(block.code)), code: block.code });
+  }
+  state.execNote = null;
+  const feedback = formatExecFeedback(results);
+  if (feedback === '') return;
+  await sendChat({ key, sessionId, profile, text: feedback, round: round + 1 });
+}
+
+/** The transient note shown while the phone runs the agent's snippets. */
+function execNote() {
+  if (state.execNote == null) return null;
+  return el('div', { class: 'chat-exec-note', text: state.execNote.text });
 }
 
 /** Load the profile list once for the chat picker; failures degrade to "no picker" (CLI default). */
@@ -560,6 +664,7 @@ async function renderChat() {
         : null,
     ),
     chatErrorNote(key),
+    execNote(),
     chatBar({
       key,
       placeholder: 'Message the agent…',
@@ -973,3 +1078,58 @@ window.addEventListener('hashchange', () => {
 });
 
 render();
+
+// ── Phone-exec claim loop ─────────────────────────────────────────────
+
+/** How often the phone checks for jobs the desktop pane queued. */
+const EXEC_POLL_MS = 4000;
+/** The claim-loop timer id (null until started). */
+let execPollTimer = null;
+/** Overlap guard: a slow claim pass skips the next tick. */
+let execPollBusy = false;
+
+/**
+ * Start the claim loop: every few seconds take any pending exec job the desktop pane queued,
+ * run it in the on-device sandbox, report the result, and send the output back to the
+ * conversation it came from. No-ops without a pairing token; best effort — a failed pass is
+ * simply retried on the next tick.
+ */
+function startExecPolling() {
+  if (execPollTimer != null) return;
+  execPollTimer = window.setInterval(pollExecJobs, EXEC_POLL_MS);
+}
+
+/** One claim pass: take pending jobs, run each, report it, and route feedback to its session. */
+async function pollExecJobs() {
+  if (execPollBusy || api.getToken() == null) return;
+  execPollBusy = true;
+  try {
+    const body = await api.execClaim();
+    const jobs = Array.isArray(body?.jobs) ? body.jobs : [];
+    for (const job of jobs) {
+      const result = await runPhoneSandbox(job?.code ?? '');
+      try {
+        await api.execResult(job.jobId, result);
+      } catch {
+        // The job may have expired while running; the queue owns the outcome.
+      }
+      const feedback = formatExecFeedback([{ ...result, code: job?.code ?? '' }]);
+      if (feedback !== '' && typeof job?.sessionId === 'string' && job.sessionId !== '') {
+        await api
+          .chat({
+            text: feedback,
+            sessionId: job.sessionId,
+            profile: job.profile ?? undefined,
+            execMode: 'phone',
+          })
+          .catch(() => {});
+      }
+    }
+  } catch {
+    // Polling is best effort: the next tick retries.
+  } finally {
+    execPollBusy = false;
+  }
+}
+
+startExecPolling();

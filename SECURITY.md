@@ -29,6 +29,9 @@ You'll get an acknowledgement within 7 days. Once a fix ships, the advisory will
 - memory, settings and session files in `~/Jarvis/Data/`
 - the LAN server and its pairing token (`showcase/tauri/sidecar/lan.mjs`, `lancontrol.mjs`)
 - the Hermes console chat path: the stdin transport, the run guardrails and the LAN write route
+- the phone-exec relay: the exec-jobs LAN routes, the pane's enqueue view and the on-device
+  sandbox (`showcase/tauri/sidecar/phoneexec.mjs`, `showcase/mobileweb/lib/phoneexec.js`) —
+  agent-authored code must never gain more reach than the queue grants
 
 ## Out of scope
 

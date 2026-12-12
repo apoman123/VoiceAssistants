@@ -690,13 +690,40 @@ body {
   flex: 1;
 }
 
-.composer {
+.composer-dock {
   position: sticky;
   bottom: 0;
+  background: var(--ui-bg-chrome);
+}
+
+.composer {
   display: flex;
   gap: 0.5rem;
   padding: 0.625rem 0;
-  background: var(--ui-bg-chrome);
+}
+
+/* The run-target toggle above the composer: desktop vs phone execution. */
+.composer-modes {
+  display: flex;
+  gap: 0.5rem;
+  padding: 0.5rem 0 0;
+}
+
+.mode-btn {
+  min-height: 2rem;
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: var(--radius-md);
+  background: var(--ui-bg-primary);
+  color: var(--ui-text-secondary);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.mode-btn.active {
+  border-color: var(--ui-stroke-primary);
+  background: var(--ui-bg-editor);
+  color: var(--ui-text-primary);
 }
 
 .composer-input {
@@ -745,6 +772,15 @@ body {
   border: 1px solid var(--ui-stroke-secondary);
   border-radius: var(--radius-md);
   color: var(--ui-red);
+  font-size: 0.8125rem;
+}
+
+/* The transient note shown while the phone runs the agent's snippets. */
+.chat-exec-note {
+  padding: 0.5rem 0.875rem;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: var(--radius-md);
+  color: var(--ui-text-secondary);
   font-size: 0.8125rem;
 }
 

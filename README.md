@@ -32,11 +32,13 @@ and in your pocket.
 - **Text chat with your agents** — a Hermes-style text input under every open session, plus a
   "New chat" card for a fresh conversation with any profile. Your message rides the CLI's stdin
   (never argv), replies fold into the transcript, and conversations continue with `--resume`.
-  Hard guardrails: 300 s run budget, 20 turns per reply.
+  Hard guardrails: 300 s run budget, 20 turns per reply. The composer's run-target toggle
+  (🖥 Desktop / 📱 Phone) lets the agent hand code to the phone, which runs it in an on-device
+  sandbox and feeds the results back.
 - **Phone companion over your LAN** — the panel's "Allow phone connection" toggle serves the same
   console at `http://<desktop-ip>:8742/m/`. Open it in any phone browser, or install the Expo app
   (iOS via Sidestore, Android APK). Bearer pairing token; the LAN API exposes exactly one write
-  route — the chat.
+  route to the agent — the chat.
 - **A dependency-free mobile web app** (`showcase/mobileweb/`) bundled into the desktop build, and
   an Expo shell (`mobile/`) that embeds it in a WebView.
 
@@ -103,6 +105,14 @@ services. Full walkthrough: [docs/HERMES_CONSOLE.md](docs/HERMES_CONSOLE.md).
    fragments are never sent to the server, so the token never appears in desktop logs.
 3. Loopback connections on the desktop itself never need the token. Turning the toggle off stops
    the server; **Reset token** issues a fresh one.
+
+### Running code on your phone
+
+Every composer has a run-target toggle. Pick **📱 Phone** and the agent can wrap code in
+`phone-run` blocks: the phone app runs each snippet in a sandboxed Worker (no DOM, no network,
+hard timeout) and sends the output back to the agent, so it can verify or fix its own code.
+**🖥 Desktop** keeps the normal behaviour. Jobs enqueued from the desktop pane are claimed by
+the phone over the same LAN connection; the queue is ephemeral, token-gated and capped.
 
 ### Android
 

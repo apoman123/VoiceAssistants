@@ -193,10 +193,31 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
     cron: () => request('/hermes/cron?all=1'),
     cronJob: (id) => request(`/hermes/cron/${encodeURIComponent(String(id))}`),
     /**
-     * One chat round-trip: POST { text, profile?, sessionId? } and resolve with
-     * { reply, sessionId } — undefined fields are dropped by JSON.stringify.
+     * One chat round-trip: POST { text, profile?, sessionId?, execMode? } and resolve with
+     * { reply, sessionId } — undefined fields are dropped by JSON.stringify. execMode 'phone'
+     * tells the agent it may hand code to the phone (see lib/phoneexec.js).
      */
-    chat: ({ text, profile, sessionId } = {}) =>
-      request('/hermes/chat', { method: 'POST', payload: { text, profile, sessionId } }),
+    chat: ({ text, profile, sessionId, execMode } = {}) =>
+      request('/hermes/chat', {
+        method: 'POST',
+        payload: { text, profile, sessionId, execMode },
+      }),
+    /**
+     * Phone-exec relay: enqueue agent-authored code (with optional conversation context so the
+     * executing phone can route results back), claim pending jobs as the phone, report a result,
+     * and poll one job's state.
+     */
+    execEnqueue: ({ code, lang, source, sessionId, profile } = {}) =>
+      request('/hermes/exec-jobs', {
+        method: 'POST',
+        payload: { code, lang, source, sessionId, profile },
+      }),
+    execClaim: () => request('/hermes/exec-jobs/claim', { method: 'POST', payload: {} }),
+    execResult: (jobId, { ok, stdout, error, durationMs } = {}) =>
+      request(`/hermes/exec-jobs/${encodeURIComponent(String(jobId))}/result`, {
+        method: 'POST',
+        payload: { ok, stdout, error, durationMs },
+      }),
+    execStatus: (jobId) => request(`/hermes/exec-jobs/${encodeURIComponent(String(jobId))}`),
   };
 }

@@ -1,9 +1,10 @@
 // lan.mjs — the desktop's LAN server: it serves the Hermes console API (hermes.mjs) and the mobile web UI
 // (showcase/mobileweb, served at /m) to the phone app. Loopback-only by default; binding the LAN interface is an
 // explicit choice that comes with a Bearer pairing token, and the token is never logged. No new dependencies:
-// node:http plus the static files as they are. Chat is the one write route — POST /api/hermes/chat — and chat runs
-// are serialized: the agent is a single process, so queued messages wait their turn. Tests in test/lan.test.mjs
-// drive it with real HTTP on an ephemeral port and a fixture hermes runner.
+// node:http plus the static files as they are. The write paths are the chat (POST /api/hermes/chat — serialized,
+// the agent is a single process) and the phone-exec job relay (POST /api/hermes/exec-jobs, .../claim and
+// .../<id>/result, plus a status GET) — the relay hands agent-authored code to the phone and never reaches the
+// agent itself. Tests in test/lan.test.mjs drive it with real HTTP on an ephemeral port and a fixture hermes runner.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -21,10 +22,23 @@ import {
   listSessions,
   profileInfo,
 } from './hermes.mjs';
+import { PhoneExecError, createPhoneExecQueue } from './phoneexec.mjs';
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
-/** Hard cap on a chat request body (the message text plus a little JSON overhead). */
-const CHAT_BODY_LIMIT = 64 * 1024;
+/** Hard cap on a request body (chat text or exec-job code, plus a little JSON overhead). */
+const REQUEST_BODY_LIMIT = 64 * 1024;
+/** PhoneExecError code → HTTP status at the LAN edge. */
+const EXEC_ERROR_STATUS = {
+  bad_request: 400,
+  payload_too_large: 413,
+  queue_full: 409,
+  not_found: 404,
+  bad_state: 409,
+};
+/** The exec-job result route: /api/hermes/exec-jobs/<id>/result. */
+const EXEC_RESULT_RE = /^\/api\/hermes\/exec-jobs\/([^/]+)\/result$/;
+/** The exec-job status route: /api/hermes/exec-jobs/<id> (checked after the fixed paths). */
+const EXEC_STATUS_RE = /^\/api\/hermes\/exec-jobs\/([^/]+)$/;
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -70,6 +84,8 @@ const sendError = (req, res, status, code, message) =>
  *   opts.token: pairing token; when set, non-loopback requests must send it as a Bearer token.
  *   opts.webDir: folder served at /m (the mobile web UI); missing files 404.
  *   opts.hermes: { env, run, profile } forwarded to hermes.mjs (tests inject fixtures).
+ *   opts.phoneExec: the phone-exec job queue to serve; a fresh one is created when omitted (the
+ *   sidekick shares one queue between the LAN routes and the pane's protocol views).
  *   opts.version: the app version reported by /api/status.
  *   opts.isLoopback: override for tests; defaults to the socket address check.
  *   opts.log: line logger (never receives the token).
@@ -83,11 +99,13 @@ export function startLanServer(opts = {}) {
     token = null,
     webDir = null,
     hermes = {},
+    phoneExec: phoneExecQueue = null,
     version = null,
     isLoopback = isLoopbackRequest,
     log = () => {},
   } = opts;
   const webRoot = webDir ? path.resolve(webDir) : null;
+  const phoneExec = phoneExecQueue ?? createPhoneExecQueue();
   /** Tail of the serialized chat queue: each agent run is appended to this chain. */
   let chatChain = Promise.resolve();
 
@@ -123,7 +141,7 @@ export function startLanServer(opts = {}) {
   const handleChat = async (req, res) => {
     let raw;
     try {
-      raw = await readBody(req, CHAT_BODY_LIMIT);
+      raw = await readBody(req, REQUEST_BODY_LIMIT);
     } catch {
       return sendError(req, res, 400, 'bad_request');
     }
@@ -139,6 +157,8 @@ export function startLanServer(opts = {}) {
     const chatOpts = { ...hermes, text };
     if (typeof body.profile === 'string' && body.profile) chatOpts.profile = body.profile;
     if (typeof body.sessionId === 'string' && body.sessionId) chatOpts.sessionId = body.sessionId;
+    // Phone mode: the agent gets the execution-context instruction so it can hand code to the phone.
+    if (body.execMode === 'phone') chatOpts.execMode = 'phone';
     chatChain = chatChain.then(async () => {
       try {
         const { reply, sessionId } = await chatSend(chatOpts);
@@ -154,6 +174,90 @@ export function startLanServer(opts = {}) {
       }
     });
     return chatChain;
+  };
+
+  /** Maps a PhoneExecError to its HTTP status and sends it; anything else is an internal 500. */
+  const sendExecError = (req, res, error) => {
+    if (error instanceof PhoneExecError)
+      return sendError(req, res, EXEC_ERROR_STATUS[error.code] ?? 400, error.code, error.message);
+    log(`lan: exec internal: ${error?.message ?? error}`);
+    return sendError(req, res, 500, 'internal');
+  };
+
+  /**
+   * POST /api/hermes/exec-jobs: enqueue an agent-authored snippet for phone execution. The queue
+   * decides the outcome (bad_request / payload_too_large / queue_full); success is { jobId }.
+   */
+  const handleExecEnqueue = async (req, res) => {
+    let raw;
+    try {
+      raw = await readBody(req, REQUEST_BODY_LIMIT);
+    } catch {
+      return sendError(req, res, 400, 'bad_request');
+    }
+    if (raw === null) return sendError(req, res, 413, 'payload_too_large');
+    let body;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      return sendError(req, res, 400, 'bad_request', 'Exec-job body must be JSON.');
+    }
+    try {
+      return sendJson(req, res, 200, {
+        jobId: phoneExec.enqueue({
+          code: typeof body?.code === 'string' ? body.code : '',
+          lang: body?.lang,
+          source: body?.source === 'pane' ? 'pane' : 'phone',
+          sessionId: body?.sessionId,
+          profile: body?.profile,
+        }).jobId,
+      });
+    } catch (error) {
+      return sendExecError(req, res, error);
+    }
+  };
+
+  /** POST /api/hermes/exec-jobs/claim: one phone takes every pending job (single-consumer delivery). */
+  const handleExecClaim = (req, res) => sendJson(req, res, 200, { jobs: phoneExec.pending() });
+
+  /**
+   * POST /api/hermes/exec-jobs/<id>/result: the executing phone reports what happened; an unknown
+   * id is 404 and a job that is not running (unclaimed, finished, expired) is 409.
+   */
+  const handleExecResult = async (req, res, jobId) => {
+    let raw;
+    try {
+      raw = await readBody(req, REQUEST_BODY_LIMIT);
+    } catch {
+      return sendError(req, res, 400, 'bad_request');
+    }
+    if (raw === null) return sendError(req, res, 413, 'payload_too_large');
+    let body;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      return sendError(req, res, 400, 'bad_request', 'Result body must be JSON.');
+    }
+    try {
+      return sendJson(req, res, 200, {
+        state: phoneExec.submitResult({
+          jobId,
+          ok: body?.ok === true,
+          stdout: typeof body?.stdout === 'string' ? body.stdout : '',
+          error: typeof body?.error === 'string' ? body.error : null,
+          durationMs: body?.durationMs,
+        }).state,
+      });
+    } catch (error) {
+      return sendExecError(req, res, error);
+    }
+  };
+
+  /** GET /api/hermes/exec-jobs/<id>: the enqueuing console polls until the job reaches a terminal state. */
+  const handleExecStatus = (req, res, jobId) => {
+    const state = phoneExec.status(jobId);
+    if (state.state === 'unknown') return sendError(req, res, 404, 'not_found', 'No such job.');
+    return sendJson(req, res, 200, state);
   };
 
   /** One API route result as JSON, with hermes failures normalised to 502. */
@@ -269,11 +373,15 @@ export function startLanServer(opts = {}) {
     } catch {
       return sendError(req, res, 400, 'bad_path');
     }
-    // Read-only everywhere except the chat route: POST /api/hermes/chat is the one write path.
+    // Read-only everywhere except the write paths: the chat route and the exec-job relay.
+    const isExecWrite =
+      pathname === '/api/hermes/exec-jobs' ||
+      pathname === '/api/hermes/exec-jobs/claim' ||
+      EXEC_RESULT_RE.test(pathname);
     if (
       req.method !== 'GET' &&
       req.method !== 'HEAD' &&
-      !(req.method === 'POST' && pathname === '/api/hermes/chat')
+      !(req.method === 'POST' && (pathname === '/api/hermes/chat' || isExecWrite))
     ) {
       return sendError(req, res, 405, 'method_not_allowed');
     }
@@ -290,6 +398,17 @@ export function startLanServer(opts = {}) {
         if (req.method !== 'POST') return sendError(req, res, 405, 'method_not_allowed');
         return handleChat(req, res);
       }
+      if (pathname === '/api/hermes/exec-jobs' && req.method === 'POST')
+        return handleExecEnqueue(req, res);
+      if (pathname === '/api/hermes/exec-jobs/claim' && req.method === 'POST')
+        return handleExecClaim(req, res);
+      const execResultMatch = EXEC_RESULT_RE.exec(pathname);
+      if (execResultMatch) {
+        if (req.method !== 'POST') return sendError(req, res, 405, 'method_not_allowed');
+        return handleExecResult(req, res, execResultMatch[1]);
+      }
+      const execStatusMatch = EXEC_STATUS_RE.exec(pathname);
+      if (execStatusMatch) return handleExecStatus(req, res, execStatusMatch[1]);
       return api(req, res, pathname, query);
     }
     if (pathname === '/m' || pathname.startsWith('/m/')) return staticFile(req, res, pathname);

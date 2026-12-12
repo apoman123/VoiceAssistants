@@ -11,6 +11,7 @@ import { codexModels, probeCodex, resolveCodex } from './codex.mjs';
 import { handleHermesConsole } from './hermesconsole.mjs';
 import { handleLanControl, lanControl } from './lancontrol.mjs';
 import { DEFAULT_LOOK, LOOKS, LOOK_GREETINGS, LOOK_BODY, LOOK_STYLE } from './looks.mjs';
+import { createPhoneExecQueue } from './phoneexec.mjs';
 import {
   SAFE,
   checkDrawAction,
@@ -6089,10 +6090,13 @@ const mobileWebDir =
     path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../mobileweb'),
   ].find((dir) => dir && existsSync(dir)) ?? null;
 /** The LAN server behind the panel's phone-connection toggle. */
+/** The phone-exec job queue: one instance shared by the LAN routes and the pane's protocol views. */
+const phoneExec = createPhoneExecQueue();
 const lanCtl = lanControl({
   dataDir: DATA_DIR,
   webDir: mobileWebDir,
   version: VERSION,
+  phoneExec,
   log: (line) => console.error(line),
 });
 
@@ -6129,7 +6133,7 @@ createInterface({ input: process.stdin })
       panelOpen = false;
       logLine('panel_closed', { why: String(m.why ?? ''), ms: Date.now() - panelAt });
     } else if (m.type === 'hermes_console') {
-      handleHermesConsole(m)
+      handleHermesConsole(m, { phoneExec })
         .then(send)
         .catch((e) => console.error('hermes console', e));
     } else if (m.type === 'lan_control') {

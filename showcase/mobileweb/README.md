@@ -10,7 +10,12 @@ build by `showcase/tauri/build.sh`.
   list; open a transcript to read it.
 - **Chat** — a Hermes-style composer under every open session, plus a `#/chat` view with a
   profile picker for a fresh conversation. Replies are one-shot; the message rides the desktop's
-  stdin transport, never argv.
+  stdin transport, never argv. The composer's run-target toggle (🖥 Desktop / 📱 Phone, persisted
+  per tab) chooses where the agent's code runs.
+- **Phone execution** — in phone mode the app parses the agent's `phone-run` blocks
+  (`lib/phoneexec.js`), runs each snippet in a sandboxed Worker (no DOM, fetch disabled, 10 s
+  timeout) and sends the results back to the agent; it also polls the desktop's exec queue every
+  4 s for jobs the desktop pane enqueued.
 - **Cron / Status** — scheduled jobs and their runs, and the desktop's link health.
 
 ## How a phone reaches it
@@ -27,12 +32,13 @@ build by `showcase/tauri/build.sh`.
 
 | File            | Role                                                                  |
 | --------------- | --------------------------------------------------------------------- |
-| `app.js`        | Views, rendering, chat state, the token fragment absorb               |
-| `lib/api.js`    | Fetch wrapper (Bearer header, typed errors) + the `chat()` POST       |
+| `app.js`        | Views, rendering, chat state, the token fragment absorb, exec claim loop |
+| `lib/api.js`    | Fetch wrapper (Bearer header, typed errors) + the `chat()` and exec-relay calls |
+| `lib/phoneexec.js` | `phone-run` block parser, feedback formatter, sandboxed Worker runner |
 | `lib/state.js`  | Hash router, session filtering, the pure `applyChatReply` reducer     |
 | `lib/format.js` | Time/size/label formatting                                            |
-| `styles.css`    | Tokens from the desktop theme; composer and chat bubbles              |
-| `tests/`        | `node --test` suites (state, api, format)                             |
+| `styles.css`    | Tokens from the desktop theme; composer, run-target toggle and chat bubbles |
+| `tests/`        | `node --test` suites (state, api, format, phoneexec)                  |
 
 ## Tests
 

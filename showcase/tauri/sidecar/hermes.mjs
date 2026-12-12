@@ -14,6 +14,16 @@ const HERMES_TIMEOUT_MS = 20_000;
 export const CHAT_RUN_BUDGET_S = 300;
 export const CHAT_MAX_TURNS = 20;
 const CHAT_TIMEOUT_MS = (CHAT_RUN_BUDGET_S + 60) * 1000;
+/**
+ * The execution-context instruction prepended to every phone-mode message. Single source both
+ * consoles share: it tells the agent how to hand code to the phone (`phone-run` fenced blocks)
+ * and forbids claiming execution it has not seen results for.
+ */
+export const PHONE_EXEC_INSTRUCTION =
+  'Execution context: the user is talking from a phone. When your answer needs code executed, ' +
+  'wrap each JavaScript snippet in a fenced block whose info string is phone-run — the console ' +
+  'runs it on the phone in a sandbox (no network, no DOM, output captured) and sends the output ' +
+  'back to you. Never claim code ran unless you see phone-run results.';
 const ANSI = /\u001b\[[0-9;]*[A-Za-z]/g;
 const EM_DASH = '—';
 
@@ -540,8 +550,9 @@ export async function cronStatus({ profile, env, run = runHermes } = {}) {
  *
  * Args:
  *   text: the user's message. opts.profile: target profile (the CLI's active one when absent).
- *   opts.sessionId: continue that session instead of starting a new one. opts.runBudget /
- *   opts.maxTurns: override the guardrails.
+ *   opts.sessionId: continue that session instead of starting a new one. opts.execMode: 'phone'
+ *   prepends PHONE_EXEC_INSTRUCTION so the agent can hand code to the phone; the default
+ *   'desktop' sends the text verbatim. opts.runBudget / opts.maxTurns: override the guardrails.
  *
  * Returns: parseChatOutput's { reply, sessionId }. Rejects with HermesCliError like every other
  * call (hermes_missing, hermes_timeout, hermes_failed).
@@ -550,6 +561,7 @@ export async function chatSend({
   profile,
   sessionId,
   text,
+  execMode = 'desktop',
   runBudget = CHAT_RUN_BUDGET_S,
   maxTurns = CHAT_MAX_TURNS,
   env,
@@ -571,7 +583,7 @@ export async function chatSend({
   ];
   const out = await run(args, {
     env,
-    input: text,
+    input: execMode === 'phone' ? `${PHONE_EXEC_INSTRUCTION}\n\n${text}` : text,
     timeout: CHAT_TIMEOUT_MS,
     mergeStderr: true, // the session_id marker rides on stderr in quiet mode
   });

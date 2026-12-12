@@ -1,13 +1,15 @@
 // The LAN server over real HTTP: every console route against a fixture hermes runner, the chat write route
-// (POST /api/hermes/chat: validation, serialization, error mapping), pairing-token auth (enforced off loopback,
-// exempt on it), static serving with the traversal guard, and the error shapes the mobile UI reads.
+// (POST /api/hermes/chat: validation, serialization, error mapping), the phone-exec job relay (enqueue /
+// claim / result / status, single-consumer delivery, one queue behind two doors), pairing-token auth (enforced
+// off loopback, exempt on it), static serving with the traversal guard, and the error shapes the mobile UI reads.
 // Run: npm test
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { HermesCliError } from '../hermes.mjs';
+import { HermesCliError, PHONE_EXEC_INSTRUCTION } from '../hermes.mjs';
 import { generateToken, startLanServer } from '../lan.mjs';
+import { createPhoneExecQueue } from '../phoneexec.mjs';
 
 // ---------- fixtures (the same shapes test/hermes.test.mjs pins) ----------
 const PROFILES_OUT = [
@@ -313,6 +315,79 @@ assert.equal(typeof portA, 'number');
   assert.equal(res.status, 413);
   assert.equal(body.error.code, 'payload_too_large');
 }
+
+// ---------- exec-jobs relay on server A: enqueue / claim / result / status ----------
+const postExec = (port, pathname, body, raw) =>
+  request(port, pathname, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: raw ?? JSON.stringify(body),
+  });
+{
+  const res = await postExec(portA, '/api/hermes/exec-jobs', {
+    code: 'console.log(42)',
+    source: 'pane',
+  });
+  const { jobId } = await res.json();
+  assert.equal(res.status, 200);
+  assert.ok(jobId, 'enqueue answers with a job id');
+  const claim = await (await postExec(portA, '/api/hermes/exec-jobs/claim', {})).json();
+  const job = claim.jobs.find((j) => j.jobId === jobId);
+  assert.ok(job, 'the pane-enqueued job is claimable by a phone');
+  assert.equal(job.code, 'console.log(42)');
+  assert.equal(job.source, 'pane');
+  const claim2 = await (await postExec(portA, '/api/hermes/exec-jobs/claim', {})).json();
+  assert.ok(
+    !claim2.jobs.some((j) => j.jobId === jobId),
+    'claiming is single-consumer: the job is delivered exactly once',
+  );
+  const result = await postExec(portA, `/api/hermes/exec-jobs/${jobId}/result`, {
+    ok: true,
+    stdout: '42\n',
+    durationMs: 3,
+  });
+  assert.equal(result.status, 200);
+  assert.equal((await result.json()).state, 'done');
+  const st = await (await request(portA, `/api/hermes/exec-jobs/${jobId}`)).json();
+  assert.equal(st.state, 'done');
+  assert.equal(st.result.stdout, '42\n');
+  assert.equal(st.result.ok, true);
+  assert.equal(st.result.durationMs, 3);
+}
+{
+  // Validation at the edge: empty code, a non-JSON body, and code over the queue cap.
+  let res = await postExec(portA, '/api/hermes/exec-jobs', { code: '   ' });
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).error.code, 'bad_request');
+  res = await postExec(portA, '/api/hermes/exec-jobs', null, 'not json');
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).error.code, 'bad_request');
+  res = await postExec(portA, '/api/hermes/exec-jobs', { code: 'x'.repeat(40 * 1024) });
+  assert.equal(res.status, 413, 'code over the queue cap is answered like an oversized body');
+  assert.equal((await res.json()).error.code, 'payload_too_large');
+}
+{
+  // Method discipline: the enqueue path is POST-only, a result is POST-only, and an unknown id
+  // reads as 404 on the status route.
+  let res = await request(portA, '/api/hermes/exec-jobs');
+  assert.equal(res.status, 404, 'GET on the enqueue path falls through to the API 404');
+  res = await request(portA, '/api/hermes/exec-jobs/nope/result');
+  assert.equal(res.status, 405, 'GET on the result path is a method error');
+  res = await request(portA, '/api/hermes/exec-jobs/unknown-id', { method: 'POST' });
+  assert.equal(res.status, 405, 'POST on the status path is not a write route');
+  res = await request(portA, '/api/hermes/exec-jobs/unknown-id');
+  assert.equal(res.status, 404);
+  assert.equal((await res.json()).error.code, 'not_found');
+}
+{
+  // A result for a job that was never claimed is a state conflict, not a queue error.
+  const { jobId } = await (
+    await postExec(portA, '/api/hermes/exec-jobs', { code: 'unclaimed()' })
+  ).json();
+  const res = await postExec(portA, `/api/hermes/exec-jobs/${jobId}/result`, { ok: true });
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).error.code, 'bad_state');
+}
 {
   const res = await request(portA, '/');
   assert.equal(res.status, 302);
@@ -398,6 +473,16 @@ const portB = lanB.address().port;
   assert.equal(res.status, 401);
   assert.equal(body.error.code, 'unauthorized');
 }
+{
+  // The exec relay is behind the same token: enqueuing off loopback without it is rejected.
+  const res = await request(portB, '/api/hermes/exec-jobs', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ code: '1+1' }),
+  });
+  assert.equal(res.status, 401);
+  assert.equal((await res.json()).error.code, 'unauthorized');
+}
 await lanB.close();
 
 // ---------- server C: the detail route searches other profiles for the id ----------
@@ -481,6 +566,63 @@ await lanC.close();
   assert.equal((await r2.json()).reply, 'pong');
   assert.equal(maxActive, 1, 'two concurrent chats never run the agent at the same time');
   await lanD.close();
+}
+
+// ---------- server E: one queue behind two doors (the pane's and the phone's) ----------
+{
+  const shared = createPhoneExecQueue();
+  const lanE1 = startLanServer({ phoneExec: shared, hermes: { env: {}, run: makeRun([]) } });
+  const lanE2 = startLanServer({ phoneExec: shared, hermes: { env: {}, run: makeRun([]) } });
+  await Promise.all([lanE1.ready, lanE2.ready]);
+  const post = (port, pathname, body) =>
+    request(port, pathname, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  const { jobId } = await (
+    await post(lanE1.address().port, '/api/hermes/exec-jobs', { code: '1+1', source: 'pane' })
+  ).json();
+  const claim = await (await post(lanE2.address().port, '/api/hermes/exec-jobs/claim', {})).json();
+  assert.ok(
+    claim.jobs.some((j) => j.jobId === jobId),
+    'the second door claims what the first door queued — one queue, two front doors',
+  );
+  await Promise.all([lanE1.close(), lanE2.close()]);
+}
+
+// ---------- server F: execMode and conversation-context passthrough over HTTP ----------
+{
+  const seenOpts = [];
+  const run = async (args, opts) => {
+    seenOpts.push(opts);
+    if (args.includes('chat')) return 'pong\n\nsession_id: local-abc\n';
+    return '';
+  };
+  const lanF = startLanServer({ hermes: { env: {}, run } });
+  await lanF.ready;
+  const post = (pathname, body) =>
+    request(lanF.address().port, pathname, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  await post('/api/hermes/chat', { text: 'run 1+1', execMode: 'phone' });
+  assert.ok(
+    seenOpts.at(-1).input.startsWith(PHONE_EXEC_INSTRUCTION),
+    'execMode phone prepends the execution instruction on stdin',
+  );
+  await post('/api/hermes/chat', { text: 'plain' });
+  assert.equal(seenOpts.at(-1).input, 'plain', 'desktop mode sends the text verbatim');
+  // The exec enqueue carries the conversation context to whichever phone claims the job.
+  const { jobId } = await (
+    await post('/api/hermes/exec-jobs', { code: 'f()', sessionId: 'local-abc', profile: 'edith' })
+  ).json();
+  const claim = await (await post('/api/hermes/exec-jobs/claim', {})).json();
+  const job = claim.jobs.find((j) => j.jobId === jobId);
+  assert.equal(job.sessionId, 'local-abc');
+  assert.equal(job.profile, 'edith');
+  await lanF.close();
 }
 
 fs.rmSync(tmpParent, { recursive: true, force: true });

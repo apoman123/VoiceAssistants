@@ -311,3 +311,71 @@ test('chat 502 keeps the server error code', async () => {
     },
   );
 });
+
+// ── Phone-exec relay endpoints ────────────────────────────────────────
+
+test('chat forwards execMode when the run target is the phone', async () => {
+  const fx = fixtureFetch(fakeRes(200, { reply: 'pong', sessionId: 'local-abc' }));
+  const { api } = makeApi(fx);
+  await api.chat({ text: 'run 1+1', execMode: 'phone' });
+  assert.equal(fx.calls[0].init.method, 'POST');
+  assert.deepEqual(JSON.parse(fx.calls[0].init.body), { text: 'run 1+1', execMode: 'phone' });
+});
+
+test('execEnqueue POSTs code with optional conversation context', async () => {
+  const fx = fixtureFetch(fakeRes(200, { jobId: 'job-1' }));
+  const { api } = makeApi(fx);
+  const body = await api.execEnqueue({
+    code: 'print(1)',
+    source: 'pane',
+    sessionId: 'local-abc',
+    profile: 'edith',
+  });
+  assert.equal(body.jobId, 'job-1');
+  assert.equal(fx.calls[0].url, 'http://desktop.local/api/hermes/exec-jobs');
+  assert.equal(fx.calls[0].init.method, 'POST');
+  const payload = JSON.parse(fx.calls[0].init.body);
+  assert.equal(payload.code, 'print(1)');
+  assert.equal(payload.source, 'pane');
+  assert.equal(payload.sessionId, 'local-abc');
+  assert.equal(payload.profile, 'edith');
+  assert.ok(!('lang' in payload), 'undefined fields are dropped by serialization');
+});
+
+test('execClaim, execResult and execStatus hit their routes', async () => {
+  const fx = fixtureFetch(
+    fakeRes(200, { jobs: [{ jobId: 'job-1', code: 'print(1)' }] }),
+    fakeRes(200, { state: 'done' }),
+    fakeRes(200, { state: 'done', result: { ok: true, stdout: '1\n' } }),
+  );
+  const { api } = makeApi(fx);
+  const claimed = await api.execClaim();
+  assert.equal(claimed.jobs[0].jobId, 'job-1');
+  assert.equal(fx.calls[0].url, 'http://desktop.local/api/hermes/exec-jobs/claim');
+  assert.equal(fx.calls[0].init.method, 'POST');
+  await api.execResult('job-1', { ok: true, stdout: '1\n', durationMs: 3 });
+  assert.equal(fx.calls[1].url, 'http://desktop.local/api/hermes/exec-jobs/job-1/result');
+  assert.equal(fx.calls[1].init.method, 'POST');
+  const resultPayload = JSON.parse(fx.calls[1].init.body);
+  assert.equal(resultPayload.ok, true);
+  assert.equal(resultPayload.stdout, '1\n');
+  assert.equal(resultPayload.durationMs, 3);
+  await api.execStatus('job-1');
+  assert.equal(fx.calls[2].url, 'http://desktop.local/api/hermes/exec-jobs/job-1');
+  assert.equal(fx.calls[2].init.method, 'GET');
+});
+
+test('exec relay failures keep the server error code', async () => {
+  const fx = fixtureFetch(
+    fakeRes(409, { error: { code: 'queue_full', message: 'queue is full' } }),
+  );
+  const { api } = makeApi(fx);
+  await assert.rejects(
+    () => api.execEnqueue({ code: 'x' }),
+    (err) => {
+      assert.equal(err.code, 'queue_full');
+      assert.equal(err.status, 409);
+      return true;
+    },
+  );
+});

@@ -50,6 +50,8 @@ const lanMsg = (msg) => ({ type: 'panel', msg: { kind: 'lan', ...msg } });
  * Args:
  *   opts.dataDir: where the pairing token is stored (required for enable/reset).
  *   opts.webDir: folder served at /m. opts.hermes/opts.version: forwarded to startLanServer.
+ *   opts.phoneExec: the shared phone-exec job queue forwarded to startLanServer (the sidekick
+ *   passes the same instance it gives the pane's protocol views; a fresh queue when omitted).
  *   opts.port: preferred port (default 8742). opts.log: line logger (never receives the token).
  *
  * Returns: { status, enable, disable, reset, close }.
@@ -60,6 +62,7 @@ export function lanControl(opts = {}) {
     webDir = null,
     hermes = {},
     version = null,
+    phoneExec = null,
     port = DEFAULT_PORT,
     log = () => {},
   } = opts;
@@ -89,7 +92,16 @@ export function lanControl(opts = {}) {
       token = generateToken();
       saveToken(dataDir, token);
     }
-    const lan = startLanServer({ host: '0.0.0.0', port, token, webDir, hermes, version, log });
+    const lan = startLanServer({
+      host: '0.0.0.0',
+      port,
+      token,
+      webDir,
+      hermes,
+      version,
+      phoneExec,
+      log,
+    });
     try {
       await lan.ready;
     } catch (error) {

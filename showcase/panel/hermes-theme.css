@@ -301,11 +301,37 @@
   gap: 0.5rem;
 }
 
+#pane-hermes .hz-composer-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  margin-top: 0.25rem;
+}
+
+#pane-hermes .hz-modes {
+  display: flex;
+  gap: 0.375rem;
+}
+
+#pane-hermes .hz-mode-btn {
+  padding: 0.25rem 0.625rem;
+  border: 1px solid var(--hz-stroke-secondary);
+  border-radius: var(--hz-radius-md);
+  background: transparent;
+  color: var(--hz-muted);
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+#pane-hermes .hz-mode-btn-on {
+  border-color: var(--hz-primary);
+  color: var(--hz-foreground);
+}
+
 #pane-hermes .hz-composer {
   display: flex;
   gap: 0.5rem;
   align-items: stretch;
-  margin-top: 0.25rem;
 }
 
 #pane-hermes .hz-composer-input {

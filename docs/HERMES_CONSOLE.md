@@ -3,8 +3,10 @@
 The Hermes console lets you watch, browse and **talk to** your Hermes agents
 from the Jarvis desktop app and from your phone: profiles, past sessions (with
 transcripts), cron jobs and their run history, gateway status — plus a
-Hermes-style text chat. Browsing is **read-only**; the one write path is the
-text chat, which creates or resumes Hermes sessions and changes nothing else.
+Hermes-style text chat and a run-target toggle (🖥 desktop / 📱 phone) that lets
+the phone execute the code the agent writes. Browsing is **read-only**; the
+write paths are the text chat, which creates or resumes Hermes sessions, and
+the phone-exec job relay, which never reaches the agent.
 Everything goes through the `hermes` CLI installed on the desktop (fixtures
 pinned to v0.23.0 output).
 
@@ -18,6 +20,7 @@ Plan and design rationale: `docs/HERMES_CONSOLE_PLAN.md`.
 | Console protocol | `showcase/tauri/sidecar/hermesconsole.mjs`             | Maps `hermes_console` panel messages to `{type:'panel', msg:{kind:'hermes', …}}` replies; CLI failures become typed error states, never crashes.                                             |
 | LAN server       | `showcase/tauri/sidecar/lan.mjs`                       | JSON API under `/api/*` plus the mobile web UI at `/m`. Bearer pairing token for non-loopback clients; loopback is exempt.                                                                   |
 | LAN toggle       | `showcase/tauri/sidecar/lancontrol.mjs`                | The panel's "Allow phone connection" lifecycle: start/stop the server on `0.0.0.0:8742`, persist the token in the data dir, hand it out exactly once.                                        |
+| Phone-exec queue | `showcase/tauri/sidecar/phoneexec.mjs`                 | Ephemeral, single-consumer job queue relaying agent-authored snippets between the pane and the phone (enqueue / claim / result / status); never reaches the agent.                            |
 | Desktop pane     | `showcase/panel/hermes-console.js`, `hermes-theme.css` | The "Hermes" page in the desktop panel, themed with the Hermes desktop's light tokens.                                                                                                       |
 | Mobile web UI    | `showcase/mobileweb/`                                  | The phone interface (Sessions / Profiles / Cron / Status), served at `/m`, bundled into the desktop build by `showcase/tauri/build.sh`.                                                      |
 | Native app       | `mobile/`                                              | The revived Jarvis Console Expo app: Connect screen, console WebView, status screen. See `mobile/README.md`.                                                                                 |
@@ -54,6 +57,38 @@ write route (`POST /api/hermes/chat`, 64 KB body cap) and runs are serialized
 one at a time — several phones can queue messages, but the agent never runs
 two conversations at once. Replies that fail come back as typed error states
 in the UI, and a failed send never wedges the queue.
+
+## Running code on your phone
+
+Every chat composer carries a **run-target toggle**: 🖥 Desktop (the default —
+everything runs on the desktop exactly as before) or 📱 Phone. In phone mode
+every message is prefixed with one short execution-context instruction (a
+single shared constant, `PHONE_EXEC_INSTRUCTION`), so the agent knows it may
+hand code to the phone:
+
+- The agent wraps each snippet in a fenced block with the info string
+  `phone-run`.
+- **From the phone**: the app parses the blocks out of the reply, runs each
+  snippet in an on-device sandbox — a Web Worker realm with no DOM access,
+  `fetch` disabled, a 10 s hard timeout and captured output — and sends the
+  results back to the agent as a follow-up message, so it can verify or fix
+  its own code.
+- **From the desktop pane**: the pane enqueues each block into the shared exec
+  queue (`phoneexec.mjs`) carrying the conversation; the phone claims the job
+  (polling every 4 s), runs it, reports the result and routes the feedback
+  back into the originating session.
+
+Queue discipline: jobs are ephemeral (in-memory), token-gated at the LAN edge
+and capped (code 32 KB, queue depth 16, results 16 KB), with 5 min pending /
+10 min running TTLs swept lazily. Claiming is single-consumer — two phones
+never run the same job. The exec-jobs routes never reach the agent: the chat
+stays the only write path to Hermes.
+
+What the sandbox is **not**: a sideloaded app cannot be granted desktop-class
+OS control (no reading other apps' screens, no synthetic clicks, no arbitrary
+shell — that is an OS sandbox, not a design choice), and the in-app realm only
+covers JavaScript. Camera, files and notifications need explicit permission
+prompts: roadmap, not v1.
 
 ## Pairing your phone
 
@@ -115,6 +150,11 @@ ios` on macOS with Xcode → unsigned IPA → sideload with Sidestore, which
   future work; text chat (above) covers conversing with the agents today.
 - Chat runs are one-shot per message: the UI shows a "Thinking…" bubble and
   the reply arrives when the agent finishes (no token streaming).
+- Phone execution runs **JavaScript only** in the app's sandbox: no DOM, no
+  network, 10 s timeout; native capabilities (camera, files, notifications)
+  are permission-gated follow-ups. The desktop pane shows a "Sent to phone"
+  note but does not live-poll job status — the phone's feedback lands in the
+  session transcript and appears on refresh.
 - The parsers are pinned to hermes CLI **v0.23.0** output shapes; a CLI
   upgrade needs its fixtures re-checked (`test/hermes.test.mjs` is the
   source of truth).

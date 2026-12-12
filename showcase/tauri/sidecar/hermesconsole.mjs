@@ -1,7 +1,8 @@
 // hermesconsole.mjs — maps the panel's Hermes console requests onto hermes.mjs calls and shapes the
 // results as panel messages ({ type: 'panel', msg: { kind: 'hermes', ... } }) that Rust forwards to the
-// webview verbatim. Pure mapping, no I/O of its own: callers inject { hermes } (env/run) in tests; a CLI
-// failure becomes a typed error state in the message, never a throw into the protocol loop.
+// webview verbatim. Pure mapping, no I/O of its own: callers inject { hermes } (env/run) and the
+// phone-exec queue in tests; a CLI failure becomes a typed error state in the message, never a throw
+// into the protocol loop.
 import {
   HermesCliError,
   chatSend,
@@ -14,8 +15,19 @@ import {
   listProfiles,
   listSessions,
 } from './hermes.mjs';
+import { PhoneExecError } from './phoneexec.mjs';
 
-const VIEWS = new Set(['status', 'profiles', 'sessions', 'session', 'cron', 'cronJob', 'chatSend']);
+const VIEWS = new Set([
+  'status',
+  'profiles',
+  'sessions',
+  'session',
+  'cron',
+  'cronJob',
+  'chatSend',
+  'execJobEnqueue',
+  'execJobStatus',
+]);
 const ECHO_KEYS = ['profile', 'sessionId', 'jobId', 'limit'];
 
 /** Wraps console data in the panel envelope; Rust evals msg straight into window.__panel. */
@@ -26,7 +38,7 @@ const echoOf = (msg) =>
   Object.fromEntries(ECHO_KEYS.filter((k) => msg[k] !== undefined).map((k) => [k, msg[k]]));
 
 /** One console view as data (or a bad-request error); throws HermesCliError for CLI failures. */
-async function viewData(viewName, msg, hermesOpts) {
+async function viewData(viewName, msg, hermesOpts, phoneExec) {
   switch (viewName) {
     case 'profiles':
       return { profiles: await listProfiles(hermesOpts) };
@@ -62,9 +74,35 @@ async function viewData(viewName, msg, hermesOpts) {
       const { reply, sessionId } = await chatSend({
         sessionId: msg.sessionId || undefined,
         text,
+        execMode: msg.execMode === 'phone' ? 'phone' : 'desktop',
         ...hermesOpts,
       });
       return { reply, sessionId };
+    }
+    case 'execJobEnqueue': {
+      // The pane's door into the phone-exec relay: agent-authored code queued for the phone to
+      // claim and run. Queue rejections become typed error states, never protocol-loop throws.
+      if (!phoneExec)
+        return { error: { code: 'internal', message: 'The exec queue is unavailable.' } };
+      try {
+        return phoneExec.enqueue({
+          code: msg.code,
+          lang: msg.lang,
+          source: 'pane',
+          sessionId: msg.sessionId,
+          profile: msg.profile,
+        });
+      } catch (error) {
+        if (error instanceof PhoneExecError)
+          return { error: { code: error.code, message: error.message } };
+        throw error;
+      }
+    }
+    case 'execJobStatus': {
+      if (!msg.jobId) return { error: { code: 'bad_request', message: 'Missing job id.' } };
+      if (!phoneExec)
+        return { error: { code: 'internal', message: 'The exec queue is unavailable.' } };
+      return phoneExec.status(msg.jobId);
     }
     default: {
       const [presence, status] = await Promise.all([
@@ -80,8 +118,10 @@ async function viewData(viewName, msg, hermesOpts) {
  * Handles one panel message of type hermes_console.
  *
  * Args:
- *   msg: { view, profile?, sessionId?, jobId?, limit?, text? }; an unknown view falls back to 'status'.
- *   opts: { hermes } — { env, run, profile } forwarded to hermes.mjs (tests inject fixtures).
+ *   msg: { view, profile?, sessionId?, jobId?, limit?, text?, code?, lang?, execMode? }; an unknown
+ *   view falls back to 'status'.
+ *   opts: { hermes, phoneExec } — { env, run, profile } forwarded to hermes.mjs and the shared
+ *   phone-exec queue (both injected by the caller; tests use fixtures).
  *
  * Returns: { type: 'panel', msg: { kind: 'hermes', view, echo, ...data-or-error } }.
  */
@@ -90,9 +130,16 @@ export async function handleHermesConsole(msg = {}, opts = {}) {
   const hermesOpts = { ...(opts.hermes ?? {}) };
   if (msg.profile) hermesOpts.profile = msg.profile;
   try {
-    const data = await viewData(viewName, msg, hermesOpts);
+    const data = await viewData(viewName, msg, hermesOpts, opts.phoneExec ?? null);
     return panelMsg({ view: viewName, echo: echoOf(msg), ...data });
   } catch (error) {
+    if (error instanceof PhoneExecError) {
+      return panelMsg({
+        view: viewName,
+        echo: echoOf(msg),
+        error: { code: error.code, message: error.message },
+      });
+    }
     if (error instanceof HermesCliError) {
       return panelMsg({
         view: viewName,

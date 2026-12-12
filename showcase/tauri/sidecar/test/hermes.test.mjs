@@ -26,6 +26,7 @@ import {
   parseProfileList,
   parseProfileShow,
   parseSessionsList,
+  PHONE_EXEC_INSTRUCTION,
   profileInfo,
   runHermes,
   stripAnsi,
@@ -505,6 +506,46 @@ const fakeRun = (output) => {
   assert.ok(
     !seen[0].args.includes('hello "quoted" $text'),
     'no user text ever reaches the argument list',
+  );
+}
+{
+  // Phone mode: the instruction prefix rides on stdin ahead of the text; the CLI shape is
+  // unchanged and user text still never reaches argv.
+  const seen = [];
+  const run = async (args, opts) => {
+    seen.push({ args, opts });
+    return 'pong\n\nsession_id: local-new\n';
+  };
+  await chatSend({ profile: 'edith', text: 'run 21*2', execMode: 'phone', run });
+  assert.equal(
+    seen[0].opts.input,
+    `${PHONE_EXEC_INSTRUCTION}\n\nrun 21*2`,
+    'the instruction rides on stdin ahead of the text',
+  );
+  assert.deepEqual(
+    seen[0].args,
+    [
+      '-p',
+      'edith',
+      'chat',
+      '-Q',
+      '--format',
+      'text',
+      '--query-file',
+      '-',
+      '--source',
+      'cli',
+      '--max-turns',
+      '20',
+      '--run-budget',
+      '300',
+    ],
+    'phone mode does not change the CLI shape',
+  );
+  assert.ok(!seen[0].args.includes('run 21*2'), 'user text still never reaches the argument list');
+  assert.ok(
+    PHONE_EXEC_INSTRUCTION.includes('phone-run'),
+    'the instruction names the marker the consoles parse',
   );
 }
 {

@@ -2,8 +2,9 @@
 // forwarding), answers come back as panel envelopes carrying an echo, and CLI failures become typed
 // error states instead of throws. Fixtures mirror the shapes test/hermes.test.mjs pins. Run: npm test
 import assert from 'node:assert/strict';
-import { HermesCliError } from '../hermes.mjs';
+import { HermesCliError, PHONE_EXEC_INSTRUCTION } from '../hermes.mjs';
 import { handleHermesConsole } from '../hermesconsole.mjs';
+import { createPhoneExecQueue } from '../phoneexec.mjs';
 
 // ---------- fixtures ----------
 const PROFILE_LIST = [
@@ -256,5 +257,52 @@ const ask = async (msg, calls, fail) =>
     },
   );
   assert.equal(res.msg.error.code, 'internal');
+}
+
+// ---------- execJobEnqueue / execJobStatus: the pane's door into the phone relay ----------
+{
+  const phoneExec = createPhoneExecQueue();
+  const enq = await handleHermesConsole(
+    { view: 'execJobEnqueue', code: 'console.log(1+1)', jobId: 'j1' },
+    { phoneExec },
+  );
+  assert.equal(enq.msg.view, 'execJobEnqueue');
+  assert.ok(enq.msg.jobId, 'enqueue answers with a job id');
+  assert.deepEqual(enq.msg.echo, { jobId: 'j1' });
+  const st = await handleHermesConsole(
+    { view: 'execJobStatus', jobId: enq.msg.jobId },
+    {
+      phoneExec,
+    },
+  );
+  assert.equal(st.msg.state, 'pending', 'the queued job is pending until a phone claims it');
+}
+{
+  // Validation rides at the queue's edge: empty code and a missing job id are typed errors.
+  const phoneExec = createPhoneExecQueue();
+  const bad = await handleHermesConsole({ view: 'execJobEnqueue', code: '  ' }, { phoneExec });
+  assert.equal(bad.msg.error.code, 'bad_request');
+  const noId = await handleHermesConsole({ view: 'execJobStatus' }, { phoneExec });
+  assert.equal(noId.msg.error.code, 'bad_request');
+}
+{
+  // A harness without the queue wired gets a typed internal error, never a protocol throw.
+  const res = await handleHermesConsole({ view: 'execJobEnqueue', code: 'x' }, {});
+  assert.equal(res.msg.error.code, 'internal');
+}
+{
+  // execMode: 'phone' prepends the execution instruction on stdin; the default sends verbatim.
+  const seen = [];
+  const run = async (args, opts) => {
+    seen.push(opts);
+    return 'pong\n\nsession_id: local-abc\n';
+  };
+  await handleHermesConsole(
+    { view: 'chatSend', text: 'run 2+2', execMode: 'phone' },
+    { hermes: { env: {}, run } },
+  );
+  assert.equal(seen[0].input, `${PHONE_EXEC_INSTRUCTION}\n\nrun 2+2`);
+  await handleHermesConsole({ view: 'chatSend', text: 'hi there' }, { hermes: { env: {}, run } });
+  assert.equal(seen[1].input, 'hi there', 'desktop mode sends the text verbatim');
 }
 console.log('hermesconsole tests: passed');

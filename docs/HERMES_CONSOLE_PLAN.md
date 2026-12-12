@@ -252,3 +252,58 @@ text input interface so i can also use text to comunicate with my agents."
   **stderr** — the chat path merges the streams (`runHermes` `mergeStderr`)
   and `parseChatOutput` separates them. And `execFile` has no `input` option:
   stdin is fed by hand and closed, or a `--query-file -` reader hangs forever.
+
+## 11. Addendum (2026-12-12): phone execution (R10)
+
+**User request (verbatim):** "i want the agent on the remote phone can also access the
+phone and even run code on it. just like the agent on the desktop. let the user choose
+to run on phone or remote desktop."
+
+**Platform reality (disclosed to the user):** a sideloaded app (Sidestore iOS / APK
+Android) cannot give an agent desktop-class OS control — no reading other apps'
+screens, no synthetic clicks, no arbitrary shell. That is an OS sandbox, not a
+design choice. What the phone can offer is an **in-app sandbox**: agent-authored
+JavaScript runs inside the app's own JS realm — no DOM, no network — with output
+capture and a hard timeout. Camera / files / notifications need explicit permission
+prompts: roadmap, not v1.
+
+**R10 — run-target selector.** Every chat composer (desktop pane and phone) offers
+🖥 Desktop (default; today's behaviour, untouched) vs 📱 Smartphone. In phone mode
+the message is prefixed with a short execution-context instruction; the prefix lives
+in one place (`PHONE_EXEC_INSTRUCTION` in hermes.mjs) so both consoles share it.
+
+**R10.1 — the phone-run relay.** When the agent needs code executed it wraps each
+snippet in a fenced block with the info string `phone-run`. The console (either
+surface) parses the blocks, enqueues a job, the phone claims it, runs it in a
+sandboxed Web Worker, posts the result back, and the console resumes the session
+with the formatted results so the agent can verify or fix its own code. The agent
+itself stays a black box: no MCP server, no changes to live Hermes profiles.
+
+**R10.2 — queue discipline.** Jobs are ephemeral (in-memory), token-gated at the
+LAN edge, and capped: code 32 KB, queue depth 16, results truncated at 16 KB; TTLs
+of 5 min (pending) and 10 min (running), swept lazily on access — no open timers.
+The LAN gains exactly four authenticated routes (enqueue / claim / result POSTs and
+a status GET); the sidekick protocol gains enqueue + status views for the pane. The
+chat route remains the only path that reaches the agent — exec-jobs never do.
+
+**P10 — breakdown:** `phoneexec.mjs` queue module + tests; LAN routes + tests;
+`chatSend` execMode + prefix tests; protocol views + tests; mobileweb block parser,
+sandbox runner and job loop + tests; pane selector + relay + CSS; docs (this
+addendum, HERMES_CONSOLE.md, README, SECURITY.md in-scope); opt-in smoke leg.
+
+**Implementation status (2026-12-13): built.** All P10 items landed: the
+`phoneexec.mjs` queue (+ tests, including conversation-context passthrough),
+four token-gated LAN routes (+ tests: single-consumer delivery, one queue
+behind two doors, execMode/context passthrough over HTTP), the `chatSend`
+execMode prefix (+ tests), the `execJobEnqueue`/`execJobStatus` protocol views
+(+ tests), the sidekick sharing one queue instance between the LAN routes and
+the pane, mobileweb (`lib/phoneexec.js` parser/feedback/sandbox, composer
+toggle, phone-run execution loop with a round guard, 4 s claim poller; 64
+tests), and the desktop pane (selector, relay enqueue with conversation
+context, CSS). The opt-in smoke leg was deferred: the LAN integration tests
+already exercise the routes over real HTTP, and the protocol views are covered
+at unit level. v1 scope decisions: the sandbox is JavaScript-only (Worker
+realm, fetch disabled, 10 s timeout, output capped); camera/files/
+notifications remain roadmap; pane→phone feedback rides the phone's follow-up
+chat message into the shared session; the pane shows a "Sent to phone" note
+without live job-status polling (follow-up).
