@@ -6514,7 +6514,7 @@ async function jobTick() {
   if (onboarding) return;
   for (const j of await takeDueJobs()) await runJob(j);
 }
-// Like the reminders: sleeps until the next job is due, capped at a minute so sleep and clock changes are noticed.
+/** Like the reminders: sleeps until the next job is due, capped at a minute so sleep and clock changes are noticed. */
 let jobTimer = null;
 /** Sleeps until the next scheduled job is due, capped at a minute to catch sleep and clock changes. */
 function scheduleJobs() {
@@ -6586,6 +6586,7 @@ refreshCodex(); // the crew's Codex slots count only once the CLI is checked, so
 // First run (or setup never finished): open the guide.
 // v2 added the "Control apps" (Accessibility) permission: people who finished setup before that
 // get the guide once more, on the permissions step.
+/** The setup version people have finished; anyone older gets the guide again. */
 const SETUP_VERSION = 2;
 if (config.onboarded && (config.setupVersion ?? 0) < SETUP_VERSION) {
   config.onboarded = false;
