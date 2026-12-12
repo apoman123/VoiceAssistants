@@ -116,6 +116,17 @@ Weakness (documented, not refactored here):
 - After the pass: full `npm test` + `npm run build` + `prettier --check` must be green;
   diffs sampled to confirm comment-only changes.
 
+Status (2026-12-12):
+
+- Sidecar modules + `sidekick.mjs`: **done**. The pass spanned commits `101123e`,
+  `acf75d8`, `bf2a638`, `b3e90ca`, `2ed9c7e`, `1a2ee9f` and `bb14339`; every batch was
+  comments-only with `node --check` + prettier verified. An independent top-level
+  rescan of `sidekick.mjs` reports **0 declarations without a JSDoc block**.
+- Browser JS (`showcase/jarvis/*.js`): **in progress**. `ink.js` carries 217 JSDoc
+  blocks from the earlier pass; `agent.js` is mostly object-literal/data code. The
+  continuation pass was interrupted mid-scan and left no uncommitted edits — re-run
+  an AST rescan before claiming completion for this group.
+
 ### Phase 5 — Final verification and report
 - `npm test` green on Windows (symlink block skips, everything else passes).
 - `npm run build` succeeds (esbuild + rebrand word check).
