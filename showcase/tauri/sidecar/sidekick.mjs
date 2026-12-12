@@ -8,6 +8,8 @@ import { CONFIG_PATH, DATA_DIR, JARVIS_DIR } from './datadir.mjs';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { ClaudeCodeAgent, claudeCodeInstaller, closeSpare } from './claudecode.mjs';
 import { codexModels, probeCodex, resolveCodex } from './codex.mjs';
+import { handleHermesConsole } from './hermesconsole.mjs';
+import { handleLanControl, lanControl } from './lancontrol.mjs';
 import { DEFAULT_LOOK, LOOKS, LOOK_GREETINGS, LOOK_BODY, LOOK_STYLE } from './looks.mjs';
 import {
   SAFE,
@@ -5854,6 +5856,18 @@ async function onGuide(m) {
   }
 }
 
+// The LAN server behind the panel's "Allow phone connection" toggle (lancontrol.mjs): the pairing
+// token lives in the data dir, and the mobile web UI is served from showcase/mobileweb. The bundled
+// build sets JARVIS_MOBILEWEB to wherever its static files end up.
+const lanCtl = lanControl({
+  dataDir: DATA_DIR,
+  webDir:
+    process.env.JARVIS_MOBILEWEB ||
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../mobileweb'),
+  version: VERSION,
+  log: (line) => console.error(line),
+});
+
 // ---------- main ----------
 createInterface({ input: process.stdin })
   .on('line', (line) => {
@@ -5886,6 +5900,14 @@ createInterface({ input: process.stdin })
     } else if (m.type === 'panel_closed') {
       panelOpen = false;
       logLine('panel_closed', { why: String(m.why ?? ''), ms: Date.now() - panelAt });
+    } else if (m.type === 'hermes_console') {
+      handleHermesConsole(m)
+        .then(send)
+        .catch((e) => console.error('hermes console', e));
+    } else if (m.type === 'lan_control') {
+      handleLanControl(m, lanCtl)
+        .then(send)
+        .catch((e) => console.error('lan control', e));
     } else if (
       m.type === 'panel_key' &&
       typeof m.provider === 'string' &&

@@ -1,0 +1,90 @@
+// Manual system smoke for the Hermes console protocol over the real sidekick process. Not
+// auto-run by run.mjs (the name does not match *.test.mjs) so CI stays fast: spawn sidekick.mjs
+// with an isolated data dir, drive hermes_console and lan_control over stdin, and assert the
+// protocol replies on stdout. Uses the real hermes CLI when installed; otherwise the profiles
+// view must come back as the typed hermes_missing error state.
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SIDECAR = path.resolve(HERE, '..');
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-console-smoke-'));
+const child = spawn(process.execPath, [path.join(SIDECAR, 'sidekick.mjs')], {
+  cwd: SIDECAR,
+  env: { ...process.env, JARVIS_DATA_DIR: dataDir },
+  stdio: ['pipe', 'pipe', 'pipe'],
+});
+
+const replies = [];
+let buf = '';
+child.stdout.on('data', (chunk) => {
+  buf += chunk;
+  let nl;
+  while ((nl = buf.indexOf('\n')) >= 0) {
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    try {
+      replies.push(JSON.parse(line));
+    } catch {
+      /* non-protocol stdout is ignored */
+    }
+  }
+});
+child.stderr.on('data', () => {});
+
+const done = new Promise((resolve) => {
+  const deadline = setTimeout(() => resolve('timeout'), 45_000);
+  const timer = setInterval(() => {
+    const hermes = replies.some((r) => r?.type === 'panel' && r?.msg?.kind === 'hermes');
+    const lan = replies.some((r) => r?.type === 'panel' && r?.msg?.kind === 'lan');
+    if (hermes && lan) {
+      clearTimeout(deadline);
+      clearInterval(timer);
+      resolve('ok');
+    }
+  }, 250);
+  child.on('exit', () => {
+    clearTimeout(deadline);
+    clearInterval(timer);
+    resolve('exit');
+  });
+});
+
+child.stdin.write(JSON.stringify({ type: 'hermes_console', view: 'profiles' }) + '\n');
+child.stdin.write(JSON.stringify({ type: 'lan_control', action: 'status' }) + '\n');
+
+const outcome = await done;
+child.kill();
+fs.rmSync(dataDir, { recursive: true, force: true });
+
+const hermesMsg = replies.find((r) => r?.type === 'panel' && r?.msg?.kind === 'hermes')?.msg;
+const lanMsg = replies.find((r) => r?.type === 'panel' && r?.msg?.kind === 'lan')?.msg;
+const problems = [];
+if (outcome !== 'ok') problems.push(`sidekick did not answer both messages (${outcome})`);
+if (!hermesMsg) problems.push('no hermes console reply');
+else if (
+  hermesMsg.view !== 'profiles' ||
+  !(Array.isArray(hermesMsg.profiles) || hermesMsg.error?.code === 'hermes_missing')
+)
+  problems.push(`unexpected profiles reply: ${JSON.stringify(hermesMsg).slice(0, 200)}`);
+if (!lanMsg) problems.push('no lan reply');
+else if (
+  lanMsg.action !== 'status' ||
+  lanMsg.running !== false ||
+  lanMsg.port !== 0 ||
+  lanMsg.hasToken !== false
+)
+  problems.push(`unexpected lan status: ${JSON.stringify(lanMsg).slice(0, 200)}`);
+
+if (problems.length) {
+  console.error(`hermes console smoke: FAILED\n- ${problems.join('\n- ')}`);
+  process.exit(1);
+}
+const detail = hermesMsg.error
+  ? `error state ${hermesMsg.error.code}`
+  : `${hermesMsg.profiles.length} profiles`;
+console.log(`hermes console smoke: passed (sidekick answered; ${detail}; lan status off)`);
