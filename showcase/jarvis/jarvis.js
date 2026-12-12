@@ -6,10 +6,13 @@
 (() => {
   const R = window.Jarvis;
   const TAU = Math.PI * 2;
+  /** Clamp v to the range [a, b]. */
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+  /** Smoothstep x into 0..1. */
   const smooth = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
 
   // Points spread evenly over a sphere (golden spiral). Enough to read as a globe at the default size.
+  /** n points spread evenly over a unit sphere. */
   const sphere = (n) =>
     Array.from({ length: n }, (_, i) => {
       const y = 1 - (2 * (i + 0.5)) / n,
@@ -31,6 +34,7 @@
 
   R.jarvis = {
     // Voice level: rises while it talks or hears you, settles to a slow breath otherwise.
+    /** The voice-driven LED level (0-1) for the state: the real voice while talking, the heard level while listening, a slow breath at rest. */
     level(st) {
       const t = st.t;
       if (st.mode === 'talk' && st.voice != null) return clamp(0.3 + st.voice * 0.9, 0, 1); // the real voice
@@ -50,6 +54,7 @@
 
     // The globe. st: { t, mode, act, actA, open, look:[x,y], speed, sq, wide, dizzy, sleepy }
     // cx, cy are cells; rad the radius in cells. put(x, y, level) writes a cell, the brightest write wins.
+    /** Draw the LED globe, a spinning voice-rippled point sphere with its lit heart, through the kit's put(). */
     body(k, cx, cy, rad, st) {
       const { put, L, th } = k,
         t = st.t;
@@ -132,6 +137,7 @@
     // Cursor form: a HUD reticle round the body point (cx, cy), its lit heart in the middle and a tick at the
     // hotspot (hx, hy), where the arrow's tip would be. It holds still at rest (the native follower shows a still
     // picture of it while it follows); it turns while it thinks or talks.
+    /** Draw the HUD reticle cursor form: ring arcs, bracket ticks, the lit heart and a tick at the hotspot. */
     cursor(k, cx, cy, hx, hy, st) {
       const { put, L } = k,
         t = st.t,
@@ -195,6 +201,7 @@
 
     // The blob's moments as HUD read-outs: a bracketed panel with the glyph, a pulsing ring and a short label.
     // Returns nothing; draws with put. gx, gy: the panel's bottom-centre cell.
+    /** Draw a blob moment as a bracketed HUD read-out: glyph panel, scan line and a timer bar. */
     readout(k, gx, gy, icon, a, dur, small) {
       const { put, L } = k;
       const rows = GLYPH[icon];

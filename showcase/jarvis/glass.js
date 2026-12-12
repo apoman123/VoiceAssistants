@@ -3,6 +3,7 @@
 (() => {
   const R = window.Jarvis;
   if (!R || typeof document === 'undefined') return;
+  /** Clamp v to the range [a, b]. */
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const ACC = '#78ffe2',
     HOT = '#e6fffa',
@@ -15,11 +16,14 @@
     CORAL = '#ff8a7a',
     NOTE = '#e9a196';
   const MONO = '"Martian Mono", "Jarvis Arabic", ui-monospace, monospace';
+  /** Parse a '#rrggbb' hex colour into [r, g, b] bytes. */
   const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  /** Build an rgba() CSS string from a hex colour and an alpha. */
   const rgba = (h, a) => `rgba(${hex(h).join(',')},${a})`;
 
   // The outline, clockwise from the top-left; tail: { side: 'top'|'right'|'bottom'|'left', at, to: [x, y] } adds a
   // stepped tail on that side, centred at `at` along it and stepping toward the point `to`.
+  /** Corner points of a stepped-corner rectangle, clockwise from the top-left, with an optional stepped tail on one side. */
   function stepped(x, y, w, h, c = 8, tail = null) {
     const s = c / 2,
       b = y + h,
@@ -71,6 +75,7 @@
     const hs = depth / 3,
       ws = [w0, w0 * 0.66, w0 * 0.33],
       ds = [0, shift * 0.45, shift * 0.8];
+    /** Map an (along-the-side, outward) offset from the tail base to an [x, y] point. */
     const P = (a, d) => [base[0] + e[0] * a + n[0] * d, base[1] + e[1] * a + n[1] * d];
     const t = [
       P(-ws[0] / 2, 0),
@@ -89,6 +94,7 @@
     pts.splice(after + 1, 0, ...t);
     return pts;
   }
+  /** A closed Path2D of the stepped rectangle outline, tail included. */
   const steppedPath = (x, y, w, h, c, tail) => {
     const p = new Path2D();
     stepped(x, y, w, h, c, tail).forEach((q, i) =>
@@ -99,6 +105,7 @@
   };
 
   // Dark glass with a soft shadow, the accent edge with its glow, and a glint along the top.
+  /** Paint the card chrome: dark glass with a soft shadow, a glowing accent edge and a glint along the top. */
   function chrome(c, x, y, w, h, o = {}) {
     const path = o.path || steppedPath(x, y, w, h, o.corner ?? 8, o.tail),
       edge = o.edge || ACC;
@@ -129,11 +136,13 @@
   }
 
   const meas = document.createElement('canvas').getContext('2d');
+  /** The rendered width of s in the given font. */
   const textW = (s, font) => {
     meas.font = font;
     return meas.measureText(String(s ?? '')).width;
   };
   // Words typing themselves in; the last couple land white. Returns the full width.
+  /** Draw str as if typing it in, fraction u revealed with the newest characters landing white; returns the full width. */
   function typed(c, str, x, y, font, color, u = 1, o = {}) {
     str = String(str ?? '');
     c.save();
@@ -157,8 +166,10 @@
     return full;
   }
   // Lines of at most w px (a word wider than a line is broken); past max rows the last one ends in an ellipsis.
+  /** Wrap str into rows of at most w px, breaking long words; past max rows the last ends in an ellipsis. */
   function wrapRows(str, w, font, max = Infinity) {
     meas.font = font;
+    /** Whether t measures within w px in the current font. */
     const fits = (t) => meas.measureText(t).width <= w,
       rows = [];
     for (const para of String(str ?? '').split('\n')) {
@@ -196,6 +207,7 @@
     return rows;
   }
   // A hand-drawn ring: a slightly wobbly circle that overshoots where it closes, the same each time for one seed.
+  /** Points of a hand-drawn ring: a wobbly circle that overshoots where it closes, stable for one seed. */
   const ringPts = (cx, cy, r, seed = 0) =>
     Array.from({ length: 34 }, (_, i) => {
       const a = -2.2 + (i / 30) * Math.PI * 2,
@@ -203,6 +215,7 @@
       return [cx + Math.cos(a) * r * k, cy + Math.sin(a) * r * k];
     });
   // The pen's stroke (a dark edge so it reads on white, then the colour with a soft glow), drawn up to u of its length.
+  /** Stroke pts like a pen, a dark edge under a soft glow, drawn up to fraction u of its length. */
   function pen(c, pts, color, w = 2.2, u = 1) {
     const n = Math.max(2, Math.ceil(pts.length * clamp(u, 0, 1)));
     if (u <= 0) return;
@@ -226,11 +239,14 @@
   // edge and light ink. focus adds a bright ring, so the keyboard's choice shows; down presses it into its shadow.
   const CHIP_F = `700 11px ${MONO}`,
     INK_DARK = '#032722';
+  /** Blend hex colours a and b into an rgb() string, k of the way from a toward b. */
   const mix = (a, b, k) =>
     `rgb(${hex(a)
       .map((v, i) => Math.round(v + (hex(b)[i] - v) * k))
       .join(',')})`;
+  /** The pixel width of a chip button carrying the given label. */
   const chipW = (label) => Math.round(textW(label, CHIP_F) + 22);
+  /** Draw a chip button: filled or dark-glass face, focus ring, hover tint and pressed offset. */
   function chip(c, x, y, w, h, label, o = {}) {
     c.save();
     if (o.focus) {

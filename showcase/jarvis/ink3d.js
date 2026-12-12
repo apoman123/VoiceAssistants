@@ -19,6 +19,7 @@
   };
 
   // ---------------------------------------------------------------- meshes: [positions, normals] as flat triangle lists
+  /** A triangle-list mesh [positions, normals] sampled from a parametric surface fn(u, v) over nu × nv cells. */
   function mesh(fn, nu, nv) {
     const pos = [],
       nor = [];
@@ -42,6 +43,7 @@
   }
   const TAU = Math.PI * 2;
   const SHAPES = {
+    /** The sphere mesh (radius 0.5). */
     sphere: () =>
       mesh(
         (u, v) => {
@@ -53,6 +55,7 @@
         24,
         14,
       ),
+    /** The torus (ring) mesh. */
     torus: () =>
       mesh(
         (u, v) => {
@@ -68,6 +71,7 @@
         12,
       ),
     // Sides plus caps: cone is a cylinder whose top radius is 0.
+    /** A capped cylinder mesh, bottom radius 0.5 tapering to `top`; top 0 makes a cone. */
     cylinder: (top = 0.5) => {
       const side = mesh(
         (u, v) => {
@@ -107,7 +111,9 @@
       }
       return [pos, nor];
     },
+    /** The cone mesh (a cylinder with its top closed to a point). */
     cone: () => SHAPES.cylinder(0),
+    /** The unit box mesh, six faces of two triangles each. */
     box: () => {
       const pos = [],
         nor = [];
@@ -147,6 +153,7 @@
   };
 
   // ---------------------------------------------------------------- 4×4 matrices (column-major, as GL wants)
+  /** Multiply two column-major 4×4 matrices. */
   const mul = (a, b) => {
     const o = new Array(16).fill(0);
     for (let c = 0; c < 4; c++)
@@ -154,24 +161,31 @@
         for (let k = 0; k < 4; k++) o[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k];
     return o;
   };
+  /** The identity matrix. */
   const I = () => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  /** A translation matrix by (x, y, z). */
   const T = (x, y, z) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1];
+  /** A scale matrix by (x, y, z). */
   const S = (x, y, z) => [x, 0, 0, 0, 0, y, 0, 0, 0, 0, z, 0, 0, 0, 0, 1];
+  /** A rotation matrix about the x-axis, a radians. */
   const RX = (a) => {
     const c = Math.cos(a),
       s = Math.sin(a);
     return [1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, 0, 0, 1];
   };
+  /** A rotation matrix about the y-axis, a radians. */
   const RY = (a) => {
     const c = Math.cos(a),
       s = Math.sin(a);
     return [c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1];
   };
+  /** A rotation matrix about the z-axis, a radians. */
   const RZ = (a) => {
     const c = Math.cos(a),
       s = Math.sin(a);
     return [c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
   };
+  /** A perspective projection matrix: field of view fov, aspect asp, near n, far f. */
   const persp = (fov, asp, n, f) => {
     const t = 1 / Math.tan(fov / 2);
     return [
@@ -193,6 +207,7 @@
       0,
     ];
   };
+  /** Transform a point [x, y, z] by a 4×4 matrix m. */
   const apply = (m, [x, y, z]) =>
     [0, 1, 2, 3].map((r) => m[r] * x + m[4 + r] * y + m[8 + r] * z + m[12 + r]);
 
@@ -208,6 +223,7 @@
   // point (turning with it, like a blade on a hub), slide takes it to `to` and back, pulse swells and shrinks it.
   const ROT = { x: RX, y: RY, z: RZ },
     CYCLE = { spin: 4, orbit: 6, slide: 2, pulse: 1.6 };
+  /** Where a part sits and how it is turned at time t, its motion (spin, orbit, slide, pulse) applied over its own transform. */
   function moved(it, t) {
     const mo = it.motion;
     let at = it.at,
@@ -250,6 +266,7 @@
       alpha: true,
     });
     if (!gl) return null;
+    /** Compile a GLSL shader of the given type, throwing on a compile error. */
     const sh = (type, src) => {
       const s = gl.createShader(type);
       gl.shaderSource(s, src);
@@ -278,6 +295,7 @@
       glass: gl.getUniformLocation(prog, 'glass'),
     };
     const cache = {};
+    /** Upload flat float data as a static WebGL array buffer. */
     const buf = (data) => {
       const b = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, b);
@@ -317,6 +335,7 @@
         : [it.at],
     );
     // A still part that holds smaller ones inside it, wherever they move (a cylinder round its piston): see-through.
+    /** Whether a point lies inside the part's box, measured in the part's own frame. */
     const within = (it, q) => {
       const d = q.map((v, i) => v - it.at[i]),
         m = it.turn;
@@ -349,6 +368,7 @@
     gl.enable(gl.DEPTH_TEST);
     gl.viewport(0, 0, gw * SS, gh * SS);
     return {
+      /** The model at time t as LED levels (0-4) per cell plus label positions; redrawn at most ~30 times a second. */
       frame(t) {
         // A slow turn, redrawn about 30 times a second.
         if (lastT >= 0 && Math.abs(t - lastT) < 1 / 30) return out;

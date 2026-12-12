@@ -33,14 +33,23 @@
   };
   const LED = ['#051214', '#0e5c60', '#28c4b8', '#78ffe2', '#e6fffa'];
   const B4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+  /** Maps a tone name to its colour, falling back to the accent teal. */
   const tone = (t) => TONES[t] || ACC;
+  /** Current time in seconds, from the page’s clock. */
   const now = () => performance.now() / 1000;
+  /** Restricts v to the range a to b. */
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  /** Linear interpolation between a and b at t. */
   const lerp = (a, b, t) => a + (b - a) * t;
+  /** Cubic ease-in-out: slow at both ends of u. */
   const ease = (u) => (u < 0.5 ? 4 * u * u * u : 1 - (-2 * u + 2) ** 3 / 2);
+  /** Eases past the target, then settles back (an overshoot curve). */
   const back = (u) => 1 + 2.2 * (u - 1) ** 3 + 1.2 * (u - 1) ** 2;
+  /** A random number from a up to b. */
   const rnd = (a, b) => a + Math.random() * (b - a);
+  /** Splits a hex colour into its [r, g, b] channels. */
   const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  /** Mixes two hex colours at k, returning a hex colour. */
   const mixHex = (a, b, k) =>
     '#' +
     hex(a)
@@ -50,18 +59,26 @@
           .padStart(2, '0'),
       )
       .join('');
+  /** A hex colour as an rgba() string at the given alpha. */
   const rgba = (h, a) => `rgba(${hex(h).join(',')},${a})`;
+  /** Plays a sound effect by name, when the sound system is there. */
   const sfx = (n) => R.sfx?.play(n);
   const reducedMQ = matchMedia('(prefers-reduced-motion: reduce)');
+  /** True when the user prefers reduced motion. */
   const reduced = () => reducedMQ.matches;
+  /** Waits ms milliseconds, shortened when reduced motion is on. */
   const sleep = (ms) => new Promise((r) => setTimeout(r, reduced() ? Math.min(ms, 60) : ms));
+  /** Resolves on the next animation frame. */
   const frame = () => new Promise((r) => requestAnimationFrame(r));
-  // Global screen points → this overlay's px.
+  /** Global screen points → this overlay's px. */
   const loc = (x, y) => [x - (R.origin?.x ?? 0), y - (R.origin?.y ?? 0)];
+  /** A global rect converted to this overlay’s px, or null. */
   const locRect = (r) => (r ? [...loc(r[0], r[1]), r[2], r[3]] : null);
 
   // ---------------------------------------------------------------- geometry: shapes drawn the way a hand would
+  /** Distance between two points. */
   const dist = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
+  /** Total length of a polyline. */
   const len = (pts) => pts.reduce((s, p, i) => (i ? s + dist(pts[i - 1], p) : 0), 0);
   function dense(pts, step = 2) {
     const out = [];
@@ -74,6 +91,7 @@
     // repeated points (where arcs meet) have no direction and pinch the pen into a spike
     return out.filter((p, i) => !i || dist(p, out[i - 1]) > 0.3);
   }
+  /** The point at fraction u along a polyline. */
   const at = (pts, u) => {
     const f = clamp(u, 0, 1) * (pts.length - 1),
       i = Math.floor(f),
@@ -82,11 +100,13 @@
       b = pts[Math.min(i + 1, pts.length - 1)];
     return [lerp(a[0], b[0], k), lerp(a[1], b[1], k)];
   };
+  /** Points along an elliptical arc from angle a0 to a1. */
   const arc = (cx, cy, rx, ry, a0, a1, n = 40) =>
     Array.from({ length: n + 1 }, (_, k) => {
       const a = a0 + ((a1 - a0) * k) / n;
       return [cx + Math.cos(a) * rx, cy + Math.sin(a) * ry];
     });
+  /** Corner points of a rounded rectangle, walking its outline. */
   function roundRect(x, y, w, h, r) {
     r = clamp(r, 0, Math.min(w, h) / 2);
     return [
@@ -96,6 +116,7 @@
       ...arc(x + r, y + r, r, r, Math.PI, Math.PI * 1.5, 10),
     ];
   }
+  /** Corner points of a pixel-stepped rectangle (chamfered corners). */
   function stepped(x, y, w, h, c = 2 * P) {
     const s = c / 2;
     return [
@@ -122,11 +143,13 @@
       [x + c, y],
     ];
   }
+  /** A Path2D of the pixel-stepped rectangle outline. */
   const steppedPath = (x, y, w, h, c) => {
     const p = new Path2D();
     stepped(x, y, w, h, c).forEach((q, i) => (i ? p.lineTo(q[0], q[1]) : p.moveTo(q[0], q[1])));
     return p;
   };
+  /** Resamples points into a smooth Catmull-Rom curve, optionally closed. */
   function catmull(pts, closed) {
     const Q = closed
         ? [pts[pts.length - 1], ...pts, pts[0], pts[1]]
@@ -150,13 +173,15 @@
     if (closed) out.push(out[0]);
     return out;
   }
-  // A wobble along a path: a few slow waves with random phases, so no two marks are the same.
+  /** A wobble along a path: a few slow waves with random phases, so no two marks are the same. */
   const wobble = (amp) => {
     const w = [1, 2, 3].map((f) => [f, rnd(0, Math.PI * 2), (amp / f ** 0.9) * rnd(0.6, 1.1)]);
     return (u) => w.reduce((s, [f, ph, a]) => s + a * Math.sin(u * Math.PI * 2 * f + ph), 0);
   };
-  // The fallback shape rule (the sidecar sends r from the thing's role): a pill for thin things, round for small square
-  // ones, a gently rounded box for anything bigger.
+  /**
+   * The fallback shape rule (the sidecar sends r from the thing's role): a pill for thin things, round for small square
+   * ones, a gently rounded box for anything bigger.
+   */
   function shapeRadius(w, h, r) {
     if (r != null) return r;
     const short = Math.min(w, h),
@@ -165,8 +190,10 @@
     if (long <= 120 && long < short * 1.4) return short / 2;
     return clamp(short * 0.12, 8, 18);
   }
-  // A loop round a box, hugging its shape: starts near the top left, goes round once and runs a little past its
-  // start, each side bowing a touch, the whole loop a hair off straight.
+  /**
+   * A loop round a box, hugging its shape: starts near the top left, goes round once and runs a little past its
+   * start, each side bowing a touch, the whole loop a hair off straight.
+   */
   function loop(x, y, w, h, o = {}) {
     const pad = o.pad ?? 6,
       bx = x - pad,
@@ -213,7 +240,7 @@
     }
     return out;
   }
-  // A stroke from a to b as a hand draws it: a slight bow, a touch of wobble, ends not quite where asked.
+  /** A stroke from a to b as a hand draws it: a slight bow, a touch of wobble, ends not quite where asked. */
   function handLine(a, b, o = {}) {
     const d = dist(a, b),
       bow = (o.bow ?? rnd(-0.025, 0.025)) * d,
@@ -230,6 +257,7 @@
       return [lerp(A[0], B[0], u) + nx * off, lerp(A[1], B[1], u) + ny * off];
     });
   }
+  /** Adds a hand’s wobble along a path, off its direction. */
   const handPath = (pts, amp = 1.2) => {
     const d = dense(pts, 2),
       wob = wobble(amp);
@@ -243,6 +271,7 @@
       return [p[0] + (ty / tl) * off, p[1] - (tx / tl) * off];
     });
   };
+  /** The bounding [x, y, w, h] box of a set of points. */
   const boxOf = (pts) => {
     let x0 = Infinity,
       y0 = Infinity,
@@ -256,12 +285,16 @@
     }
     return [x0, y0, x1 - x0, y1 - y0];
   };
+  /** A rect grown by g on every side. */
   const grow = (r, g) => [r[0] - g, r[1] - g, r[2] + 2 * g, r[3] + 2 * g];
+  /** The area where two rects overlap. */
   const overlap = (a, b) =>
     Math.max(0, Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0])) *
     Math.max(0, Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]));
+  /** True when a point lies within a rect, optionally padded. */
   const inside = (r, x, y, pad = 0) =>
     !!r && x >= r[0] - pad && x <= r[0] + r[2] + pad && y >= r[1] - pad && y <= r[1] + r[3] + pad;
+  /** The smallest rect covering both, tolerating nulls. */
   const union = (a, b) =>
     !a
       ? b
@@ -277,7 +310,7 @@
               Math.max(a[1] + a[3], b[1] + b[3]) - y0,
             ];
           })();
-  // The point on a box's edge facing p, a little outside it.
+  /** The point on a box's edge facing p, a little outside it. */
   const edgeToward = (r, p, pad = 6) => {
     const cx = r[0] + r[2] / 2,
       cy = r[1] + r[3] / 2,
@@ -313,6 +346,7 @@
     H = innerHeight,
     DPR = 1,
     alloc = false;
+  /** Adds the overlay canvas to the page, before the stage if there is one. */
   const mount = () => {
     const st = document.getElementById('stage');
     if (st?.parentNode) st.parentNode.insertBefore(view, st);
@@ -332,6 +366,7 @@
     view.style.visibility = '';
     lastU = null;
   }
+  /** Gives back the overlay canvases’ memory and hides the overlay. */
   const freeCanvas = () => {
     for (const c of [view, litC]) {
       c.width = c.height = 1;
@@ -353,7 +388,7 @@
   let raf = 0,
     until = 0,
     lastU = null;
-  // Something changed: draw for at least a little while (entrances, fades) and keep going while anything is live.
+  /** Something changed: draw for at least a little while (entrances, fades) and keep going while anything is live. */
   function touch(sec = 0.7) {
     until = Math.max(until, now() + sec);
     if (!raf) raf = requestAnimationFrame(render);
@@ -373,8 +408,10 @@
     touch();
     return m;
   }
-  // A rect in a mark's own coordinates → on screen: moved by (dx, dy), and for a card zoomed by k from its top left
-  // (ox, oy), when it has been resized or made full screen.
+  /**
+   * A rect in a mark's own coordinates → on screen: moved by (dx, dy), and for a card zoomed by k from its top left
+   * (ox, oy), when it has been resized or made full screen.
+   */
   const xf = (m, r) => {
     const k = m.k ?? 1;
     if (k === 1) return [r[0] + m.dx, r[1] + m.dy, r[2], r[3]];
@@ -382,10 +419,12 @@
       oy = m.oy ?? 0;
     return [ox + (r[0] - ox) * k + m.dx, oy + (r[1] - oy) * k + m.dy, r[2] * k, r[3] * k];
   };
+  /** A mark’s box in screen px, after its move and zoom. */
   const markBox = (m) => {
     const b = typeof m.box === 'function' ? m.box() : (m.box ?? (m.pts ? boxOf(m.pts) : null));
     return b ? xf(m, b) : [0, 0, W, H];
   };
+  /** Clamps a rect to the screen, rounded to whole pixels. */
   const clampR = (r) => {
     const x0 = Math.max(0, Math.floor(r[0])),
       y0 = Math.max(0, Math.floor(r[1])),
@@ -393,10 +432,12 @@
       y1 = Math.min(H, Math.ceil(r[1] + r[3]));
     return [x0, y0, Math.max(0, x1 - x0), Math.max(0, y1 - y0)];
   };
-  // Repaints one area: clears it on both layers, draws the marks that touch it, then the glow (the ink blurred under
-  // itself, like the user's pen: 0.75, radius ~6).
-  // The ink (lit layer) lands on top of what was drawn before it, so names, buttons and toasts (z 6 and up) are drawn
-  // in a second pass after it: a circle or arrow never covers a label.
+  /**
+   * Repaints one area: clears it on both layers, draws the marks that touch it, then the glow (the ink blurred under
+   * itself, like the user's pen: 0.75, radius ~6).
+   * The ink (lit layer) lands on top of what was drawn before it, so names, buttons and toasts (z 6 and up) are drawn
+   * in a second pass after it: a circle or arrow never covers a label.
+   */
   function paint(C, t) {
     if (C[2] <= 0 || C[3] <= 0) return;
     const order = [...marks]
@@ -458,6 +499,7 @@
   // While something is being drawn, everything drawn is repainted each frame. Once it settles, only the few things
   // that keep moving (a waiting target's pulse, a turning model, bobbing chevrons) are, at 30 frames a second.
   let lastLive = 0;
+  /** One animation frame: drops dead marks, repaints what moved, schedules the next. */
   function render() {
     raf = 0;
     const t = now();
@@ -484,6 +526,7 @@
     // touch() while drawing (text still typing in) may have asked for the next frame already: one frame, never two.
     if ((full || live.length) && !raf) raf = requestAnimationFrame(render);
   }
+  /** Runs f over u from 0 to 1 across dur seconds, a frame at a time. */
   async function tween(dur, f) {
     if (reduced() || dur <= 0) {
       f(1);
@@ -501,7 +544,7 @@
   }
 
   // ---------------------------------------------------------------- the pen
-  // An even line with soft ends and a little pressure change along it, and a dark edge so it reads on white.
+  /** An even line with soft ends and a little pressure change along it, and a dark edge so it reads on white. */
   function outline(pts, w) {
     const n = pts.length,
       Lf = [],
@@ -524,10 +567,12 @@
     }
     return { Lf, Rt, hw };
   }
+  /** A mark’s colour, blended from its old colour while a recolor settles. */
   const colorOf = (m, color) => {
     const rc = m.recolor;
     return rc && now() - rc < 0.5 ? mixHex(m.color0, color, (now() - rc) / 0.5) : color;
   };
+  /** Draws a pen stroke along pts up to fraction p, with its dark edge. */
   function pen(base, lit, m, pts, p, color, o = {}) {
     if (p <= 0 || !pts || pts.length < 2) return;
     if (p < 1) touch(0.1);
@@ -563,7 +608,7 @@
     lit.fill();
     lit.restore();
   }
-  // Our chrome for cards and chips: stepped corners, dark glass, an accent edge, a glint along the top.
+  /** Our chrome for cards and chips: stepped corners, dark glass, an accent edge, a glint along the top. */
   function chrome(c, x, y, w, h, o = {}) {
     const path = steppedPath(x, y, w, h, o.corner ?? 2 * P),
       edge = o.edge || ACC;
@@ -590,7 +635,7 @@
     c.stroke();
     c.restore();
   }
-  // Words typing themselves in; the last couple land white.
+  /** Words typing themselves in; the last couple land white. */
   function typed(c, str, x, y, font, color, u, o = {}) {
     str = String(str ?? '');
     c.save();
@@ -622,11 +667,12 @@
     c.restore();
     return full;
   }
+  /** The measured width of a string in a font. */
   const textW = (str, font) => {
     meas.font = font;
     return meas.measureText(String(str)).width;
   };
-  // Cut to fit maxW px with an ellipsis (by measured width, not a character count).
+  /** Cut to fit maxW px with an ellipsis (by measured width, not a character count). */
   function ellipsize(str, maxW, font) {
     str = String(str ?? '');
     if (textW(str, font) <= maxW) return str;
@@ -643,8 +689,10 @@
     if (lo < str.length && str[lo] !== ' ' && sp > cut.length * 0.6) cut = cut.slice(0, sp);
     return `${cut.trimEnd()}…`;
   }
-  // Lines of at most w px. A word wider than a line (a link, a long name) is broken across lines; past max rows the
-  // last one ends in an ellipsis.
+  /**
+   * Lines of at most w px. A word wider than a line (a link, a long name) is broken across lines; past max rows the
+   * last one ends in an ellipsis.
+   */
   function wrapRows(str, w, font, max = Infinity) {
     meas.font = font;
     const fits = (t) => meas.measureText(t).width <= w,
@@ -681,6 +729,7 @@
   // The card fonts load on first use; measuring before they arrive gave widths for the fallback font, and the text
   // then grew past its card once the real one loaded. Everything waits for them once (never more than 1.5 s).
   let fontsOk = null;
+  /** Resolves once the card fonts are loaded, or after 1.5 s at most. */
   const fontsReady = () =>
     (fontsOk ??= Promise.race([
       Promise.all(
@@ -690,6 +739,7 @@
       ),
       sleep(1500),
     ]).catch(() => {}));
+  /** Draws wrapped rows with the typing-in effect across them. */
   function wrapped(c, rows, x, y, lh, font, color, u) {
     const total = rows.reduce((s, r) => s + r.length + 1, 0);
     let left = reduced() ? total : Math.floor(total * clamp(u, 0, 1));
@@ -702,9 +752,13 @@
   }
 
   // ---------------------------------------------------------------- the cursor: the real Sidekick in cursor form
+  /** The Sidekick creature with an agent, if any. */
   const agent = () => R.tiles?.find((t) => t.creature?.agent)?.creature?.agent ?? null;
+  /** The agent’s pen API, if it has one. */
   const penApi = () => agent()?.pen ?? null;
+  /** Where the pen’s tip is now, or the resting spot when not held. */
   const tipNow = () => (penApi()?.held ? penApi().tip : [W * 0.8, H * 0.8]);
+  /** Takes up the pen, ignoring any failure. */
   const take = async () => {
     try {
       await penApi()?.take();
@@ -712,15 +766,21 @@
       console.error('ink pen', e);
     }
   };
+  /** Moves the pen tip to (x, y). */
   const fly = (x, y) => penApi()?.move(x, y) ?? Promise.resolve();
+  /** Rests the pen tip at (x, y). */
   const rest = (x, y) => penApi()?.rest(x, y) ?? Promise.resolve();
+  /** Taps at (x, y), with a burst ring. */
   const tap = async (x, y) => {
     await (penApi()?.tap(x, y) ?? Promise.resolve());
     burst(x, y);
   };
+  /** Parks the pen (tap, circle or none) at (x, y). */
   const park = (kind, x, y) => penApi()?.park(kind, x, y);
-  // Draw along points at a hand's pace; the cursor's tip leads the stroke.
-  // A hand's pace, a little brisk: about 900 px a second, never a blink, never a crawl.
+  /**
+   * Draw along points at a hand's pace; the cursor's tip leads the stroke.
+   * A hand's pace, a little brisk: about 900 px a second, never a blink, never a crawl.
+   */
   const penDur = (pts) => clamp(len(pts) / 900, 0.25, 1.0);
   async function trace(pts, dur, onP) {
     const p = penApi();
@@ -734,6 +794,7 @@
       touch();
     });
   }
+  /** A quick ring expanding from (x, y), big or small. */
   function burst(x, y, big) {
     const rr = big ? 16 : 7;
     add({
@@ -761,9 +822,11 @@
   }
 
   // ---------------------------------------------------------------- names: pixel tags on the calmest free spot
-  // A solid teal tag with a hard drop shadow; it lands in three pixel steps. Names, step numbers and buttons share it.
+  /** A solid teal tag with a hard drop shadow; it lands in three pixel steps. Names, step numbers and buttons share it. */
   const CHIP = (k = 1) => `700 ${11 * k}px ${MONO}`;
+  /** The [w, h] size of a name pill holding a string. */
   const pillSize = (s) => [Math.round(textW(s, CHIP()) + 22), 23];
+  /** Draws a pixel chip (tag or button) with its shadow and typed-in words. */
   function chip(b, x, y, w, h, str, age, o = {}) {
     const k = o.k || 1,
       cx = x + w / 2,
@@ -792,27 +855,31 @@
   }
   // What's on screen (from the sidecar: controls read this request), so names avoid covering words.
   let busyRects = [];
+  /** The rects of the name pills currently on screen. */
   const pillsNow = () =>
     marks
       .filter((m) => m.alive && m.pill)
       .map((m) => [m.pill[0] + m.dx, m.pill[1] + m.dy, m.pill[2], m.pill[3]]);
   // Things this beat is about to mark count as marked already, so a name never lands on the next thing to be circled.
   let upcoming = [];
+  /** The rects already marked, plus the ones a beat is about to mark. */
   const markedNow = () => [
     ...marks
       .filter((m) => m.alive && m.marked)
       .map((m) => [m.marked[0] + m.dx, m.marked[1] + m.dy, m.marked[2], m.marked[3]]),
     ...upcoming,
   ];
+  /** The screen area to draw in, inside the safe margins. */
   const scr = () => {
     const S = R.safe ?? {};
     return [(S.left ?? 0) + 4, (S.top ?? 0) + 4, W - (S.right ?? 0) - 4, H - (S.bottom ?? 0) - 4];
   };
-  // Pen lines (arrows, underlines, rings) already on screen, as their points: a name keeps off the line itself.
+  /** Pen lines (arrows, underlines, rings) already on screen, as their points: a name keeps off the line itself. */
   const inkNow = () =>
     marks
       .filter((m) => m.alive && m.pts && m.p > 0)
       .map((m) => ({ pts: m.pts, dx: m.dx, dy: m.dy }));
+  /** True when a rect crosses any of the given pen lines. */
   const crossesInk = (r, ink) =>
     ink.some((q) =>
       q.pts.some(([px, py], i) => {
@@ -821,8 +888,10 @@
         return !!n && inside(r, (px + n[0]) / 2 + q.dx, (py + n[1]) / 2 + q.dy);
       }),
     );
-  // Beside the marked box on the spot covering the least text and no other name, mark or pen line: above, below,
-  // right, left, then the same a little further out.
+  /**
+   * Beside the marked box on the spot covering the least text and no other name, mark or pen line: above, below,
+   * right, left, then the same a little further out.
+   */
   function nameSpot(box, str, size) {
     const [w, h] = size ?? pillSize(str),
       [x, y, bw, bh] = box,
@@ -865,6 +934,7 @@
     });
     return best || [clamp(x, S[0], S[2] - w), clamp(y - h - g, S[1], S[3] - h), w, h];
   }
+  /** Adds a name pill at rect r as a mark. */
   function pillMark(part, r, str, screen = true) {
     return add({
       z: 6,
@@ -880,6 +950,7 @@
       },
     });
   }
+  /** Flies to the calmest spot and drops a name pill beside a box. */
   async function name(part, box, str, screen = true) {
     if (!str) return null;
     const r = nameSpot(box, str),
@@ -889,7 +960,7 @@
     sfx('pop');
     return pillMark(part, r, str, screen);
   }
-  // A small report in our chrome near the cursor: copied, opening, handed off.
+  /** A small report in our chrome near the cursor: copied, opening, handed off. */
   function toast(str, sub, o = {}) {
     const [x, y] = tipNow(),
       w = Math.min(
@@ -959,6 +1030,7 @@
       },
     });
   }
+  /** Marks a mark to start leaving after ms milliseconds. */
   const leaveAfter = async (m, ms) => {
     await sleep(ms);
     m.leave = now();
@@ -966,6 +1038,7 @@
   };
 
   // ---------------------------------------------------------------- screen marks
+  /** Adds a pen-stroke mark drawing pts, with an optional extra hook. */
   const strokeMark = (part, pts, color = ACC, extra = {}) =>
     add({
       z: 3,
@@ -979,8 +1052,11 @@
         this.more?.(b, l, t);
       },
     });
+  /** Draws a stroke mark’s points at a hand’s pace. */
   const drawStroke = (m, dur) => trace(m.pts, dur ?? penDur(m.pts), (e) => (m.p = e));
+  /** A mark’s target rect in this overlay’s px, or null. */
   const rectOf = (m) => locRect(m.at?.rect);
+  /** A mark’s path points: its given points, else its rect’s corners. */
   const pathPts = (m) =>
     m.points?.length >= 2
       ? m.points.map(([x, y]) => loc(x, y))
@@ -995,6 +1071,7 @@
         })();
   // The last mark the user is asked to click or hover, parked on by the cursor.
   const SCREEN_MARKS = {
+    /** Loops round the middle of the thing, then names it. */
     async point(m) {
       const [x0, y0, w0, h0] = rectOf(m),
         x = x0 + w0 / 2,
@@ -1020,8 +1097,11 @@
       await name(m.part, s.marked, m.label);
       await rest(x + r, y + r);
     },
+    /** Loops round the thing and waits for a click on it. */
     target: (m) => pointer(m, false),
+    /** Loops round the thing and waits for the pointer to hover it. */
     hover: (m) => pointer(m, true),
+    /** Draws a hand loop round the thing’s rect. */
     async ring(m) {
       const [x, y, w, h] = rectOf(m),
         s = strokeMark(m.part, loop(x, y, w, h, { r: m.at.r }), tone(m.tone));
@@ -1030,6 +1110,7 @@
       await name(m.part, s.marked, m.label);
       await rest(x + w, y + h);
     },
+    /** Loops round an area and tints it faintly. */
     async frame(m) {
       // An area: one pen line round it, closing on itself, then a faint tint.
       const [x, y, w, h] = rectOf(m),
@@ -1057,6 +1138,7 @@
       await tween(0.2, (u) => (s.fa = u));
       await name(m.part, s.marked, m.label);
     },
+    /** Underlines the thing with a hand-drawn line. */
     async underline(m) {
       const [x, y, w, h] = rectOf(m),
         s = strokeMark(
@@ -1071,6 +1153,7 @@
       await name(m.part, [x, y, w, h + 4], m.label);
       await rest(x + w, y + h);
     },
+    /** Strikes through the thing with a hand-drawn line. */
     async strike(m) {
       const [x, y, w, h] = rectOf(m),
         s = strokeMark(
@@ -1083,6 +1166,7 @@
       await name(m.part, [x, y, w, h], m.label);
       await rest(x + w, y + h / 2);
     },
+    /** Draws a tick beside the thing. */
     check: (m) => {
       const [x, y] = glyphSpot(m);
       return glyph(
@@ -1094,6 +1178,7 @@
         tone(m.tone || 'lime'),
       );
     },
+    /** Draws a cross beside the thing. */
     cross: (m) => {
       const [x, y] = glyphSpot(m);
       return glyph(
@@ -1105,6 +1190,7 @@
         tone(m.tone || 'coral'),
       );
     },
+    /** Draws an arrow from this thing to its target. */
     async connect(m) {
       const A = rectOf(m),
         B = locRect(m.to.rect),
@@ -1116,6 +1202,7 @@
       });
       await name(m.part, B, m.label);
     },
+    /** Traces the thing’s outline (or given path) with a smooth curve. */
     async trace(m) {
       const p0 = pathPts(m),
         base = catmull(p0, true),
@@ -1136,6 +1223,7 @@
       await tween(0.35, (u) => (s.fa = u));
       await name(m.part, s.marked, m.label);
     },
+    /** Taps a numbered step chip onto the thing’s corner. */
     async num(m, ctx) {
       const [x0, y0] = rectOf(m),
         x = x0 - 2,
@@ -1156,6 +1244,7 @@
       });
       await rest(x, y);
     },
+    /** Drops a name pill beside the thing. */
     async label(m) {
       const box = rectOf(m),
         str = m.text || m.label,
@@ -1164,6 +1253,7 @@
       sfx('pop');
       pillMark(m.part, r, str);
     },
+    /** Writes the text out large under the thing, typed in. */
     async write(m) {
       const [x0, y0, w0, h0] = rectOf(m),
         str = m.text || m.label,
@@ -1198,6 +1288,7 @@
       );
       await rest(x + w, y);
     },
+    /** Draws chevrons showing which way to scroll. */
     async scroll(m) {
       const [x0, y0, w0, h0] = rectOf(m),
         x = x0 + w0 / 2,
@@ -1235,6 +1326,7 @@
       await trace(cs[1], 0.3, (e) => (s.p2 = e));
       await name(m.part, s.marked, m.label);
     },
+    /** Dimms the screen everywhere but the thing, with a dithered edge. */
     async spotlight(m) {
       const [x, y, w, h] = rectOf(m),
         p = 8,
@@ -1277,6 +1369,7 @@
       await fly(x + w * 0.85, y + h + 10);
       await name(m.part, [x, y, w, h], m.label);
     },
+    /** Sweeps a translucent band across the thing. */
     async highlight(m) {
       const [x, y, w, h] = rectOf(m),
         band = handLine([x, y + h / 2], [x + w, y + h / 2 + rnd(-1.5, 1.5)], { jitter: 1 });
@@ -1302,8 +1395,11 @@
       await trace(band, 0.5, (e) => (s.p = e));
       await name(m.part, [x, y, w, h], m.label);
     },
+    /** Draws the mark’s path as a hand-drawn line. */
     line: (m) => free(m, handPath(pathPts(m))),
+    /** Draws the mark’s path as a smooth curve. */
     curve: (m) => free(m, handPath(catmull(pathPts(m), false), 1)),
+    /** Draws an arrow along the mark’s path points. */
     async arrow(m) {
       const p = pathPts(m);
       await arrow(m.part, p[0], p[p.length - 1], {
@@ -1313,18 +1409,22 @@
         flow: !!m.flow,
       });
     },
+    /** Loops a circle round the thing. */
     circle: (m) => {
       const [x, y, w, h] = rectOf(m),
         r = Math.max(w, h) / 2;
       return free(m, loop(x + w / 2 - r, y + h / 2 - r, 2 * r, 2 * r, { pad: 4, r }));
     },
+    /** Loops a rounded rect round the thing. */
     rect: (m) => {
       const [x, y, w, h] = rectOf(m);
       return free(m, loop(x, y, w, h, { pad: 4, r: 6, over: rnd(0.03, 0.08) }));
     },
   };
-  // Click here (target) or hover here: a loop round the control that breathes while it waits, with the cursor parked
-  // on it, tapping (click) or circling slowly (hover).
+  /**
+   * Click here (target) or hover here: a loop round the control that breathes while it waits, with the cursor parked
+   * on it, tapping (click) or circling slowly (hover).
+   */
   async function pointer(m, hov) {
     const [x, y, w, h] = rectOf(m),
       pts = loop(x, y, w, h, { r: m.at.r, pad: 5 });
@@ -1363,7 +1463,7 @@
     s.parkAt = [px, py, hov ? 'circle' : 'tap'];
     return s;
   }
-  // A tick or cross goes beside the thing on the spot covering the least (right, left, above…), its centre returned.
+  /** A tick or cross goes beside the thing on the spot covering the least (right, left, above…), its centre returned. */
   function glyphSpot(m) {
     const r = nameSpot(rectOf(m), '', [26, 24]);
     return [r[0] + 13, r[1] + 12];
@@ -1397,7 +1497,7 @@
     await drawStroke(s);
     await name(m.part, s.marked, m.label);
   }
-  // A curved arrow, the head drawn as two quick strokes after the line.
+  /** A curved arrow, the head drawn as two quick strokes after the line. */
   async function arrow(part, a, b, o = {}) {
     let curve;
     if (o.via) curve = handPath(catmull(o.via, false), 0.8);
@@ -1459,6 +1559,7 @@
 
   // ---------------------------------------------------------------- actions in the real app
   const ACTIONS_DRAW = {
+    /** Shows what was typed where, with a blinking caret and a chip. */
     async type(m) {
       // The sidecar has already typed it into the field (act_in_app's path); this shows where and what.
       const [x, y, w, h] = rectOf(m);
@@ -1494,10 +1595,12 @@
       });
       await rest(x + w, y + h);
     },
+    /** Toasts that the text was copied to the clipboard. */
     async copy(m) {
       sfx('tick');
       leaveAfter(toast('Copied to your clipboard', m.text), 1800);
     },
+    /** Toasts that a URL is opening. */
     async open(m) {
       let h = m.url;
       try {
@@ -1506,10 +1609,12 @@
       sfx('whoosh');
       leaveAfter(toast(`Opening ${h}`, m.url, { spin: true }), 1800);
     },
+    /** Toasts that the task was handed off. */
     async handoff(m) {
       sfx('toolstart');
       leaveAfter(toast('Handed off', m.task || m.text || m.label || '', { spin: true }), 2200);
     },
+    /** Draws a clickable pixel button chip. */
     async button(m) {
       const k = 1.15,
         w = Math.round(textW(m.text, CHIP(k)) + 34),
@@ -1539,6 +1644,7 @@
         },
       });
     },
+    /** Plays the creature’s emote with rays bursting round the cursor. */
     async emote(m) {
       const [x, y] = tipNow();
       agent()?.act?.(m.name);
@@ -1575,6 +1681,7 @@
       sfx(m.name === 'hype' ? 'hype' : 'pop');
       await sleep(900);
     },
+    /** Plays the named sound effect. */
     async sfx(m) {
       sfx(m.name);
     },
@@ -1585,6 +1692,7 @@
   // leftmost free column and each next one just right of those already up (top to bottom in each column, columns left
   // to right); never on another card or a screen mark.
   let winRect = null;
+  /** Finds a free spot for a w × h card: beside the window, filling from the left. */
   function place(w, h, part, strict = false) {
     // Game mode (sidebar.js): cards stack in the panel at the screen's right edge, below Jarvis.
     const side = R.sidebar?.on ? R.sidebar : null;
@@ -1642,6 +1750,7 @@
   // (the sidecar hears each one). Regression: eight cards at once left no room, and the last was drawn over the first.
   // A drawing that goes by itself (the tour, the setup showcase) keeps all of its cards.
   const MAX_CARDS = 4;
+  /** Makes room for a new card, closing the oldest cards when there’s no space. */
   function roomFor(w, h, part) {
     const old = () => [
       ...new Set(
@@ -1675,8 +1784,10 @@
   // A card opening: the cursor drags its corner out. Returns the card mark; draw(b, l, t, x, y) paints its insides.
   // Taller than the screen allows: it opens at the tallest it may be and its insides scroll (wheel or trackpad), so
   // nothing in it is ever cut off.
-  // The pin button in a card's title bar, centred on (px, py): drawn like the full-screen and close buttons; pinned, it
-  // sits on a lit tile (the filled-button look), so the state shows by shape as well as colour.
+  /**
+   * The pin button in a card's title bar, centred on (px, py): drawn like the full-screen and close buttons; pinned, it
+   * sits on a lit tile (the filled-button look), so the state shows by shape as well as colour.
+   */
   function pinIcon(b, px, py, m) {
     if (m.pinned) {
       b.fillStyle = m.hoverPin ? HOT : ACC;
@@ -1688,6 +1799,7 @@
     b.fillRect(px - 5, py, 10, 2);
     b.fillRect(px - 1, py + 2, 2, 4);
   }
+  /** Opens a card: drags its corner out, then paints its insides; tall insides scroll. */
   async function card(m, w, h, inner, o = {}) {
     let full = h;
     h = Math.min(full, maxCardH());
@@ -1909,9 +2021,9 @@
     SMALL = `400 11px ${MONO}`;
   // Drawn checklists that are up, by part: each takes its new items (listItems).
   const lists = new Map();
-  // The tallest a card may be: the screen less its margins and the caption.
+  /** The tallest a card may be: the screen less its margins and the caption. */
   const maxCardH = () => Math.max(160, scr()[3] - scr()[1] - 100);
-  // A row of sources: favicon (or a dot) and name, each opening its link.
+  /** A row of sources: favicon (or a dot) and name, each opening its link. */
   function sourcesRow(c, list, x, y, w, t) {
     let cx = x;
     const hits = [];
@@ -1933,6 +2045,7 @@
     }
     return hits;
   }
+  /** Attaches Image objects to sources that carry an icon URL. */
   const loadIcons = (list) =>
     (list ?? []).map((s) => {
       const o = { ...s };
@@ -1944,6 +2057,7 @@
       return o;
     });
   const CARDS_DRAW = {
+    /** An answer card: heading, text and ticked items, with sources. */
     async card(m) {
       const HEAD = `800 22px ${DOTO}`,
         srcs = loadIcons(m.sources);
@@ -2012,6 +2126,7 @@
       );
       c.more = () => hits.map((q) => ({ ...q, part: m.part }));
     },
+    /** A short note card with a coloured top edge. */
     async note(m) {
       // All of it; a long note goes wider rather than very tall.
       const narrow = wrapRows(m.text, 210 - 28, `500 13px ${MONO}`),
@@ -2040,9 +2155,11 @@
       );
       sfx('page');
     },
-    // A mind map: the topic on the left, its branches beside it, each branch's points behind a +. A click on a branch
-    // opens or closes its points (the map slides to make room); a click on the topic opens or closes them all. The
-    // card is sized for everything open, so nothing moves out from under the pointer.
+    /**
+     * A mind map: the topic on the left, its branches beside it, each branch's points behind a +. A click on a branch
+     * opens or closes its points (the map slides to make room); a click on the topic opens or closes them all. The
+     * card is sized for everything open, so nothing moves out from under the pointer.
+     */
     async mindmap(m) {
       const ROOTF = `800 16px ${DOTO}`,
         RW = 150,
@@ -2205,8 +2322,10 @@
         touch(1);
       };
     },
-    // A checklist: a click on a ring ticks an item off (or back), on its words edits it, and "+ Add" adds one. The
-    // sidecar asks for the words and hears every change (list_card), and sends the new items back (listItems).
+    /**
+     * A checklist: a click on a ring ticks an item off (or back), on its words edits it, and "+ Add" adds one. The
+     * sidecar asks for the words and hears every change (list_card), and sends the new items back (listItems).
+     */
     async list(m) {
       const TITLE = `800 20px ${DOTO}`,
         S = {
@@ -2381,6 +2500,7 @@
         await sleep(260);
       }
     },
+    /** A clipping card: title and quoted text. */
     async clip(m) {
       const TF = `800 18px ${DOTO}`,
         CF = `400 12px ${MONO}`;
@@ -2407,6 +2527,7 @@
         { title: m.label || 'clipping' },
       );
     },
+    /** A card of source favicons and names, each opening its link. */
     async sources(m) {
       const srcs = loadIcons(m.sources),
         w = 360,
@@ -2423,6 +2544,7 @@
       );
       c.more = () => hits.map((q) => ({ ...q, part: m.part }));
     },
+    /** A photo card: the picture dithered to LED levels, with caption and part labels. */
     async photo(m) {
       const cells = [],
         cap = m.text || m.title || m.query || '';
@@ -2613,6 +2735,7 @@
       }
       return c;
     },
+    /** A line-graph card: axes, plotted lines, dots and keys. */
     async graph(m) {
       const w = 360,
         gx0 = 46,
@@ -2732,6 +2855,7 @@
           (e) => (d.p = e),
         );
     },
+    /** A card of colour keys, flowed onto rows. */
     async legend(m) {
       // Keys flow onto more lines rather than past the edge.
       const maxW = 420,
@@ -2770,6 +2894,7 @@
         { bar: false },
       );
     },
+    /** A timeline card: a hand-drawn line with events above and below. */
     async timeline(m) {
       const ev = m.events,
         w = clamp(ev.length * 82, 320, 620);
@@ -2848,7 +2973,9 @@
         await sleep(150);
       }
     },
+    /** A molecule diagram card. */
     molecule: (m) => drawMolecule(m),
+    /** A 3D model card: the parts dithered and turning, with labels. */
     async model(m) {
       const w = 320,
         h = 26 + 236,
@@ -2894,20 +3021,31 @@
       );
       sfx('scan');
     },
+    /** A table card. */
     table: (m) => drawTable(m),
+    /** A bar-chart card. */
     bars: (m) => drawBars(m),
+    /** A flow-diagram card. */
     flow: (m) => drawFlow(m),
+    /** A maths-steps card. */
     math: (m) => drawMath(m),
+    /** A geometry-figure card. */
     geometry: (m) => drawGeometry(m),
+    /** A map card. */
     map: (m) => drawMap(m),
+    /** A quiz card. */
     quiz: (m) => drawQuiz(m),
+    /** A welcome-tour job-ticket card. */
     ticket: (m) => drawTicket(m),
+    /** A goal-medal card. */
     medal: (m) => drawMedal(m),
   };
 
   // ---------------------------------------------------------------- molecules: a 2D layout from the parsed SMILES
-  // Ring templates (each small ring wants to be a regular polygon) plus springs on bonds and 120° angles, and a push
-  // between atoms that aren't bonded, relaxed for a few hundred steps from a zigzag start.
+  /**
+   * Ring templates (each small ring wants to be a regular polygon) plus springs on bonds and 120° angles, and a push
+   * between atoms that aren't bonded, relaxed for a few hundred steps from a zigzag start.
+   */
   function layoutMolecule(mol) {
     const n = mol.atoms.length,
       adj = Array.from({ length: n }, () => []);
@@ -3159,6 +3297,7 @@
     Br: 'coral',
     I: 'lilac',
   };
+  /** Draws a molecule card: laid-out atoms, bonds, labels and caption. */
   async function drawMolecule(m) {
     const mol = m.mol,
       { pos, rings } = layoutMolecule(mol),
@@ -3310,8 +3449,9 @@
   // ---------------------------------------------------------------- tables and bars
   // A stroke moved to where its card is now: the same points until the card's insides move (scrolling), so the pen
   // keeps its outline instead of making a new one every frame.
-  // How far a small stroke has got; all the way at once with reduced motion.
+  /** How far a small stroke has got; all the way at once with reduced motion. */
   const strokeAt = (age, dur) => (reduced() ? 1 : clamp(age / dur, 0, 1));
+  /** A stroke’s points moved to where its card is now, cached per position. */
   const placed = (m, key, pts, ox, oy) => {
     const c = (m.__at ??= {})[key];
     return c && c.x === ox && c.y === oy
@@ -3321,6 +3461,7 @@
   const TH = `600 10px ${MONO}`,
     TD = `400 12px ${MONO}`,
     TD1 = `600 12px ${MONO}`;
+  /** Points for a small hand-drawn tick and cross. */
   const tickPts = () =>
       handPath(
         [
@@ -3334,6 +3475,7 @@
       handLine([1, 0], [11, 10], { jitter: 0.3 }),
       handLine([11, 0], [1, 10], { jitter: 0.3 }),
     ];
+  /** Draws a table card: wrapped columns, yes/no as ticks and crosses. */
   async function drawTable(m) {
     const cols = m.columns,
       n = cols.length,
@@ -3441,13 +3583,14 @@
     sfx('page');
     touch(0.6 + rows.length * 0.1);
   }
-  // Whole numbers with thousands separators, a couple of decimals for small ones, M and B for the very big.
+  /** Whole numbers with thousands separators, a couple of decimals for small ones, M and B for the very big. */
   const fmtValue = (v) =>
     Math.abs(v) >= 1e9
       ? `${+(v / 1e9).toFixed(2)}B`
       : Math.abs(v) >= 1e6
         ? `${+(v / 1e6).toFixed(2)}M`
         : v.toLocaleString('en-US', { maximumFractionDigits: Math.abs(v) < 100 ? 2 : 1 });
+  /** Draws a bar-chart card: names, bars and values along an axis. */
   async function drawBars(m) {
     const bars = m.bars,
       unit = m.unit ? ` ${m.unit}` : '',
@@ -3524,6 +3667,7 @@
   // The sidecar sends the layers (which nodes share a row, in what order, and the lanes long links pass through);
   // here they get sizes from their words and places, and the links between them become pen strokes.
   const NODEF = `500 12px ${MONO}`;
+  /** Points along a cubic Bézier curve. */
   const bez = (a, c1, c2, b, n = 14) =>
     Array.from({ length: n + 1 }, (_, k) => {
       const t = k / n,
@@ -3532,7 +3676,7 @@
         (d) => u * u * u * a[d] + 3 * u * u * t * c1[d] + 3 * u * t * t * c2[d] + t * t * t * b[d],
       );
     });
-  // right: layers run left to right instead of top to bottom. wrapW: the widest a node's words may be.
+  /** right: layers run left to right instead of top to bottom. wrapW: the widest a node's words may be. */
   function layoutFlow(m, right, wrapW) {
     const { layers, via, back } = m.lay,
       byId = new Map(m.nodes.map((n) => [n.id, n])),
@@ -3733,6 +3877,7 @@
     }
     return { W: Math.ceil(x1 + 14), H: Math.ceil(y1 + 14), nodes, links };
   }
+  /** Draws one flow node (box, diamond or round) with its words. */
   function flowNode(b, nd, ox, oy, age) {
     const x = ox + nd.x,
       y = oy + nd.y,
@@ -3773,6 +3918,7 @@
       }),
     );
   }
+  /** Draws a flow-diagram card: nodes and links traced in order. */
   async function drawFlow(m) {
     const S = scr(),
       maxW = Math.min(S[2] - S[0] - 48, 860),
@@ -3873,7 +4019,9 @@
   // ---------------------------------------------------------------- maths: laid out from the tree the sidecar parsed
   // Each piece becomes a box (width, height above and below the baseline) and a list of things to paint in it: text,
   // a glyph stretched to its contents' height (brackets), lines (fraction bars, roots, arrows) and frames.
+  /** A monospace font string at a size and weight. */
   const MF = (fs, wt = 500) => `${wt} ${Math.round(fs * 10) / 10}px ${MONO}`;
+  /** Lays out one maths node into a box: width, ascent, descent and paint ops. */
   function texBox(n, fs) {
     const A = 0.78 * fs,
       D = 0.22 * fs,
@@ -4085,6 +4233,7 @@
     }
     return { w: 0, asc: 0, desc: 0, ops };
   }
+  /** Paints a laid-out maths box: text, stretched glyphs, lines and frames. */
   function paintTex(c, q, x, y, color, frame) {
     c.save();
     c.fillStyle = color;
@@ -4126,6 +4275,7 @@
     }
     c.restore();
   }
+  /** Draws a maths card: each step written out in turn, with its note. */
   async function drawMath(m) {
     const FS = 17,
       GUT = 26,
@@ -4244,6 +4394,7 @@
   }
 
   // ---------------------------------------------------------------- geometry: points, lines, angles and circles
+  /** Draws a geometry figure: points, lines, circles, angles and names. */
   async function drawGeometry(m) {
     const w = 340,
       GW = w - 84,
@@ -4499,8 +4650,10 @@
   }
 
   // ---------------------------------------------------------------- maps: country outlines (world.js), pins and routes
-  // The sidecar sends the view (west, south, east, north) and which countries to colour in, by their place in
-  // world.js. Longitudes are squeezed by the view's latitude so shapes look right; no streets, no terrain.
+  /**
+   * The sidecar sends the view (west, south, east, north) and which countries to colour in, by their place in
+   * world.js. Longitudes are squeezed by the view's latitude so shapes look right; no streets, no terrain.
+   */
   async function drawMap(m) {
     const world = R.world,
       [vw, vs, ve, vn] = m.view,
@@ -4753,8 +4906,10 @@
   }
 
   // ---------------------------------------------------------------- quizzes: answered by clicking, marked at once
-  // One question at a time. A click on an option marks it right or wrong there and then (a tick or a cross as well as
-  // a colour) and shows why; the last Next shows the score and tells the sidecar which options were picked.
+  /**
+   * One question at a time. A click on an option marks it right or wrong there and then (a tick or a cross as well as
+   * a colour) and shows why; the last Next shows the score and tells the sidecar which options were picked.
+   */
   async function drawQuiz(m) {
     const qs = m.questions,
       QF = `600 13px ${MONO}`,
@@ -4958,6 +5113,7 @@
   }
 
   // ---------------------------------------------------------------- the welcome tour: job tickets and a goal medal
+  /** Draws a welcome-tour ticket card with an optional action button. */
   async function drawTicket(m) {
     const w = 270,
       TF = `800 18px ${DOTO}`,
@@ -5011,6 +5167,7 @@
     };
     sfx('page');
   }
+  /** Draws a goal medal: ribbon, ring and star, then a burst. */
   async function drawMedal(m) {
     const w = 230,
       ring = loop(0, 0, 120, 120, { pad: 0, r: 60, over: 0.12 }),
@@ -5087,8 +5244,11 @@
   }
 
   // ---------------------------------------------------------------- edits on what's drawn (part ids p1, p2 …)
+  /** The alive marks belonging to a part. */
   const partMarks = (id) => marks.filter((m) => m.alive && m.part === id);
+  /** The bounding box covering a set of marks. */
   const partBox = (ms) => ms.reduce((u, m) => union(u, markBox(m)), null);
+  /** Applies an edit (clear, recolor, move, erase) to the drawn marks. */
   async function edit(e) {
     if (e.do === 'clear') {
       sfx('dematerialize');
@@ -5142,6 +5302,7 @@
       touch();
     }
   }
+  /** Fades marks out, then removes them. */
   const fadeOut = async (ms, sec = 0.35) => {
     ms.forEach((m) => (m.leaving = true));
     syncClearAll();
@@ -5153,6 +5314,7 @@
   // Clear all: once two or more cards are open, one chip at the bottom clears the whole drawing (no closing them one
   // by one). It sits just above where the caption shows.
   let clearAll = null;
+  /** Shows or hides the “Clear all” chip according to how many cards are open. */
   function syncClearAll() {
     const n = new Set(
       marks.filter((m) => m.alive && m.card && !m.leaving && !m.pinned).map((m) => m.part),
@@ -5193,9 +5355,11 @@
       touch();
     }
   }
-  // The drawing goes and the reminders card stays: what a window coming to the front does, asked for by a click.
-  // Pinned: the card (and its arrow) stays through new drawings, clicks elsewhere, window changes, Esc and Clear all,
-  // until its × is clicked. The sidecar hears it, so the model knows it's still up.
+  /**
+   * The drawing goes and the reminders card stays: what a window coming to the front does, asked for by a click.
+   * Pinned: the card (and its arrow) stays through new drawings, clicks elsewhere, window changes, Esc and Clear all,
+   * until its × is clicked. The sidecar hears it, so the model knows it's still up.
+   */
   function pinPart(part, on) {
     for (const m of partMarks(part)) m.pinned = on;
     sfx(on ? 'pip' : 'tick');
@@ -5203,12 +5367,14 @@
     syncClearAll();
     R.ink.send?.({ type: 'ink_pinned', part, on });
   }
+  /** Stops playing and fades out the screen marks and cards. */
   function clearDrawing() {
     stop();
     R.ink.send?.({ type: 'ink_cleared' });
     sfx('dematerialize');
     fadeOut(marks.filter((m) => m.alive && !m.local && !m.pinned));
   }
+  /** Stops playing and fades out everything but pinned marks. */
   function clearEverything() {
     stop();
     for (const id of new Set(
@@ -5243,15 +5409,18 @@
     textAlign: 'center',
     zIndex: '5',
   });
+  /** Adds the caption element to the page. */
   const mountCap = () => document.body.appendChild(cap);
   if (document.body) mountCap();
   else document.addEventListener('DOMContentLoaded', mountCap);
   const caption = {
+    /** Shows the caption with text, above the safe area. */
     show(text) {
       cap.style.bottom = `${(R.safe?.bottom ?? 0) + 18}px`;
       cap.textContent = text;
       cap.style.opacity = text ? '1' : '0';
     },
+    /** Hides the caption. */
     hide() {
       cap.style.opacity = '0';
     },
@@ -5260,7 +5429,9 @@
   // ---------------------------------------------------------------- pacing: each line on the voice clock
   // Spoken lines: the marks are released across the line from when its audio starts (voice-out.js learns how many
   // characters a second the voice says); text only, about 2.6 words a second.
+  /** Characters per second the voice speaks, from voice-out. */
   const cps = () => R.voiceOut?.cps?.() ?? 15;
+  /** Waits for the voice to start, returning when it does (or after 2.5 s). */
   async function voiceStart() {
     const t0 = now();
     while (now() - t0 < 2.5) {
@@ -5269,6 +5440,7 @@
     }
     return now();
   }
+  /** Sleeps until time t, stopping early if the generation changes. */
   const until_ = async (t, gen) => {
     while (now() < t && gen === G.gen) await sleep(Math.min(100, (t - now()) * 1000));
   };
@@ -5276,7 +5448,9 @@
   // ---------------------------------------------------------------- the player
   const G = { gen: 0, q: [], playing: false, held: false, wait: null, ptr: null, idle: [] };
   const PEN_FREE = new Set(['sfx', 'copy', 'open', 'handoff']);
+  /** True when a rect overlaps this screen at all. */
   const onScreen = (r) => !!r && r[0] + r[2] > 0 && r[1] + r[3] > 0 && r[0] < W && r[1] < H;
+  /** Runs one mark through the screen-mark, action or card registry. */
   async function runMark(m, ctx) {
     const f = SCREEN_MARKS[m.kind] ?? ACTIONS_DRAW[m.kind] ?? CARDS_DRAW[m.kind];
     if (!f) return null;
@@ -5290,6 +5464,7 @@
     }
     return f(m, ctx);
   }
+  /** Runs one beat: spaces its marks across the line and shows the caption. */
   async function runBeat(b, e, clock, gen) {
     const voiced = b.voiced && clock.T != null,
       chars = String(b.caption ?? '').length;
@@ -5353,7 +5528,7 @@
       fadeOut(gone, 0.3);
     }
   }
-  // Waits for a click on (or hover over) the marked thing; the shell reports presses while armed (ink_wait).
+  /** Waits for a click on (or hover over) the marked thing; the shell reports presses while armed (ink_wait). */
   function waitFor(b, made, gen) {
     const m =
       b.marks.find((q) => (q.kind === 'target' || q.kind === 'hover') && q.at) ??
@@ -5395,6 +5570,7 @@
       if (b.wait === 'click') R.ink.invoke?.('ink_wait', { on: true });
     });
   }
+  /** Runs a drawing segment: its edits, then its beats on the voice clock. */
   async function runSeg(e, gen) {
     R.ink.send?.({ type: 'draw_started', id: e.id, seg: e.seg });
     if (e.fade)
@@ -5427,6 +5603,7 @@
       await runBeat(b, e, clock, gen);
     }
   }
+  /** Plays the queued drawing segments in order, one at a time. */
   async function pump() {
     if (G.playing) return;
     G.playing = true;
@@ -5462,6 +5639,7 @@
   // on one of its pieces (they may be about to click a button).
   const drawnBy = new Map(); // part → drawing id, for drawings that fade by themselves
   const deepParts = new Set(); // parts of a deep explanation: big cards, one at a time
+  /** Fades a self-contained drawing after sec seconds, waiting while the pointer rests on it. */
   function fadeLater(id, sec) {
     const mine = () => marks.filter((m) => m.alive && drawnBy.get(m.part) === id);
     const tick = () => {
@@ -5476,6 +5654,7 @@
     };
     setTimeout(tick, sec * 1000);
   }
+  /** Stops the player: clears the queue, the wait and the held pen. */
   function stop() {
     G.gen++;
     G.q.length = 0;
@@ -5509,12 +5688,16 @@
     flash: null,
     flashAt: 0,
   };
+  /** True while the reminders card is open. */
   const remOpen = () => !!REM.m && REM.m.alive && !REM.m.leaving;
+  /** An item’s when-text: done, late, or its time. */
   const remWhen = (i) => (i.done ? 'done' : i.overdue ? `late ${i.when}` : i.when || '');
+  /** A map’s value for a key, made and stored first when missing. */
   const cached = (map, key, make) =>
     map.has(key) ? map.get(key) : (map.set(key, make()), map.get(key));
+  /** Moves a point list by (x, y). */
   const shift = (pts, x, y) => pts.map(([px, py]) => [px + x, py + y]);
-  // Rows in card coordinates (from the card's top left), cut to the screen's height with "+N more".
+  /** Rows in card coordinates (from the card's top left), cut to the screen's height with "+N more". */
   function remLayout(x, y) {
     const { today, later } = REM.data,
       all = [...today, ...later];
@@ -5593,6 +5776,7 @@
     }
     return { rows, h: yy + 10 };
   }
+  /** Draws the reminders card: chrome, rows, ticks and the flash pulse. */
   function remDraw(b, l, t) {
     const x = this.x,
       y = this.y,
@@ -5711,6 +5895,7 @@
       l.restore();
     }
   }
+  /** Re-lays out the open reminders card, moving it up when too tall. */
   function remRelayout() {
     const c = REM.m,
       S = scr(),
@@ -5724,6 +5909,7 @@
     c.__ol = {};
     touch(1.2);
   }
+  /** Opens or extends the reminders card and fades it in. */
   async function remShow(secs) {
     REM.until = Math.max(REM.until, now() + secs);
     if (remOpen()) {
@@ -5799,6 +5985,7 @@
     touch(2 + c.rows.length * 0.08);
     syncClearAll();
   }
+  /** Fades the reminders card away. */
   function remClose(sound) {
     if (!remOpen()) return;
     clearInterval(REM.timer);
@@ -5806,6 +5993,7 @@
     REM.until = 0;
     fadeOut([REM.m]);
   }
+  /** Handles a reminders message: update, open, extend or close the card. */
   function reminders(msg = {}) {
     const today = msg.today ?? [],
       later = msg.later ?? [],
@@ -5848,13 +6036,15 @@
   let drag = null,
     hovered = null,
     sizing = null;
-  // Zoom limits for a card: never smaller than 60 %, never bigger than the screen.
+  /** Zoom limits for a card: never smaller than 60 %, never bigger than the screen. */
   const maxK = (m) => {
     const S = scr();
     return Math.max(1, Math.min((S[2] - S[0] - 16) / (m.w + 8), (S[3] - S[1] - 16) / (m.h + 14)));
   };
-  // Save as image: the card drawn again on its own, at twice the size, glow and all, as a PNG. It's copied to the
-  // clipboard where the webview allows it, and always sent to the sidecar, which saves it to Downloads.
+  /**
+   * Save as image: the card drawn again on its own, at twice the size, glow and all, as a PNG. It's copied to the
+   * clipboard where the webview allows it, and always sent to the sidecar, which saves it to Downloads.
+   */
   function cardImage(m, scale = 2) {
     const [bx, by, bw, bh] = typeof m.box === 'function' ? m.box() : m.box,
       pad = 12;
@@ -5904,6 +6094,7 @@
     B.drawImage(lit, 0, 0);
     return base;
   }
+  /** Renders a card to PNG, copies it to the clipboard and sends it to the sidecar. */
   async function saveCard(m, title) {
     sfx('pip');
     let copied = false;
@@ -5931,7 +6122,7 @@
       console.error('ink save', e);
     }
   }
-  // Full screen: the card zooms to fill the screen, centred; again, and it goes back where and how big it was.
+  /** Full screen: the card zooms to fill the screen, centred; again, and it goes back where and how big it was. */
   async function toggleFull(m) {
     const from = { k: m.k ?? 1, dx: m.dx, dy: m.dy };
     let to;
@@ -5959,6 +6150,7 @@
       m.dy = from.dy + (to.dy - from.dy) * e;
     });
   }
+  /** The topmost hit area under (x, y), or null. */
   const hitAt = (x, y) => {
     for (const m of [...marks].sort((a, b) => b.z - a.z)) {
       if (!m.alive || !m.hits || m.alpha < 0.5) continue;
@@ -5969,6 +6161,7 @@
     }
     return null;
   };
+  /** Sets hover state on the mark under the pointer and the cursor style. */
   const setHover = (h) => {
     const m = h?.m ?? null;
     if (hovered && hovered !== m) {
@@ -6011,6 +6204,7 @@
             ? 'nwse-resize'
             : 'default';
   };
+  /** True when the pointer is over the drawing or mid drag/resize. */
   const ours = (e) => !!hitAt(e.clientX, e.clientY) || !!drag || !!sizing;
   addEventListener(
     'pointerdown',
@@ -6127,8 +6321,9 @@
   );
 
   // ---------------------------------------------------------------- the host's way in (host.js)
+  /** True when a point is over the drawing (host.js click-through). */
   R.inkHit = (x, y) => !!drag || !!sizing || !!hitAt(x, y);
-  // Every clickable area as [x, y, w, h]: Linux hosts make these part of the window's click shape (host.js).
+  /** Every clickable area as [x, y, w, h]: Linux hosts make these part of the window's click shape (host.js). */
   R.inkRects = () => {
     const out = [];
     for (const m of marks) {
@@ -6140,13 +6335,15 @@
   R.ink = {
     send: null,
     invoke: null,
-    // A segment of a drawing from the sidecar: { id, seg, beats, edits, last, win, busy }.
+    /** A segment of a drawing from the sidecar: { id, seg, beats, edits, last, win, busy }. */
     play(e) {
       G.q.push(e);
       pump();
     },
-    // { screen: true } clears the screen marks (cards stay); otherwise everything but the reminders card, which
-    // { all: true } (Esc) takes too. parts: these go as well (a cancelled request's cards). stop: also ends what's playing.
+    /**
+     * { screen: true } clears the screen marks (cards stay); otherwise everything but the reminders card, which
+     * { all: true } (Esc) takes too. parts: these go as well (a cancelled request's cards). stop: also ends what's playing.
+     */
     clear(e = {}) {
       if (e.stop || !e.screen) stop();
       const gone = marks.filter(
@@ -6157,8 +6354,10 @@
       );
       fadeOut(gone);
     },
-    // Another window came to the front, or that window moved or closed: the drawing no longer sits on what it was
-    // about, so all of it fades (cards too).
+    /**
+     * Another window came to the front, or that window moved or closed: the drawing no longer sits on what it was
+     * about, so all of it fades (cards too).
+     */
     stale() {
       stop();
       fadeOut(
@@ -6166,9 +6365,11 @@
         0.6,
       );
     },
+    /** Reports a click at (x, y) to a waiting beat. */
     click(x, y) {
       G.wait?.click(x, y);
     },
+    /** Reports the pointer position to a waiting beat. */
     ptr(x, y) {
       G.ptr = [x, y];
       G.wait?.ptr(x, y);
@@ -6176,29 +6377,32 @@
     // The reminders list from the sidecar: { today, later, seconds, flash, toggle }. seconds > 0 opens or extends it;
     // 0 only updates it if it's open; toggle closes it if it's open.
     reminders,
+    /** True while the reminders card is open. */
     get reminding() {
       return remOpen();
     },
-    // Pinned cards stay put on purpose: they don't count, so Esc still sends Jarvis away with one up.
+    /** Pinned cards stay put on purpose: they don't count, so Esc still sends Jarvis away with one up. */
     get busy() {
       return G.playing || marks.some((m) => m.alive && !m.pinned);
     },
+    /** True while a drawing is playing. */
     get playing() {
       return G.playing;
     },
-    // Marks still on the real screen (frames, loops, arrows, labels): unlike cards they have no close button.
+    /** Marks still on the real screen (frames, loops, arrows, labels): unlike cards they have no close button. */
     get loose() {
       return marks.some((m) => m.alive && m.screen && !m.leaving);
     },
-    // Resolves once nothing is being drawn (at once if nothing is).
+    /** Resolves once nothing is being drawn (at once if nothing is). */
     whenIdle: () =>
       G.playing || G.q.length ? new Promise((r) => G.idle.push(r)) : Promise.resolve(),
-    // Where a card w × h would go now (the web answer card uses it, so it lines up with the drawn ones): [x, y, w, h].
+    /** Where a card w × h would go now (the web answer card uses it, so it lines up with the drawn ones): [x, y, w, h]. */
     spot: (w, h) => place(w, h),
-    // A rect from the helpers (screen points) in this overlay's coordinates, for game mode (sidebar.js).
+    /** A rect from the helpers (screen points) in this overlay's coordinates, for game mode (sidebar.js). */
     toLocal: (r) => locRect(r),
+    /** Repaints after the sidebar changed (game mode). */
     sidebarChanged: () => touch(0.5),
-    // A drawn list's items after the user added or edited one (the sidecar sends them back).
+    /** A drawn list's items after the user added or edited one (the sidecar sends them back). */
     listItems(part, items) {
       if (Array.isArray(items)) lists.get(part)?.(items.map(String));
     },

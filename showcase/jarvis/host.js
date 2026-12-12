@@ -5,7 +5,9 @@
 (() => {
   const invoke = window.__TAURI__?.core?.invoke;
   if (!invoke) return;
+  /** Send a message to the sidecar brain, swallowing failures. */
   const send = (msg) => invoke('sidecar_send', { msg }).catch(() => {});
+  /** Tell the shell the page is typing (or not), so it can grab or release the keyboard. */
   const typing = (on) => invoke('set_typing', { on }).catch(() => {});
   // Drawings (ink.js) talk to the sidecar (started, waits done, buttons, closed cards) and arm the shell's click watch.
   if (Jarvis.ink) {
@@ -20,13 +22,16 @@
   // macOS: the voice helper can draw the cursor-form sidekick while it just follows the cursor (agent.js nativeStep,
   // voice/buddy.swift). Not available (Windows, helper not running): the page keeps drawing it.
   let buddyOff = /Mac/.test(navigator.platform) ? 0 : Infinity;
+  /** Mark the native cursor-form helper unavailable for ms milliseconds and tell the buddy. */
   const buddyGone = (ms) => {
     buddyOff = performance.now() + ms;
     Jarvis.buddy.onEvent?.({ state: 'gone' });
   };
   Jarvis.buddy = {
     onEvent: null,
+    /** Whether the native helper can draw the cursor-form sidekick right now. */
     available: () => performance.now() > buddyOff,
+    /** Ask the native helper to draw the sidekick; if it cannot, mark it gone for a while. */
     show: (msg) =>
       invoke('buddy', { msg: { ...msg, on: true } }).then(
         (ok) => {
@@ -34,6 +39,7 @@
         },
         () => buddyGone(60000),
       ),
+    /** Ask the native helper to stop drawing the sidekick. */
     hide: () => invoke('buddy', { msg: { on: false } }).catch(() => {}),
   };
   window.__jarvisBuddy = (m) => {
@@ -46,6 +52,7 @@
     handsBusy = false;
   // Linux ("x11" or "wayland", set by the shell): clicks are let through by region instead (below).
   const LINUX = !!window.JARVIS_LINUX;
+  /** Flip the overlay's click-through (hot) state with the shell; Linux picks regions instead. */
   const setHot = (h) => {
     if (!LINUX && h !== hot) {
       hot = h;
@@ -87,6 +94,7 @@
     setInterval(() => {
       if (!window.Jarvis?.hitTest) return;
       const rects = [];
+      /** Add a rectangle to the Linux click-area list, grown by a margin. */
       const grown = (r) =>
         rects.push(
           Math.floor(r[0]) - 8,
@@ -121,6 +129,7 @@
   }
 
   let agent = null;
+  /** The Sidekick's creature from the tiles, found once and cached. */
   const getAgent = () =>
     (agent ??= Jarvis.tiles?.find((t) => t.creature?.agent)?.creature.agent ?? null);
 
@@ -154,12 +163,14 @@
 
   let ask = null;
   const bar = Jarvis.askBar;
+  /** Focus the ask field (the bar's or the hidden input) and tell the shell typing is on. */
   const focusField = () => {
     typing(true);
     setTimeout(() => (ask?.bar ? bar.focus() : field.focus()), 30);
     ask?.h.focus(true);
   };
   // Enter sends and Esc closes, in the bubble's hidden input and in the field (where Shift+Enter adds a line).
+  /** Enter sends the ask and Esc cancels it; Shift+Enter keeps a line when lines is set. */
   const askKey = (e, text, lines = false) => {
     if (e.key === 'Enter' && !e.isComposing && !(lines && e.shiftKey)) {
       e.preventDefault();
@@ -169,6 +180,7 @@
       finishAsk(null);
     }
   };
+  /** Close the open ask, restore typing state and send its answer (null when cancelled). */
   const finishAsk = (text) => {
     if (!ask) return;
     const { id, h, label } = ask;
@@ -183,6 +195,7 @@
     // A typed request: the capsule comes out now, not when the brain gets round to starting the turn.
     if (id && text && ask0?.bar && notchOn()) N().begin();
   };
+  /** Open a request from the brain: the cursor bar, a prompt bubble or the capsule. */
   const openAsk = (m) => {
     const a = getAgent();
     if (!a) return;
@@ -234,6 +247,7 @@
     focusField();
   };
   // The bubble draws the caret where the field has it, so moving back to fix a word shows where typing goes.
+  /** Copy the hidden field's text and caret into the ask bubble. */
   const syncField = () =>
     ask &&
     !ask.bar &&
@@ -287,13 +301,16 @@
   let agentish = false;
   // An answer that turns into points (or cites sources) reads better on the card than in a bubble.
   const LISTY = /\n\s*(?:[-*•]|\d+[.)])\s+\S|\n\s*sources?\s*:/i;
+  /** The answer card, with its link handler wired to the sidecar. */
   const panel = () => {
     const p = Jarvis.panel;
     if (p && !p.onLink) p.onLink = (url) => send({ type: 'open_link', url });
     return p;
   };
   // The card opens just past the cursor and the Sidekick beside it.
+  /** Where the card opens: just past the cursor, the Sidekick beside it. */
   const near = () => (cursor ? { cursor, buddy: getAgent()?.pos } : null);
+  /** The status line for a web tool: what it is reading, or 'Searching the web'. */
   const webStatus = (anim) =>
     anim.variant === 'fetch' && anim.detail ? `Reading ${anim.detail}` : 'Searching the web';
   const jobs = [];
@@ -306,16 +323,20 @@
     motivate: 'determined',
   };
   // Notch mode (notch.js): the turn plays in the capsule at the notch instead of beside the cursor.
+  /** Whether notch mode is on: the turn plays in the capsule at the notch. */
   const notchOn = () => !!Jarvis.notch?.enabled;
   // One place per setting: in notch mode everything (state and replies) is in the capsule.
   const capR = notchOn;
+  /** The notch capsule module. */
   const N = () => Jarvis.notch;
   if (Jarvis.notch) Jarvis.notch._busy = () => responding;
+  /** The tag's words for a tool animation: the web status, or its label and detail capitalised. */
   const toolWords = (anim) => {
     if (anim.tool === 'web') return webStatus(anim);
     const w = [anim.label, anim.detail].filter(Boolean).join(' ');
     return w ? w[0].toUpperCase() + w.slice(1) : 'Working';
   };
+  /** End any open speech and thought bubbles. */
   const endTalk = () => {
     speech?.end();
     thought?.end();
@@ -324,12 +345,14 @@
   // Auto-listen: a spoken question answered with a question. Once the bubble has typed it out and the voice has said
   // it, and a short pause, the mic opens hands-free. Anything the user does first drops it.
   let autoListen = null;
+  /** Cancel a pending auto-listen. */
   const dropAutoListen = () => {
     if (autoListen) {
       clearInterval(autoListen.t);
       autoListen = null;
     }
   };
+  /** Once the reply is typed out and said, wait for a quiet pause, then open the mic hands-free. */
   function waitThenListen(l) {
     dropAutoListen();
     const t0 = Date.now(),
@@ -353,6 +376,7 @@
 
   // Wake word: once a reply has been typed out and said, the sidecar may listen for "Hey Jarvis" again.
   let saidWatch = null;
+  /** Watch until the reply has been typed out and spoken, then tell the sidecar so the wake word can re-arm. */
   function reportSaid(rid) {
     clearInterval(saidWatch);
     const t0 = Date.now();
@@ -366,6 +390,7 @@
     }, 200);
   }
 
+  /** Play queued tool animations one at a time, settling each with its result; a quiet thought tag covers the gap after. */
   async function playTools() {
     if (current) return;
     while (jobs.length) {
@@ -402,6 +427,7 @@
       thought = getAgent()?.think('', { stream: true, quiet: true }) ?? null;
     }
   }
+  /** Mark a tool job finished (or failed) and close its animation. */
   const settle = (id, isError) => {
     const job = current?.id === id ? current : jobs.find((j) => j.id === id);
     if (!job) return;
@@ -422,6 +448,7 @@
     'tool_image',
     'list_items',
   ]);
+  /** Route an agent-stream event: held behind a playing drawing, or straight through to agentEvent. */
   function onAgent(e) {
     if (e.type === 'start' || e.type === 'error') flushDeferred();
     // Notch mode: the words and the end of the turn go to the capsule, never held behind a drawing.
@@ -447,11 +474,13 @@
     }
     agentEvent(e);
   }
+  /** Release the agent events held behind a finished drawing. */
   function flushDeferred() {
     const q = deferred;
     deferred = null;
     for (const e of q ?? []) agentEvent(e);
   }
+  /** Turn one agent-stream event into body language: bubbles, the card, the capsule, tools and drawings. */
   function agentEvent(e) {
     const a = getAgent();
     if (!a) return;
@@ -661,6 +690,7 @@
   }
 
   // ---------- voice (⌃⌥) ----------
+  /** Handle a voice-helper message: the listening bubble, heard text, levels and idle clean-up. */
   function onVoice(m) {
     // Windows: the pen trail while the talk keys are held (pen.js).
     if (m.type === 'ink') {
@@ -757,6 +787,7 @@
   let liveHint = 'Live · Listening…',
     liveFresh = false,
     liveOn = false; // fresh: the bubble still says Connecting
+  /** Handle a Live-call message: its listening bubble, heard text and state changes. */
   function onLive(m) {
     const a = getAgent();
     if (m.state) liveOn = m.state !== 'closed';
@@ -776,6 +807,7 @@
       return;
     }
     if (m.hint) liveHint = m.hint;
+    /** Open the Live bubble with its hint, unless the bar or an ask is up. */
     const open = () => {
       if (!listen && !ask) {
         endTalk();
@@ -809,6 +841,7 @@
   // Moved to the screen the cursor is on: drop the sidekick from its old spot and hold messages until
   // the page has its new size and the cursor's new position, so it appears right beside the cursor.
   let held = null;
+  /** After a screen move: fire resize and replay the messages held during it. */
   const flush = () => {
     if (!held) return;
     const q = held.q;
@@ -952,6 +985,7 @@
   // reminders card does while it shows (it goes by itself in a few seconds).
   // A voice turn counts too: on macOS the sidekick steps away while the mic is on and until the answer shows.
   // So does a Live call, open or being made: Esc hangs it up, the same hang-up as a tap of the talk chord.
+  /** Whether anything of Jarvis is on screen, so the shell holds the global Esc meanwhile. */
   const up = () =>
     !!(
       liveOn ||
@@ -966,6 +1000,7 @@
       waveTurn ||
       Jarvis.voiceOut?.playing()
     );
+  /** Esc: cancel the ask, hang up a call, stop the answer, clear a drawing, or send the Sidekick away. */
   function onEsc() {
     dropAutoListen();
     const a = getAgent();
@@ -1014,6 +1049,7 @@
 
   // Start hidden in auto mode and tell the brain we're listening. It replies with the sound setting,
   // and a greeting wave unless the setup guide is about to open.
+  /** Start hidden in auto mode and tell the brain the UI is ready. */
   const ready = () => {
     const a = getAgent();
     if (!a) return setTimeout(ready, 150);

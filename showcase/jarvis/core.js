@@ -1,10 +1,17 @@
+// Core shared by every jarvis: math helpers, the Spring, Mover and Face classes, face-drawing primitives,
+// pointer tracking, hit rectangles and the two boot loops (desktop overlay and tile grid). Registers on window.Jarvis.
 (() => {
   'use strict';
   const TAU = Math.PI * 2;
+  /** Clamps v to the range [a, b]. */
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+  /** Linear interpolation from a to b by t. */
   const lerp = (a, b, t) => a + (b - a) * t;
+  /** Exponentially damps a toward b over dt seconds. */
   const damp = (a, b, lambda, dt) => lerp(a, b, 1 - Math.exp(-lambda * dt));
+  /** A random number in [a, b). */
   const rand = (a, b) => a + Math.random() * (b - a);
+  /** Damps angle a toward b along the shortest arc over dt seconds. */
   const angDamp = (a, b, lambda, dt) => {
     let d = ((((b - a + Math.PI) % TAU) + TAU) % TAU) - Math.PI;
     return a + d * (1 - Math.exp(-lambda * dt));
@@ -12,10 +19,13 @@
   const reducedMQ = matchMedia('(prefers-reduced-motion: reduce)');
 
   const R = (window.Jarvis = { types: [], TAU, clamp, lerp, damp, rand, angDamp });
+  /** Registers a jarvis type definition. */
   R.register = (def) => R.types.push(def);
+  /** The environment unit size, or the smaller screen dimension. */
   R.unit = (env) => env.unit ?? Math.min(env.w, env.h);
   // Screen edges covered by the menu bar / Dock / taskbar, in CSS px. The desktop host keeps it current.
   R.safe = { top: 0, right: 0, bottom: 0, left: 0 };
+  /** Applies the host safe-area insets, origin and camera notch. */
   R.setSafe = (s) => {
     for (const k of ['top', 'right', 'bottom', 'left']) R.safe[k] = Math.max(0, +s?.[k] || 0);
     R.origin = { x: +s?.ox || 0, y: +s?.oy || 0 };
@@ -29,18 +39,22 @@
   R.origin = { x: 0, y: 0 };
 
   // Damped 1D spring, used for squash/pop.
+  /** A damped 1D spring, used for squash and pop. */
   class Spring {
+    /** Sets the spring constant and damping, starting at rest. */
     constructor(k = 170, c = 11) {
       this.k = k;
       this.c = c;
       this.x = 0;
       this.v = 0;
     }
+    /** Steps the spring toward target and returns its position. */
     update(dt, target = 0) {
       this.v += (-this.k * (this.x - target) - this.c * this.v) * dt;
       this.x += this.v * dt;
       return this.x;
     }
+    /** Adds an impulse to the spring's velocity. */
     kick(v) {
       this.v += v;
     }
@@ -48,7 +62,9 @@
   R.Spring = Spring;
 
   // Wander / seek / drag / fling body shared by every jarvis.
+  /** The shared wander, seek, drag and fling body. */
   class Mover {
+    /** Places the body at its spawn, or a random spot, with the given options. */
     constructor(env, o = {}) {
       this.o = Object.assign(
         {
@@ -80,9 +96,11 @@
       this.grabY = 0;
       this.onBonk = null;
     }
+    /** The body current speed in px per second. */
     get speed() {
       return Math.hypot(this.vx, this.vy);
     }
+    /** Sets a travel target and switches to go mode. */
     goTo(x, y) {
       this.tx = x;
       this.ty = y;
@@ -92,6 +110,7 @@
     // drive(dt, env): set x, y, vx, vy for this frame from outside (following the cursor), before the body,
     // face and tail are laid out, so they all agree on where it is.
     drive = null;
+    /** Chooses the next wander target, drawn toward the cursor when curious. */
     pick(env) {
       // Anchored: idle shuffles around a home spot instead of roaming the screen.
       if (this.anchor) {
@@ -112,6 +131,7 @@
         this.goTo(rand(w * m, w * (1 - m)), rand(h * m, h * (1 - m)));
       }
     }
+    /** Advances the body one step: drive, drag, fling, wander or rest. */
     update(dt, env) {
       const o = this.o;
       const sp =
@@ -165,6 +185,7 @@
       this.stretch = damp(this.stretch, clamp(s / 1100, 0, 0.5), 9, dt);
       if (s > 8) this.ang = angDamp(this.ang, Math.atan2(this.vy, this.vx), 8, dt);
     }
+    /** Bounces the body off the safe-area walls. */
     walls(env) {
       const r = this.radius,
         s = env.safe ?? {};
@@ -172,6 +193,7 @@
         x1 = env.w - (s.right ?? 0) - r,
         y0 = (s.top ?? 0) + r,
         y1 = env.h - (s.bottom ?? 0) - r;
+      /** Reports a hard bonk when a fling slams a wall. */
       const hit = (axisV) => {
         if (this.flung && Math.abs(axisV) > 260 && this.onBonk) this.onBonk(Math.abs(axisV));
       };
@@ -200,7 +222,9 @@
   R.Mover = Mover;
 
   // Expression state: blink, happy, surprised, dizzy, sleepy, look direction.
+  /** The face's expression state and blink timing. */
   class Face {
+    /** Starts with eyes open and a random blink schedule. */
     constructor() {
       this.open = 1;
       this.happy = 0;
@@ -215,10 +239,12 @@
       this.mood = null;
       this.moodT = 0;
     }
+    /** Sets a mood for the given number of seconds. */
     set(mood, secs) {
       this.mood = mood;
       this.moodT = secs;
     }
+    /** Advances blink, mood, sleepiness and gaze toward the mouse or motion. */
     update(dt, env, x, y, mover) {
       this.t += dt;
       if (this.moodT > 0 && (this.moodT -= dt) <= 0) this.mood = null;
@@ -260,6 +286,7 @@
   R.Face = Face;
 
   // Vector eyes with every expression. size = eye height.
+  /** Draws vector eyes with every expression. */
   R.drawEyes = (ctx, f, x, y, size, o = {}) => {
     const gap = o.gap ?? size * 1.15;
     const sclera = o.sclera ?? '#f7fbff',
@@ -328,6 +355,7 @@
   };
 
   // Mouth that blends between expressions. w = mouth width.
+  /** Draws a mouth that blends between expressions. */
   R.drawMouth = (ctx, f, x, y, w, o = {}) => {
     const color = o.color ?? '#0b0f14';
     ctx.save();
@@ -374,6 +402,7 @@
   };
 
   // Realistic eyes: shaded sclera, striated iris, lids made of body material, cheek squint, fixed catchlights.
+  /** Draws realistic shaded eyes with lids, iris striations and catchlights. */
   R.drawEyesPro = (ctx, f, x, y, size, o = {}) => {
     const gap = o.gap ?? size * 1.2;
     const lid = o.lid ?? '#2fbf93';
@@ -475,6 +504,7 @@
       const lidY = -ry + (1 - open) * ry * 2.1 - f.wide * ry * 0.2;
       const yo = lidY - k + tilt * ry * 0.45,
         yi = lidY - k - tilt * ry * 0.45;
+      /** Traces the upper lid curve. */
       const upper = () => {
         ctx.moveTo(xi, yi);
         ctx.quadraticCurveTo(0, lidY + k, xo, yo);
@@ -501,6 +531,7 @@
       ctx.stroke();
 
       const low = ry * (1.08 - f.happy * 0.72);
+      /** Traces the lower lid curve. */
       const lower = () => {
         ctx.moveTo(xi, low + k * 0.4);
         ctx.quadraticCurveTo(0, low - k * (0.3 + f.happy * 1.3), xo, low + k * 0.4);
@@ -547,6 +578,7 @@
   };
 
   // Refined mouth: nothing at rest, a shaded open smile, a small "o", or a wavy dizzy line.
+  /** Draws the refined mouth for the current expression. */
   R.drawMouthPro = (ctx, f, x, y, w, o = {}) => {
     const ink = o.ink ?? '#06261f',
       inner = o.inner ?? '#2a0a12',
@@ -617,6 +649,7 @@
   };
 
   // Glowing visor-style eyes: light shapes that morph per expression.
+  /** Draws glowing visor-style eyes that morph per expression. */
   R.drawVisorEyes = (ctx, f, x, y, size, o = {}) => {
     const gap = o.gap ?? size * 1.3,
       col = o.color ?? '#7ff3ff',
@@ -679,6 +712,7 @@
   };
 
   // Smooth closed path through points (quadratic through midpoints).
+  /** Traces a smooth closed path through the points. */
   R.blobPath = (ctx, pts) => {
     const n = pts.length;
     ctx.beginPath();
@@ -694,6 +728,7 @@
   };
 
   // Cheap smooth noise for shimmer.
+  /** A smooth sine-based noise value at (x, y, t). */
   R.noise = (x, y, t) =>
     Math.sin(x * 1.7 + t * 1.3) * Math.cos(y * 1.3 - t * 0.9) * 0.5 +
     Math.sin((x + y) * 0.9 + t * 2.1) * 0.5;
@@ -706,6 +741,7 @@
   };
 
   const pointer = { x: -1e4, y: -1e4, active: false, last: performance.now(), vx: 0, vy: 0 };
+  /** Records a pointer position and its velocity. */
   const setPointer = (x, y) => {
     const now = performance.now(),
       dt = Math.max(1, now - pointer.last) / 1000;
@@ -729,17 +765,21 @@
   // each grown by `pad` all round (what's sampled moves, and the shape made from these is set a moment later).
   // Text in a right-to-left script (Hebrew, Arabic, Syriac, Thaana, N'Ko and their presentation forms, #69).
   const RTL = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/;
+  /** Whether the text is in a right-to-left script. */
   R.rtl = (s) => RTL.test(String(s ?? ''));
   // A canvas font for right-to-left text: the Arabic font first, so its own narrow space is used between Arabic words
   // (Martian Mono's space is a whole monospace cell). Other text keeps the font it was given.
+  /** A canvas font suited to right-to-left text. */
   R.rtlFont = (s, font) =>
     R.rtl(s) ? String(font).replace('"Martian Mono"', '"Jarvis Arabic RTL", "Martian Mono"') : font;
+  /** Samples the box and returns the rectangles covering where test is true. */
   R.hitRects = (test, box, cell = 12, pad = 8) => {
     const out = [];
     const x0 = Math.floor(box[0]),
       y0 = Math.floor(box[1]),
       cols = Math.ceil(box[2] / cell),
       rows = Math.ceil(box[3] / cell);
+    /** Whether the grid cell at (i, j) is a hit. */
     const hit = (i, j) => !!test(x0 + i * cell + cell / 2, y0 + j * cell + cell / 2);
     let open = new Map(); // "first:last" column of a run on the row above → where its rectangle starts in out
     for (let j = 0; j < rows; j++) {
@@ -767,6 +807,7 @@
 
   // Desktop overlay: every jarvis shares one transparent canvas, cut down to (and moved with) what's drawn. The host app calls
   // Jarvis.ptr(x, y) each frame with the real cursor and makes the window click-through unless it returns true.
+  /** Boots the shared desktop overlay canvas and its animation loop. */
   R.bootDesktop = (canvas) => {
     const qs = new URLSearchParams(location.search);
     const only = window.JARVIS_ONLY || qs.get('only')?.split(',');
@@ -816,6 +857,7 @@
       vx = 0,
       vy = 0,
       roomy = 0;
+    /** Sizes and moves the canvas to cover the drawn area U, or hides it. */
     const place = (U, dt) => {
       const x0 = U && clamp(Math.floor(U.x0), 0, W),
         y0 = U && clamp(Math.floor(U.y0), 0, H);
@@ -854,6 +896,7 @@
       }
       return true;
     };
+    /** Applies the new window size and pixel ratio to every environment. */
     const resize = () => {
       W = innerWidth;
       H = innerHeight;
@@ -870,6 +913,7 @@
     resize();
     R.tiles = list.map((o) => ({ def: o.def, creature: o.c, env: o.env }));
 
+    /** Finds the topmost visible jarvis body under (x, y). */
     const hitAt = (x, y) => {
       for (let i = list.length - 1; i >= 0; i--) {
         if (list[i].c.hidden || list[i].c.ghost?.()) continue;
@@ -883,6 +927,7 @@
     const trail = [],
       LAG = 14;
     let clockOff = Infinity;
+    /** Feeds the host cursor samples and reports whether the point hits anything. */
     R.ptr = (x, y, t) => {
       if (t != null) {
         const nowMs = performance.now();
@@ -907,6 +952,7 @@
     };
     // Linux hosts shape the window's click area from these instead of following the cursor (host.js): ptr's answer
     // for a point without moving the pointer, and the patch of screen the canvas covers now (null: nothing drawn).
+    /** Whether (x, y) hits a jarvis or UI panel, without moving the pointer. */
     R.hitTest = (x, y) =>
       list.some((o) => o.c.hit?.(x, y)) ||
       !!hitAt(x, y) ||
@@ -915,9 +961,11 @@
       !!R.homeHit?.(x, y) ||
       !!R.inkHit?.(x, y) ||
       !!R.notchHit?.(x, y, false);
+    /** The canvas patch [x, y, w, h] covering what is drawn, or null. */
     R.hitBox = () => (cw && ch ? [vx, vy, cw, ch] : null);
     // On the window, not the canvas: the canvas is only as big as what's drawn, and hit areas can reach past it.
     // Clicks on other page elements (the research card) are theirs.
+    /** Whether the event landed on the canvas or the page itself. */
     const ours = (e) =>
       e.target === canvas || e.target === document.body || e.target === document.documentElement;
     addEventListener(
@@ -950,6 +998,7 @@
       m.grabY = e.clientY - m.y;
       o.c.grab?.(e.clientX, e.clientY);
     });
+    /** Ends a drag: a quick tap boops, a fast release flings, otherwise rest. */
     const release = (e) => {
       if (!down) return;
       const { o, x, y, t } = down;
@@ -979,6 +1028,7 @@
       blank = false,
       nap = 0,
       lastSig = '';
+    /** Wakes the animation loop from its low-power nap. */
     R.wake = () => {
       if (nap) {
         clearTimeout(nap);
@@ -986,6 +1036,7 @@
         requestAnimationFrame(frame);
       }
     };
+    /** Replays the cursor trail a little behind real time for even motion. */
     const replay = (now, dt) => {
       if (!trail.length) return;
       const at = now - LAG;
@@ -1015,6 +1066,7 @@
       pointer.x = x;
       pointer.y = y;
     };
+    /** One animation frame: steps every jarvis and redraws the canvas. */
     const frame = (now) => {
       // Everyone gone: nothing to draw, so the canvas is cleared once and only the bookkeeping (timers,
       // closing bubbles) ticks, ten times a second, off the display clock. A host message wakes it at once.
@@ -1130,6 +1182,7 @@
     requestAnimationFrame(frame);
   };
 
+  /** Builds the tile grid page: one canvas tile per registered jarvis. */
   R.boot = (grid, opts = {}) => {
     const tiles = [];
     const qs = new URLSearchParams(location.search);
@@ -1177,6 +1230,7 @@
         down: null,
       };
 
+      /** Sizes the tile canvas and creates its creature on first layout. */
       const resize = () => {
         const r = canvas.getBoundingClientRect();
         T.rect = r;
@@ -1202,6 +1256,7 @@
         T.visible = e.isIntersecting;
       }).observe(tile);
 
+      /** Converts a page pointer event to tile-canvas coordinates. */
       const local = (e) => {
         const r = canvas.getBoundingClientRect();
         return { x: e.clientX - r.left, y: e.clientY - r.top };
@@ -1227,6 +1282,7 @@
           c.grab?.(p.x, p.y);
         }
       });
+      /** Ends a tile interaction: boop, fling, tap or rest. */
       const release = (e) => {
         const d = T.down;
         if (!d) return;
@@ -1299,6 +1355,7 @@
       for (const o of tiles)
         if (o.tile.classList.contains('expanded')) o.tile.querySelector('.expand').click();
     });
+    /** Re-reads every tile's canvas rectangle. */
     const refreshRects = () => {
       for (const T of tiles) T.rect = T.canvas.getBoundingClientRect();
     };
@@ -1306,6 +1363,7 @@
     addEventListener('resize', refreshRects);
 
     let last = performance.now();
+    /** One animation frame of the tile grid. */
     const frame = (now) => {
       const dt = Math.min(1 / 30, (now - last) / 1000);
       last = now;
