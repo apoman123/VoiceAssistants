@@ -12,7 +12,7 @@ import {
   normalizeError,
   parseHash,
   reduceViews,
-  sessionPlatforms,
+  sessionProfiles,
   sortSessionsByUpdated,
   viewReducer,
 } from '../lib/state.js';
@@ -112,10 +112,10 @@ test('reduceViews: updates only the named view; unknown view is a no-op', () => 
 // ── Session filtering / sorting ───────────────────────────────────────
 
 const sessions = [
-  { id: 'a', title: 'Alpha task', platform: 'telegram', updatedAt: '2026-06-01T10:00:00Z' },
-  { id: 'b', title: null, platform: 'cli', updatedAt: '2026-06-03T10:00:00Z' },
-  { id: 'c', title: 'Gamma', platform: 'telegram', updatedAt: null },
-  { id: 'd', title: 'alpha lowercase', platform: 'web', updatedAt: '2026-05-01T10:00:00Z' },
+  { id: 'a', title: 'Alpha task', profile: 'joseph', updatedAt: '2026-06-01T10:00:00Z' },
+  { id: 'b', title: null, profile: 'default', updatedAt: '2026-06-03T10:00:00Z' },
+  { id: 'c', title: 'Gamma', profile: 'joseph', updatedAt: null },
+  { id: 'd', title: 'alpha lowercase', profile: 'edith', updatedAt: '2026-05-01T10:00:00Z' },
 ];
 
 test('filterSessions: query matches title or id, case-insensitive', () => {
@@ -134,13 +134,13 @@ test('filterSessions: query matches title or id, case-insensitive', () => {
   assert.equal(filterSessions(sessions, { query: null }).length, 4);
 });
 
-test('filterSessions: platform / source exact match, combined with query', () => {
+test('filterSessions: profile / source exact match, combined with query', () => {
   assert.deepEqual(
-    filterSessions(sessions, { platform: 'telegram' }).map((s) => s.id),
+    filterSessions(sessions, { profile: 'joseph' }).map((s) => s.id),
     ['a', 'c'],
   );
   assert.deepEqual(
-    filterSessions(sessions, { platform: 'telegram', query: 'gamma' }).map((s) => s.id),
+    filterSessions(sessions, { profile: 'joseph', query: 'gamma' }).map((s) => s.id),
     ['c'],
   );
   assert.deepEqual(filterSessions(sessions, { source: 'cli' }), []);
@@ -171,9 +171,9 @@ test('sortSessionsByUpdated: newest first, nulls sink, input not mutated', () =>
   assert.deepEqual(sortSessionsByUpdated(null), []);
 });
 
-test('sessionPlatforms: distinct, non-empty, sorted', () => {
-  assert.deepEqual(sessionPlatforms(sessions), ['cli', 'telegram', 'web']);
-  assert.deepEqual(sessionPlatforms([]), []);
-  assert.deepEqual(sessionPlatforms(null), []);
-  assert.deepEqual(sessionPlatforms([{ platform: '' }, { platform: null }, {}]), []);
+test('sessionProfiles: distinct, non-empty, sorted', () => {
+  assert.deepEqual(sessionProfiles(sessions), ['default', 'edith', 'joseph']);
+  assert.deepEqual(sessionProfiles([]), []);
+  assert.deepEqual(sessionProfiles(null), []);
+  assert.deepEqual(sessionProfiles([{ profile: '' }, { profile: null }, {}]), []);
 });

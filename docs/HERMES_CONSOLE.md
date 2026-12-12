@@ -20,6 +20,17 @@ Plan and design rationale: `docs/HERMES_CONSOLE_PLAN.md`.
 | Mobile web UI | `showcase/mobileweb/` | The phone interface (Sessions / Profiles / Cron / Status), served at `/m`, bundled into the desktop build by `showcase/tauri/build.sh`. |
 | Native app | `mobile/` | The revived Jarvis Console Expo app: Connect screen, console WebView, status screen. See `mobile/README.md`. |
 
+## All sessions, merged
+
+The sessions list in the desktop pane and on the phone shows **every
+profile's** sessions merged newest-first: the desktop queries
+`hermes sessions list` per profile, tags each row with its profile name and
+dedupes by id. Opening a session searches every profile's store for the id,
+so transcripts load no matter which profile holds them. A profile whose store
+cannot be read is named in a warning line instead of breaking the list.
+Picking one profile in the pane — or `?profile=` on the LAN API — narrows the
+list to that store; the phone's filter chips narrow the merged list client-side.
+
 ## Pairing your phone
 
 1. On the desktop, open the panel's **Hermes** page and turn on **Allow phone

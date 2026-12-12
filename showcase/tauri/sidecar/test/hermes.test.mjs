@@ -8,9 +8,12 @@ import {
   cronRuns,
   cronStatus,
   exportSession,
+  exportSessionAnywhere,
   hermesBin,
   hermesHome,
   hermesPresence,
+  lastActiveMs,
+  listAllSessions,
   listCron,
   listProfiles,
   listSessions,
@@ -111,10 +114,38 @@ assert.deepEqual(sessions[0], {
   title: 'VoiceAssistants project co',
   workspace: null,
   lastActive: 'just now',
+  source: null,
   id: 'local-a2b2f3392776a642df0074fb991033eb911167',
 });
 assert.equal(sessions[1].workspace, 'jarvis-interface');
 assert.equal(sessions[1].lastActive, '22h ago', 'a two-word "last active" survives the split');
+
+// The 5-column shape (sessions carrying a source): Src sits between Last Active and ID.
+const SESSIONS_5COL = [
+  'Preview                        Workspace          Last Active   Src      ID',
+  '──────────────────────────────────────────────────────────────────────────────────────────────────',
+  '/macro-analysis                apoman123          17h ago       cron     local-2bb446b29274546467',
+].join('\n');
+const sessions5 = parseSessionsList(SESSIONS_5COL);
+assert.equal(sessions5.length, 1, 'the Preview header and the rule are skipped');
+assert.deepEqual(sessions5[0], {
+  title: '/macro-analysis',
+  workspace: 'apoman123',
+  lastActive: '17h ago',
+  source: 'cron',
+  id: 'local-2bb446b29274546467',
+});
+
+// ---------- relative "Last Active" parsing ----------
+assert.equal(lastActiveMs('just now'), 0);
+assert.equal(lastActiveMs('17h ago'), 17 * 3_600_000);
+assert.equal(lastActiveMs('22h ago'), 22 * 3_600_000);
+assert.equal(lastActiveMs('yesterday'), 86_400_000);
+assert.equal(lastActiveMs('3d ago'), 3 * 86_400_000);
+assert.equal(lastActiveMs('2w ago'), 2 * 604_800_000);
+assert.equal(lastActiveMs('2026-12-01T00:00:00'), null, 'absolute dates are not guessed at');
+assert.equal(lastActiveMs(''), null);
+assert.equal(lastActiveMs(null), null);
 
 // ---------- export ----------
 const EXPORT_LINE = JSON.stringify({
@@ -283,6 +314,110 @@ const fakeRun = (output) => {
     'jsonl',
     '-',
   ]);
+}
+
+// ---------- listAllSessions: the cross-profile "all sessions" list ----------
+{
+  // default → the 5-column table, edith → the 4-column table, karen → a broken store.
+  const outputs = (args) => {
+    if (args[0] === 'profile') return PROFILE_LIST;
+    const p = args.includes('-p') ? args[args.indexOf('-p') + 1] : null;
+    if (p === 'edith') return SESSIONS;
+    if (p === 'default') return SESSIONS_5COL;
+    if (p === 'karen') throw new HermesCliError('hermes_failed', 'karen store unreadable');
+    return '';
+  };
+  const { run } = fakeRun(outputs);
+  const all = await listAllSessions({ limit: 20, run });
+  assert.deepEqual(all.warnings, ['karen'], 'a broken profile is reported, not thrown');
+  assert.equal(all.sessions.length, 3);
+  assert.deepEqual(
+    all.sessions.map((s) => s.id),
+    [
+      'local-a2b2f3392776a642df0074fb991033eb911167', // just now
+      'local-2bb446b29274546467', // 17h ago
+      'local-a2f73e05365332009adbaaaa3734d49ca58970', // 22h ago
+    ],
+    'merged newest-first across profiles',
+  );
+  assert.equal(all.sessions[0].profile, 'edith', 'rows carry their profile name');
+  assert.equal(all.sessions[1].source, 'cron', 'the 5-column shape keeps its source');
+}
+{
+  // The same id in two stores keeps one row: the first profile wins.
+  const TWO = [
+    ' Profile          Model    Gateway    Alias    Distribution',
+    ' ───────────    ─────────    ─────────    ─────────    ────────────',
+    '  alpha           m1         running    —        —',
+    ' ◆beta            m2         running    —        —',
+  ].join('\n');
+  const SAME = [
+    'Title    Workspace    Last Active    ID',
+    '────────────────────────────────────────────',
+    'Twin     —            just now       local-dup',
+  ].join('\n');
+  const all = await listAllSessions({
+    run: async (args) => (args[0] === 'profile' ? TWO : SAME),
+  });
+  assert.equal(all.sessions.length, 1, 'duplicate ids collapse');
+  assert.equal(all.sessions[0].profile, 'alpha');
+}
+
+// ---------- exportSessionAnywhere: find the session in whichever profile holds it ----------
+{
+  // Fast path: the default-profile export succeeds, nothing else is called.
+  const { calls, run } = fakeRun(EXPORT_LINE);
+  const got = await exportSessionAnywhere('local-abc', { run });
+  assert.equal(got.session.id, 'local-abc');
+  assert.equal(calls.length, 1, 'a hit on the fast path searches nothing');
+}
+{
+  // The id lives in karen: the default export fails, the scan finds it, the re-export succeeds.
+  const calls = [];
+  const run = async (args) => {
+    calls.push(args);
+    if (args[0] === 'profile') return PROFILE_LIST;
+    const p = args.includes('-p') ? args[args.indexOf('-p') + 1] : null;
+    if (args.includes('export')) {
+      if (p === 'karen') return EXPORT_LINE;
+      throw new HermesCliError('hermes_failed', 'session not found');
+    }
+    if (p === 'karen')
+      return [
+        'Title    Workspace    Last Active    ID',
+        '──────────────────────────────────────',
+        'A session    —    1h ago    local-abc',
+      ].join('\n');
+    return '';
+  };
+  const got = await exportSessionAnywhere('local-abc', { run });
+  assert.equal(got.session.id, 'local-abc');
+  const lastExport = calls.filter((c) => c.includes('export')).pop();
+  assert.deepEqual(
+    lastExport.slice(0, 3),
+    ['-p', 'karen', 'sessions'],
+    'the re-export names the profile that holds the session',
+  );
+}
+{
+  // An explicit profile failure is rethrown as-is: it never silently searches elsewhere.
+  const run = async () => {
+    throw new HermesCliError('hermes_failed', 'nope');
+  };
+  await assert.rejects(
+    exportSessionAnywhere('local-x', { profile: 'karen', run }),
+    /nope/,
+    'explicit profile choices do not trigger a search',
+  );
+}
+{
+  // Found nowhere: the first error surfaces.
+  const run = async (args) => {
+    if (args[0] === 'profile') return PROFILE_LIST;
+    if (args.includes('export')) throw new HermesCliError('hermes_failed', 'session not found');
+    return '';
+  };
+  await assert.rejects(exportSessionAnywhere('local-x', { run }), /session not found/);
 }
 {
   const { calls, run } = fakeRun(CRON_LIST);

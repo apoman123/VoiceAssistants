@@ -285,3 +285,10 @@
   justify-content: space-between;
   gap: 0.5rem;
 }
+
+/* A soft warning line (profiles the CLI could not read while merging). */
+#pane-hermes .hz-warn {
+  color: var(--hz-yellow);
+  font-size: 0.78rem;
+  padding: 0.15rem 0.1rem;
+}

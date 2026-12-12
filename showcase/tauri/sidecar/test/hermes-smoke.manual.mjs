@@ -36,12 +36,16 @@ child.stdout.on('data', (chunk) => {
 });
 child.stderr.on('data', () => {});
 
+const hermesView = (view) =>
+  replies.find((r) => r?.type === 'panel' && r?.msg?.kind === 'hermes' && r.msg.view === view)?.msg;
+
 const done = new Promise((resolve) => {
   const deadline = setTimeout(() => resolve('timeout'), 45_000);
   const timer = setInterval(() => {
-    const hermes = replies.some((r) => r?.type === 'panel' && r?.msg?.kind === 'hermes');
+    const profiles = hermesView('profiles');
+    const sessions = hermesView('sessions');
     const lan = replies.some((r) => r?.type === 'panel' && r?.msg?.kind === 'lan');
-    if (hermes && lan) {
+    if (profiles && sessions && lan) {
       clearTimeout(deadline);
       clearInterval(timer);
       resolve('ok');
@@ -55,22 +59,31 @@ const done = new Promise((resolve) => {
 });
 
 child.stdin.write(JSON.stringify({ type: 'hermes_console', view: 'profiles' }) + '\n');
+child.stdin.write(JSON.stringify({ type: 'hermes_console', view: 'sessions', limit: 50 }) + '\n');
 child.stdin.write(JSON.stringify({ type: 'lan_control', action: 'status' }) + '\n');
 
 const outcome = await done;
 child.kill();
 fs.rmSync(dataDir, { recursive: true, force: true });
 
-const hermesMsg = replies.find((r) => r?.type === 'panel' && r?.msg?.kind === 'hermes')?.msg;
+const hermesMsg = hermesView('profiles');
+const sessionsMsg = hermesView('sessions');
 const lanMsg = replies.find((r) => r?.type === 'panel' && r?.msg?.kind === 'lan')?.msg;
 const problems = [];
-if (outcome !== 'ok') problems.push(`sidekick did not answer both messages (${outcome})`);
-if (!hermesMsg) problems.push('no hermes console reply');
+if (outcome !== 'ok') problems.push(`sidekick did not answer all three messages (${outcome})`);
+if (!hermesMsg) problems.push('no hermes profiles reply');
 else if (
   hermesMsg.view !== 'profiles' ||
   !(Array.isArray(hermesMsg.profiles) || hermesMsg.error?.code === 'hermes_missing')
 )
   problems.push(`unexpected profiles reply: ${JSON.stringify(hermesMsg).slice(0, 200)}`);
+if (!sessionsMsg) problems.push('no hermes sessions reply');
+else if (sessionsMsg.error?.code !== 'hermes_missing') {
+  if (!Array.isArray(sessionsMsg.sessions))
+    problems.push(`unexpected sessions reply: ${JSON.stringify(sessionsMsg).slice(0, 200)}`);
+  else if (!sessionsMsg.sessions.every((s) => typeof s.profile === 'string' && s.profile !== ''))
+    problems.push('a session row is missing its profile name — aggregation is incomplete');
+}
 if (!lanMsg) problems.push('no lan reply');
 else if (
   lanMsg.action !== 'status' ||
@@ -87,4 +100,9 @@ if (problems.length) {
 const detail = hermesMsg.error
   ? `error state ${hermesMsg.error.code}`
   : `${hermesMsg.profiles.length} profiles`;
-console.log(`hermes console smoke: passed (sidekick answered; ${detail}; lan status off)`);
+const sessDetail = sessionsMsg.error
+  ? `sessions error ${sessionsMsg.error.code}`
+  : `${sessionsMsg.sessions.length} sessions merged across profiles`;
+console.log(
+  `hermes console smoke: passed (sidekick answered; ${detail}; ${sessDetail}; lan status off)`,
+);

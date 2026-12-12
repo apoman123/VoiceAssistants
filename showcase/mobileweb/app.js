@@ -3,7 +3,7 @@
 // desktop LAN API; the pairing token travels in the URL fragment and is absorbed on load.
 
 import { createApi, extractTokenFromHash } from './lib/api.js';
-import { relativeTime, formatSchedule, formatTokens, truncate } from './lib/format.js';
+import { relativeTime, formatSchedule, truncate } from './lib/format.js';
 import {
   buildHash,
   DEFAULT_VIEW,
@@ -12,7 +12,7 @@ import {
   initialViewState,
   parseHash,
   reduceViews,
-  sessionPlatforms,
+  sessionProfiles,
   sortSessionsByUpdated,
 } from './lib/state.js';
 
@@ -45,7 +45,9 @@ const state = {
     status: initialViewState(),
   },
   // Sessions list filters (pure logic lives in lib/state.js).
-  filters: { query: '', platform: null },
+  filters: { query: '', profile: null },
+  // Profiles the desktop could not read while merging the sessions list.
+  sessionsWarnings: [],
   // Status polling timer id (only while the status view is visible).
   statusTimer: null,
   // Session-detail cache + render sequencing.
@@ -171,7 +173,7 @@ function isUnauthorized(err) {
 
 // ── Sessions view ─────────────────────────────────────────────────────
 
-/** Sessions view: search, platform filters and the recent list; a param opens the detail view. */
+/** Sessions view: search, profile filters and the merged recent list; a param opens the detail view. */
 async function renderSessions(param) {
   if (param != null) return renderSessionDetail(param);
 
@@ -179,7 +181,9 @@ async function renderSessions(param) {
   if (view.phase === 'loading' || view.phase === 'idle') {
     setViewState('sessions', { type: 'load' });
     try {
+      // No profile filter: the desktop merges every profile's sessions, newest first.
       const body = await api.sessions({ limit: 100 });
+      state.sessionsWarnings = body.warnings ?? [];
       setViewState('sessions', { type: 'ready', data: body.sessions ?? [] });
     } catch (err) {
       setViewState('sessions', { type: 'error', error: err });
@@ -190,9 +194,9 @@ async function renderSessions(param) {
   if (st.phase !== 'ready') return loadingBlock();
 
   const all = st.data ?? [];
-  const platforms = sessionPlatforms(all);
+  const profiles = sessionProfiles(all);
   const visible = sortSessionsByUpdated(
-    filterSessions(all, { query: state.filters.query, platform: state.filters.platform }),
+    filterSessions(all, { query: state.filters.query, profile: state.filters.profile }),
   );
 
   const search = el('input', {
@@ -207,27 +211,27 @@ async function renderSessions(param) {
     },
   });
 
-  const chips = platforms.length
+  const chips = profiles.length
     ? el(
         'div',
         { class: 'filter-chips' },
         el('button', {
           class: 'filter-chip',
           type: 'button',
-          'aria-pressed': state.filters.platform == null,
+          'aria-pressed': state.filters.profile == null,
           onclick: () => {
-            state.filters.platform = null;
+            state.filters.profile = null;
             render();
           },
           text: 'All',
         }),
-        ...platforms.map((p) =>
+        ...profiles.map((p) =>
           el('button', {
             class: 'filter-chip',
             type: 'button',
-            'aria-pressed': state.filters.platform === p,
+            'aria-pressed': state.filters.profile === p,
             onclick: () => {
-              state.filters.platform = state.filters.platform === p ? null : p;
+              state.filters.profile = state.filters.profile === p ? null : p;
               render();
             },
             text: p,
@@ -236,11 +240,19 @@ async function renderSessions(param) {
       )
     : null;
 
+  const warnings = state.sessionsWarnings?.length
+    ? el('div', {
+        class: 'warn-note',
+        text: `Some profiles could not be read: ${state.sessionsWarnings.join(', ')}`,
+      })
+    : null;
+
   if (all.length === 0) {
     return el(
       'div',
       {},
       search,
+      warnings,
       emptyBlock('No sessions yet', 'Start a conversation in Hermes and it will show up here.'),
     );
   }
@@ -255,13 +267,9 @@ async function renderSessions(param) {
         el('span', { class: 'row-title', text: s.title ?? truncate(s.id ?? '(untitled)', 40) }),
         el('span', {
           class: 'row-meta',
-          text: [s.platform, s.model, relativeTime(s.updatedAt)].filter(Boolean).join(' · '),
+          // The CLI's own fields: which profile holds the session, its source and last activity.
+          text: [s.profile, s.source, s.lastActive].filter(Boolean).join(' · '),
         }),
-      ),
-      el(
-        'span',
-        { class: 'row-side' },
-        s.totalTokens != null ? el('span', { text: `${formatTokens(s.totalTokens)} tok` }) : null,
       ),
     ),
   );
@@ -271,6 +279,7 @@ async function renderSessions(param) {
     {},
     search,
     chips,
+    warnings,
     el(
       'div',
       { class: 'view-heading' },

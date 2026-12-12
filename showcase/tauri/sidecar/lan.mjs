@@ -11,8 +11,9 @@ import {
   HermesCliError,
   cronRuns,
   cronStatus,
-  exportSession,
+  exportSessionAnywhere,
   hermesPresence,
+  listAllSessions,
   listCron,
   listProfiles,
   listSessions,
@@ -105,13 +106,25 @@ export function startLanServer(opts = {}) {
       if (pathname === '/api/hermes/sessions') {
         const limit = Number(query.get('limit')) || 20;
         const source = query.get('source') || undefined;
-        return sendJson(req, res, 200, {
-          sessions: await listSessions({ limit, source, ...hermesOpts }),
-        });
+        const profile = query.get('profile') || undefined;
+        // No profile filter: every profile's sessions merged newest-first — the phone's default.
+        if (profile) {
+          const sessOpts = { ...hermesOpts };
+          sessOpts.profile = profile;
+          return sendJson(req, res, 200, {
+            sessions: await listSessions({ limit, source, ...sessOpts }),
+          });
+        }
+        const all = await listAllSessions({ limit, source, ...hermesOpts });
+        return sendJson(req, res, 200, { sessions: all.sessions, warnings: all.warnings });
       }
       const sessionMatch = /^\/api\/hermes\/sessions\/([^/]+)$/.exec(pathname);
       if (sessionMatch) {
-        const { session, messages } = await exportSession(sessionMatch[1], hermesOpts);
+        // ?profile= pins the store; without it the export searches every profile for the id.
+        const detailOpts = { ...hermesOpts };
+        const qProfile = query.get('profile');
+        if (qProfile) detailOpts.profile = qProfile;
+        const { session, messages } = await exportSessionAnywhere(sessionMatch[1], detailOpts);
         return sendJson(req, res, 200, { session, messages });
       }
       if (pathname === '/api/hermes/cron') {

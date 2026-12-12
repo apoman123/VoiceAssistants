@@ -667,3 +667,13 @@ body {
   color: var(--ui-text-quaternary);
   text-align: center;
 }
+
+/* A soft informational note (e.g. profiles the desktop could not read). */
+.warn-note {
+  margin: 0 0 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: 0.5rem;
+  color: var(--ui-text-secondary);
+  font-size: 0.8125rem;
+}

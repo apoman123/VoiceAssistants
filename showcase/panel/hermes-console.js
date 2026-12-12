@@ -157,6 +157,7 @@ window.HermesConsole = (() => {
       el(
         'div',
         { class: 'hz-list' },
+        ...(m.warnings ?? []).map((w) => el('div', { class: 'hz-warn', text: `Not read: ${w}` })),
         ...m.sessions.map((s) => {
           const open = openSession === s.id;
           const detail = open
@@ -169,7 +170,8 @@ window.HermesConsole = (() => {
             { class: 'hz-item' },
             row(
               s.title || s.id.slice(0, 14),
-              [s.lastActive, s.id.slice(0, 14) + '…'],
+              // Aggregated views tag every row with the profile that holds it.
+              [s.profile, s.lastActive, s.id.slice(0, 14) + '…'].filter(Boolean),
               () => {
                 openSession = open ? null : s.id;
                 if (openSession)
@@ -393,7 +395,11 @@ window.HermesConsole = (() => {
             renderPane();
           },
         },
-        el('option', { value: '', selected: profile === '' }, 'CLI default'),
+        el(
+          'option',
+          { value: '', selected: profile === '' },
+          sub === 'sessions' ? 'All profiles' : 'CLI default',
+        ),
         ...names.map((p) =>
           el(
             'option',

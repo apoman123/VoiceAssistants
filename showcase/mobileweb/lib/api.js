@@ -175,10 +175,11 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
     status: () => request('/status'),
     profiles: () => request('/hermes/profiles'),
     profile: (name) => request(`/hermes/profiles/${encodeURIComponent(String(name))}`),
-    sessions: ({ limit, source } = {}) => {
+    sessions: ({ limit, source, profile } = {}) => {
       const params = new URLSearchParams();
       if (limit != null) params.set('limit', String(limit));
       if (source != null && source !== '') params.set('source', String(source));
+      if (profile != null && profile !== '') params.set('profile', String(profile));
       const qs = params.toString();
       return request(`/hermes/sessions${qs ? `?${qs}` : ''}`);
     },

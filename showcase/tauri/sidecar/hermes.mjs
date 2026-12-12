@@ -138,7 +138,10 @@ export function parseProfileShow(text) {
   };
 }
 
-/** Parse `hermes sessions list`'s table: Title, Workspace, Last Active, ID ("…" overflow lines skipped). */
+/** Parse `hermes sessions list`'s table. Two shapes share this command: the 4-column
+ * Title/Workspace/Last Active/ID table, and a 5-column Preview/Workspace/Last Active/Src/ID
+ * table (when sessions carry a source). Rows are told apart by their split width; "…"
+ * overflow lines and both header forms are skipped. */
 export function parseSessionsList(text) {
   const out = [];
   for (const line of toLines(text)) {
@@ -147,14 +150,54 @@ export function parseSessionsList(text) {
       !trimmed ||
       /^[-─…\s]+$/.test(trimmed) ||
       trimmed.startsWith('Title ') ||
+      trimmed.startsWith('Preview ') ||
       trimmed.startsWith('…')
     )
       continue;
     const cols = trimmed.split(/\s{2,}/);
+    if (cols.length === 5) {
+      out.push({
+        title: cols[0],
+        workspace: cell(cols[1]),
+        lastActive: cols[2],
+        source: cols[3],
+        id: cols[4],
+      });
+      continue;
+    }
     if (cols.length !== 4) continue;
-    out.push({ title: cols[0], workspace: cell(cols[1]), lastActive: cols[2], id: cols[3] });
+    out.push({
+      title: cols[0],
+      workspace: cell(cols[1]),
+      lastActive: cols[2],
+      source: null,
+      id: cols[3],
+    });
   }
   return out;
+}
+
+/**
+ * The CLI's relative "Last Active" text ("just now", "17h ago", "yesterday", "3d ago")
+ * as elapsed milliseconds, or null when it is not a relative form (absolute dates sink
+ * to the end of a merged list instead of being guessed at).
+ */
+export function lastActiveMs(text) {
+  const t = String(text ?? '')
+    .trim()
+    .toLowerCase();
+  if (!t) return null;
+  if (t === 'just now') return 0;
+  if (t === 'yesterday') return 86_400_000;
+  let m;
+  if ((m = /^(\d+)m(?:in(?:utes?)?)? ago$/.exec(t))) return Number(m[1]) * 60_000;
+  if ((m = /^(\d+)h(?:ours?(?: \d+m(?:in(?:utes?)?)?)?)? ago$/.exec(t)))
+    return Number(m[1]) * 3_600_000;
+  if ((m = /^(\d+)d(?:ays?(?: \d+h)?)? ago$/.exec(t))) return Number(m[1]) * 86_400_000;
+  if ((m = /^(\d+)w(?:eeks?(?: \d+d)?)? ago$/.exec(t))) return Number(m[1]) * 604_800_000;
+  if ((m = /^(\d+)mo?(?:nths?)? ago$/.exec(t))) return Number(m[1]) * 2_592_000_000;
+  if ((m = /^(\d+)y(?:ears?)? ago$/.exec(t))) return Number(m[1]) * 31_536_000_000;
+  return null;
 }
 
 /** A message's content as text: a plain string, or an array of parts whose .text is shown. */
@@ -341,6 +384,72 @@ export async function exportSession(id, { profile, env, run = runHermes } = {}) 
     '-',
   ];
   return parseExport(await run(args, { env }));
+}
+
+/**
+ * Every recent session across every profile, newest first — the console's "all sessions" list.
+ *
+ * Each profile is queried in parallel and its rows tagged with the profile name; duplicates
+ * (same id in two stores) keep the first. Rows merge by the parsed "Last Active" elapsed time;
+ * unparseable stamps sink to the end without reordering. A profile that fails to list lands in
+ * `warnings` instead of failing the whole list. `limit` applies per profile.
+ *
+ * Returns: { sessions: [{ title, workspace, lastActive, source, id, profile }], warnings: [name] }.
+ */
+export async function listAllSessions({ limit = 20, source, env, run = runHermes } = {}) {
+  const profiles = await listProfiles({ env, run });
+  const results = await Promise.allSettled(
+    profiles.map((p) => listSessions({ limit, source, profile: p.name, env, run })),
+  );
+  const sessions = [];
+  const warnings = [];
+  results.forEach((r, i) => {
+    const name = profiles[i].name;
+    if (r.status === 'fulfilled') sessions.push(...r.value.map((s) => ({ ...s, profile: name })));
+    else warnings.push(name);
+  });
+  const seen = new Set();
+  const unique = sessions.filter((s) => (seen.has(s.id) ? false : (seen.add(s.id), true)));
+  unique.sort((a, b) => {
+    const ma = lastActiveMs(a.lastActive);
+    const mb = lastActiveMs(b.lastActive);
+    if (ma == null && mb == null) return 0;
+    if (ma == null) return 1;
+    if (mb == null) return -1;
+    return ma - mb;
+  });
+  return { sessions: unique, warnings };
+}
+
+/**
+ * Export a session by id wherever it lives: the named (or CLI-active) profile first, then a
+ * scan of every other profile's recent sessions for the id.
+ *
+ * Args:
+ *   id: the session id. opts.profile: try that profile first; when set and it fails, the error
+ *     is rethrown as-is (an explicit choice never silently searches elsewhere).
+ *
+ * Returns: parseExport's { session, messages }. Rejects with the first error when the id is
+ * found nowhere.
+ */
+export async function exportSessionAnywhere(id, { profile, env, run = runHermes } = {}) {
+  try {
+    return await exportSession(id, { profile, env, run });
+  } catch (first) {
+    if (!(first instanceof HermesCliError) || profile) throw first;
+    const profiles = await listProfiles({ env, run });
+    for (const p of profiles) {
+      if (p.current || p.name === profile) continue; // the fast path already covered these
+      try {
+        const list = await listSessions({ profile: p.name, limit: 200, env, run });
+        if (list.some((s) => s.id === id))
+          return await exportSession(id, { profile: p.name, env, run });
+      } catch {
+        continue; // a broken profile must not hide the others' sessions
+      }
+    }
+    throw first;
+  }
 }
 
 /** Scheduled jobs for one profile (`-p` when named; the CLI's active profile otherwise). */

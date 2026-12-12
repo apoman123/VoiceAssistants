@@ -6,8 +6,9 @@ import {
   HermesCliError,
   cronRuns,
   cronStatus,
-  exportSession,
+  exportSessionAnywhere,
   hermesPresence,
+  listAllSessions,
   listCron,
   listProfiles,
   listSessions,
@@ -30,11 +31,16 @@ async function viewData(viewName, msg, hermesOpts) {
       return { profiles: await listProfiles(hermesOpts) };
     case 'sessions': {
       const limit = Number(msg.limit) > 0 ? Number(msg.limit) : 20;
-      return { sessions: await listSessions({ limit, ...hermesOpts }), limit };
+      // No profile named (and none injected): the console's default is EVERY profile's
+      // sessions, merged newest-first; a named profile keeps the single-store list.
+      if (hermesOpts.profile)
+        return { sessions: await listSessions({ limit, ...hermesOpts }), limit };
+      const all = await listAllSessions({ limit, ...hermesOpts });
+      return { sessions: all.sessions, warnings: all.warnings, limit };
     }
     case 'session': {
       if (!msg.sessionId) return { error: { code: 'bad_request', message: 'Missing session id.' } };
-      return await exportSession(msg.sessionId, hermesOpts);
+      return await exportSessionAnywhere(msg.sessionId, hermesOpts);
     }
     case 'cron': {
       const cron = await listCron(hermesOpts);

@@ -89,8 +89,8 @@ const makeRun = (calls) => async (args) => {
     }
     return PROFILE_SHOW_OUT;
   }
-  if (args[0] === 'sessions' && args[1] === 'list') return SESSIONS_OUT;
-  if (args[0] === 'sessions' && args[1] === 'export') return EXPORT_OUT;
+  if (args.includes('sessions') && args.includes('list')) return SESSIONS_OUT;
+  if (args.includes('sessions') && args.includes('export')) return EXPORT_OUT;
   if (args.includes('list') && args.includes('cron')) return CRON_OUT;
   if (args.includes('runs') && args.includes('cron')) return RUNS_OUT;
   if (args.includes('status') && args.includes('cron')) return CRON_STATUS_OUT;
@@ -157,16 +157,36 @@ assert.equal(typeof portA, 'number');
   assert.equal(body.error.code, 'hermes_failed');
 }
 {
+  // No ?profile=: every profile's store is queried, deduped and merged newest-first.
   const res = await request(portA, '/api/hermes/sessions?limit=5');
   const body = await res.json();
   assert.equal(res.status, 200);
-  assert.equal(body.sessions.length, 1, 'header, rule and overflow lines skipped');
+  assert.equal(body.sessions.length, 1, 'the same fixture id in both stores dedupes to one row');
   assert.equal(body.sessions[0].title, 'Fixture session');
   assert.equal(body.sessions[0].id, 'local-abc');
   assert.equal(body.sessions[0].lastActive, '5m ago');
+  assert.equal(body.sessions[0].profile, 'default', 'rows carry their profile name');
+  assert.deepEqual(body.warnings, [], 'no profile failed to list');
   assert.ok(
     callsA.some((args) => args.includes('--limit') && args.includes('5')),
     'limit forwarded to the CLI',
+  );
+  assert.ok(
+    callsA.some((args) => args[0] === '-p' && args[1] === 'default' && args.includes('sessions')),
+    'aggregation queries every profile with -p',
+  );
+}
+{
+  // ?profile= pins a single store: no aggregation, rows are that profile's list only.
+  const res = await request(portA, '/api/hermes/sessions?profile=edith&limit=5');
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.sessions.length, 1);
+  assert.equal(body.sessions[0].id, 'local-abc');
+  assert.equal(body.sessions[0].profile, undefined, 'a pinned store does not tag rows');
+  assert.ok(
+    callsA.some((args) => args[0] === '-p' && args[1] === 'edith' && args.includes('sessions')),
+    'the pinned profile is forwarded with -p',
   );
 }
 {
@@ -178,6 +198,17 @@ assert.equal(typeof portA, 'number');
   assert.equal(body.messages.length, 2);
   assert.deepEqual(body.messages[0], { role: 'user', text: 'hello', at: '2026-12-01T00:00:01' });
   assert.equal(body.messages[1].text, 'part one part two', 'content parts join');
+}
+{
+  // ?profile= on the detail route pins the store the export runs against.
+  const res = await request(portA, '/api/hermes/sessions/local-abc?profile=edith');
+  assert.equal(res.status, 200);
+  assert.ok(
+    callsA.some(
+      (args) => args[0] === '-p' && args[1] === 'edith' && args.includes('export'),
+      'the pinned profile is forwarded to sessions export',
+    ),
+  );
 }
 {
   const res = await request(portA, '/api/hermes/cron?profile=joseph');
@@ -304,6 +335,52 @@ const portB = lanB.address().port;
   assert.equal(res.status, 200);
 }
 await lanB.close();
+
+// ---------- server C: the detail route searches other profiles for the id ----------
+const callsC = [];
+const lanC = startLanServer({
+  hermes: {
+    env: {},
+    run: async (args) => {
+      callsC.push(args);
+      const key = args.join(' ');
+      const pFlag = args.indexOf('-p');
+      const prof = pFlag >= 0 ? args[pFlag + 1] : null;
+      if (key === 'profile list')
+        return [
+          ' Profile          Model    Gateway    Alias    Distribution',
+          ' ───────────    ─────────    ─────────    ─────────    ────────────',
+          ' ◆default         m1         running    —        —',
+          '  karen           m2         running    —        —',
+        ].join('\n');
+      if (args.includes('sessions') && args.includes('export')) {
+        if (prof === 'karen') return EXPORT_OUT;
+        throw new HermesCliError('hermes_failed', 'session not found');
+      }
+      if (args.includes('sessions') && args.includes('list')) {
+        if (prof === 'karen') return SESSIONS_OUT;
+        return 'Title    Workspace    Last Active    ID\n';
+      }
+      throw new HermesCliError('hermes_failed', `unexpected hermes command: ${key}`);
+    },
+  },
+  webDir: webRoot,
+});
+await lanC.ready;
+{
+  // The active profile does not hold the id; the route finds it in karen and re-exports there.
+  const res = await request(lanC.address().port, '/api/hermes/sessions/local-abc');
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.session.id, 'local-abc', 'the session is found in the other profile');
+  assert.ok(
+    callsC.some(
+      (args) => args[0] === '-p' && args[1] === 'karen' && args.includes('export'),
+      'the re-export names the profile that holds the session',
+    ),
+  );
+}
+await lanC.close();
 
 fs.rmSync(tmpParent, { recursive: true, force: true });
 console.log('lan tests: passed');

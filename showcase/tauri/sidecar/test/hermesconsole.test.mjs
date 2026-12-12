@@ -83,19 +83,50 @@ const ask = async (msg, calls, fail) =>
   assert.deepEqual(calls[0], ['profile', 'list']);
 }
 
-// ---------- sessions: default limit, profile forwarding, echo ----------
+// ---------- sessions: the default view aggregates every profile ----------
 {
   const calls = [];
   const res = await ask({ view: 'sessions' }, calls);
   assert.equal(res.msg.sessions[0].id, 'local-abc');
+  assert.equal(res.msg.sessions.length, 1, 'the same fixture id in both stores dedupes to one row');
+  assert.equal(res.msg.sessions[0].profile, 'default', 'rows carry their profile name');
+  assert.deepEqual(res.msg.warnings, [], 'no profile failed to list');
   assert.equal(res.msg.limit, 20, 'the default limit rides along');
-  assert.deepEqual(calls[0], ['sessions', 'list', '--limit', '20']);
+  assert.deepEqual(calls[0], ['profile', 'list'], 'aggregation starts from the profile list');
+  assert.ok(
+    calls.some((c) => c[0] === '-p' && c[1] === 'default' && c.includes('sessions')),
+    'every profile is queried with -p',
+  );
 }
 {
   const calls = [];
   const res = await ask({ view: 'sessions', profile: 'joseph', limit: 5 }, calls);
   assert.deepEqual(calls[0], ['-p', 'joseph', 'sessions', 'list', '--limit', '5']);
   assert.deepEqual(res.msg.echo, { profile: 'joseph', limit: 5 });
+}
+{
+  // A profile whose store is unreadable lands in warnings instead of failing the whole list.
+  const res = await handleHermesConsole(
+    { view: 'sessions' },
+    {
+      hermes: {
+        env: {},
+        run: async (args) => {
+          const key = args.join(' ');
+          if (args.includes('profile') && args.includes('list'))
+            return `${PROFILE_LIST}\n  karen           m3         stopped      —            —`;
+          if (args.includes('sessions') && args.includes('list')) {
+            if (key.includes('karen'))
+              throw new HermesCliError('hermes_failed', 'karen unreadable');
+            return SESSIONS;
+          }
+          throw new HermesCliError('hermes_failed', `unexpected hermes command: ${key}`);
+        },
+      },
+    },
+  );
+  assert.deepEqual(res.msg.warnings, ['karen'], 'the broken profile is named, not thrown');
+  assert.equal(res.msg.sessions.length, 1, 'the readable profiles still answer');
 }
 
 // ---------- session transcript ----------
@@ -119,6 +150,11 @@ const ask = async (msg, calls, fail) =>
   const calls = [];
   await ask({ view: 'session', sessionId: 'local-abc', profile: 'joseph' }, calls);
   assert.deepEqual(calls[0].slice(0, 2), ['-p', 'joseph']);
+}
+{
+  // The export fails in every store the id could live in: a typed error, never a throw.
+  const res = await ask({ view: 'session', sessionId: 'local-abc' }, [], 'sessions export');
+  assert.equal(res.msg.error.code, 'hermes_failed');
 }
 {
   const calls = [];

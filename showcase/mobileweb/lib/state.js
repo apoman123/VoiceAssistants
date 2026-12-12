@@ -83,16 +83,16 @@ export function isLoading(state) {
 
 /**
  * Filter a sessions list. `query` matches title (or id when title is null),
- * case-insensitively; `platform`/`source` are exact matches when non-null.
+ * case-insensitively; `profile`/`source` are exact matches when non-null.
  * Null/undefined list -> []. Items that are not objects are dropped.
  */
-export function filterSessions(sessions, { query = null, platform = null, source = null } = {}) {
+export function filterSessions(sessions, { query = null, profile = null, source = null } = {}) {
   if (!Array.isArray(sessions)) return [];
   const q =
     query != null && String(query).trim() !== '' ? String(query).trim().toLowerCase() : null;
   return sessions.filter((s) => {
     if (s == null || typeof s !== 'object') return false;
-    if (platform != null && s.platform !== platform) return false;
+    if (profile != null && s.profile !== profile) return false;
     if (source != null && s.source !== source) return false;
     if (q != null) {
       const hay = (
@@ -117,12 +117,12 @@ export function sortSessionsByUpdated(sessions) {
   });
 }
 
-/** Distinct non-null platform values, sorted — for filter chips. */
-export function sessionPlatforms(sessions) {
+/** Distinct non-null profile names, sorted — for filter chips. */
+export function sessionProfiles(sessions) {
   if (!Array.isArray(sessions)) return [];
   const set = new Set();
   for (const s of sessions) {
-    if (s != null && typeof s.platform === 'string' && s.platform !== '') set.add(s.platform);
+    if (s != null && typeof s.profile === 'string' && s.profile !== '') set.add(s.profile);
   }
   return [...set].sort();
 }
