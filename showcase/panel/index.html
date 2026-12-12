@@ -5,6 +5,7 @@
     <title>Jarvis</title>
     <link rel="stylesheet" href="../onboarding/onboarding.css" />
     <link rel="stylesheet" href="panel.css" />
+    <link rel="stylesheet" href="hermes-theme.css" />
   </head>
   <body>
     <div class="frame shut" id="frame">
@@ -156,6 +157,17 @@
               <button
                 class="px navi"
                 type="button"
+                id="nav-hermes"
+                data-page="hermes"
+                aria-controls="pane-hermes"
+              >
+                Hermes<span class="dot" aria-hidden="true"></span>
+              </button>
+            </li>
+            <li>
+              <button
+                class="px navi"
+                type="button"
                 id="nav-whatsnew"
                 data-page="whatsnew"
                 aria-controls="pane-whatsnew"
@@ -201,6 +213,7 @@
             aria-labelledby="nav-secondbrain"
             hidden
           ></section>
+          <section class="pane" id="pane-hermes" aria-labelledby="nav-hermes" hidden></section>
           <section class="pane" id="pane-whatsnew" aria-labelledby="nav-whatsnew" hidden></section>
         </main>
       </div>
@@ -213,5 +226,6 @@
     <script src="../jarvis/people.js"></script>
     <script src="../jarvis/10-dither.js"></script>
     <script src="panel.js"></script>
+    <script src="hermes-console.js"></script>
   </body>
 </html>

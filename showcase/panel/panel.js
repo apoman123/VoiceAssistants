@@ -3508,6 +3508,7 @@
     shortcuts: shortcutsPage,
     general: generalPage,
     secondbrain: secondBrainPage,
+    hermes: () => window.HermesConsole?.page() ?? [],
     whatsnew: whatsNewPage,
   };
   // focusKey: what to focus after (a data-k, or an element id); otherwise whatever had focus keeps it.
@@ -3806,6 +3807,7 @@
       if (m.state.tab) show(m.state.tab, true); // opened for a reason (asked with nothing signed in: the Model page)
     } else if (m.kind === 'note') note(m.text, m.bad, m.copy);
     else if (m.kind === 'brain') onBrain(m);
+    else if (m.kind === 'hermes' || m.kind === 'lan') window.HermesConsole?.onMessage(m);
     else if (m.kind === 'copied' && m.which === 'problem')
       note(
         m.ok
