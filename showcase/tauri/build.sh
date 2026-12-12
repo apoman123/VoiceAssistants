@@ -8,6 +8,8 @@ rm -rf dist && mkdir -p dist
 cp ../desktop.html dist/
 cp -R ../jarvis ../onboarding ../panel dist/
 ../tauri/sidecar/bundle.sh
+# The mobile web UI the LAN server serves at /m, bundled beside sidekick.mjs.
+cp -R ../mobileweb sidecar/dist/mobileweb
 # Ship a Node.js runtime with the app, for the target being built (--target <triple>, else this machine).
 TARGET=""; prev=""; for a in "$@"; do [ "$prev" = "--target" ] && TARGET="$a"; prev="$a"; done
 ../tauri/sidecar/fetch-node.sh ${TARGET:+"$TARGET"}

@@ -1,0 +1,17 @@
+appId: app.personalconsole.client
+---
+- launchApp:
+    clearState: true
+- tapOn: English
+- tapOn:
+    id: desktop-address
+- inputText: http://localhost:8765
+- hideKeyboard
+- scrollUntilVisible:
+    element:
+      id: connect-desktop
+    direction: DOWN
+- tapOn:
+    id: connect-desktop
+- assertVisible: Use only your desktop HTTPS origin.
+- takeScreenshot: onboarding
