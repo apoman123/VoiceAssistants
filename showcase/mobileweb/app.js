@@ -1,6 +1,6 @@
 // Hermes mobile web — app entry.
-// Hash routing (#/sessions #/profiles #/cron #/status), view rendering with
-// The app URL may carry the pairing token as a URL fragment (a token
+// Hash routing (#/sessions #/profiles #/cron #/status) renders the four console views over the
+// desktop LAN API; the pairing token travels in the URL fragment and is absorbed on load.
 
 import { createApi, extractTokenFromHash } from './lib/api.js';
 import { relativeTime, formatSchedule, formatTokens, truncate } from './lib/format.js';
@@ -16,8 +16,11 @@ import {
   sortSessionsByUpdated,
 } from './lib/state.js';
 
+/** The <main> container every view renders into. */
 const $main = document.getElementById('app-main');
+/** The header title, set per view. */
 const $title = document.getElementById('app-title');
+/** The header status pill (connected / pairing required / offline). */
 const $status = document.getElementById('app-status');
 
 // ── Token handoff ─────────────────────────────────────────────────────
@@ -26,10 +29,12 @@ const $status = document.getElementById('app-status');
 // strip it from the location hash so it never lingers in the URL, referrer,
 // or history. See absorbTokenFromUrl() at the bottom of this file.
 
+/** The token-aware LAN API client (lib/api.js). */
 const api = createApi();
 
 // ── App state ─────────────────────────────────────────────────────────
 
+/** Mutable app state: current route, per-view state machines, filters and caches. */
 const state = {
   route: parseHash(window.location.hash),
   // Per-view state machines: { [view]: { phase, data, error } }
@@ -47,6 +52,7 @@ const state = {
   sessionCache: null,
 };
 
+/** Monotonic render counter: a render commits only while its sequence is still the newest. */
 let renderSeq = 0;
 
 /** Reset a view's phase and re-render so its fetch runs again. */
@@ -55,6 +61,7 @@ function retryView(view) {
   render();
 }
 
+/** Header title per view. */
 const VIEW_TITLES = {
   sessions: 'Sessions',
   profiles: 'Profiles',
@@ -62,10 +69,12 @@ const VIEW_TITLES = {
   status: 'Status',
 };
 
+/** Applies one reducer action to a view's state machine (lib/state.js). */
 function setViewState(view, action) {
   state.views = reduceViews(state.views, view, action);
 }
 
+/** Sets the header status pill's text and tone (data-state drives the colour). */
 function setHeaderStatus(text, stateName) {
   $status.textContent = text ?? '';
   if (stateName) $status.dataset.state = stateName;
@@ -74,6 +83,7 @@ function setHeaderStatus(text, stateName) {
 
 // ── DOM helpers ───────────────────────────────────────────────────────
 
+/** Builds an element from a tag, props (class, text, click handlers, attributes) and children. */
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
@@ -95,6 +105,7 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
+/** The shared state panel (loading/error/empty) with an optional action button. */
 function stateBlock(kind, title, message, actionLabel = null, onAction = null) {
   return el(
     'div',
@@ -113,6 +124,7 @@ function stateBlock(kind, title, message, actionLabel = null, onAction = null) {
   );
 }
 
+/** Error panel for a failed fetch; 401s read as "pairing required". */
 function errorBlock(err, retry) {
   const code = err?.code ?? 'unknown';
   const pairing = code === 'unauthorized' || err?.status === 401;
@@ -129,18 +141,22 @@ function errorBlock(err, retry) {
   );
 }
 
+/** Empty-state panel. */
 function emptyBlock(title, message) {
   return stateBlock('empty', title, message);
 }
 
+/** Loading panel with a spinner. */
 function loadingBlock(label = 'Loading…') {
   return stateBlock('loading', label);
 }
 
+/** A grouped list container (the rounded card rows sit in). */
 function group(...rows) {
   return el('div', { class: 'group' }, ...rows);
 }
 
+/** A dt/dd pair for key-value lists; null when the value is empty. */
 function kvRow(label, value) {
   if (value == null || value === '') return null;
   return [el('dt', { text: label }), el('dd', { text: String(value) })];
@@ -148,12 +164,14 @@ function kvRow(label, value) {
 
 // ── Pairing hint helper for 401s anywhere ─────────────────────────────
 
+/** Whether an error means the pairing token is missing or was rejected. */
 function isUnauthorized(err) {
   return err != null && (err.code === 'unauthorized' || err.status === 401);
 }
 
 // ── Sessions view ─────────────────────────────────────────────────────
 
+/** Sessions view: search, platform filters and the recent list; a param opens the detail view. */
 async function renderSessions(param) {
   if (param != null) return renderSessionDetail(param);
 
@@ -265,6 +283,7 @@ async function renderSessions(param) {
   );
 }
 
+/** Session transcript view: the cached export of one session's messages. */
 async function renderSessionDetail(id) {
   const key = `session:${id}`;
   if (state.sessionCache?.key !== key || state.sessionCache?.phase !== 'ready') {
@@ -330,6 +349,7 @@ async function renderSessionDetail(id) {
 
 // ── Profiles view ─────────────────────────────────────────────────────
 
+/** Profiles view: the desktop's profile list; a param opens the detail view. */
 async function renderProfiles(param) {
   if (param != null) return renderProfileDetail(param);
 
@@ -386,6 +406,7 @@ async function renderProfiles(param) {
   );
 }
 
+/** One profile's facts; 404s read as "no such profile". */
 async function renderProfileDetail(name) {
   try {
     const body = await api.profile(name);
@@ -436,6 +457,7 @@ async function renderProfileDetail(name) {
 
 // ── Cron view ─────────────────────────────────────────────────────────
 
+/** Cron state → chip tone mapping for the list and run rows. */
 const CRON_STATE_TONES = {
   active: 'green',
   running: 'accent',
@@ -447,6 +469,7 @@ const CRON_STATE_TONES = {
   disabled: 'yellow',
 };
 
+/** Cron view: scheduled jobs with state and next run; a param opens the detail view. */
 async function renderCron(param) {
   if (param != null) return renderCronDetail(param);
 
@@ -507,6 +530,7 @@ async function renderCron(param) {
   );
 }
 
+/** One cron job's facts and recent runs; 404s read as "no such job". */
 async function renderCronDetail(id) {
   try {
     const body = await api.cronJob(id);
@@ -583,6 +607,7 @@ async function renderCronDetail(id) {
 
 // ── Status view ───────────────────────────────────────────────────────
 
+/** Polls /api/status, updating the status view and the header pill; null on failure. */
 async function fetchStatus() {
   try {
     const body = await api.status();
@@ -596,6 +621,7 @@ async function fetchStatus() {
   }
 }
 
+/** Status view: desktop server and Hermes presence; re-polls every 5s while open. */
 async function renderStatus() {
   // Re-poll while the view is open (desktop-side health can change).
   if (state.statusTimer == null) {
@@ -646,12 +672,14 @@ async function renderStatus() {
   );
 }
 
+/** The ‹ back link every detail view shows. */
 function backButton(href) {
   return el('a', { class: 'back-btn', href, 'aria-label': 'Back', text: '‹' });
 }
 
 // ── Router ────────────────────────────────────────────────────────────
 
+/** View name → async renderer. */
 const RENDERERS = {
   sessions: renderSessions,
   profiles: renderProfiles,
@@ -659,6 +687,7 @@ const RENDERERS = {
   status: renderStatus,
 };
 
+/** Renders the current hash route: title, tab highlight, then the view node (sequence-guarded). */
 async function render() {
   const seq = ++renderSeq;
   const { view, param } = parseHash(window.location.hash);
@@ -698,6 +727,7 @@ async function render() {
 
 // Token handoff — also re-run on fragment-only changes (no reload), so a
 // fresh pairing link pasted into an open page still works.
+/** Moves a token from the URL fragment into storage, strips it from the hash and resets views. */
 function absorbTokenFromUrl() {
   const { token, hash } = extractTokenFromHash(window.location.hash);
   let absorbed = false;
