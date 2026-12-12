@@ -1,6 +1,7 @@
-// The LAN server over real HTTP: every console route against a fixture hermes runner, pairing-token auth
-// (enforced off loopback, exempt on it), static serving with the traversal guard, and the error shapes the
-// mobile UI reads. Run: npm test
+// The LAN server over real HTTP: every console route against a fixture hermes runner, the chat write route
+// (POST /api/hermes/chat: validation, serialization, error mapping), pairing-token auth (enforced off loopback,
+// exempt on it), static serving with the traversal guard, and the error shapes the mobile UI reads.
+// Run: npm test
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -76,6 +77,7 @@ const CRON_STATUS_OUT = [
   '',
   '  No active jobs',
 ].join('\n');
+const CHAT_OUT = 'pong\n\nsession_id: local-abc\n';
 
 /** A runner that records the args and answers from the fixtures; throws for unknown commands. */
 const makeRun = (calls) => async (args) => {
@@ -94,8 +96,17 @@ const makeRun = (calls) => async (args) => {
   if (args.includes('list') && args.includes('cron')) return CRON_OUT;
   if (args.includes('runs') && args.includes('cron')) return RUNS_OUT;
   if (args.includes('status') && args.includes('cron')) return CRON_STATUS_OUT;
+  if (args.includes('chat')) return CHAT_OUT;
   throw new HermesCliError('hermes_failed', `unexpected hermes command: ${key}`);
 };
+
+/** POST helper for the chat route: JSON body, manual redirects like the GET helper. */
+const postChat = (port, body) =>
+  request(port, '/api/hermes/chat', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
 
 // ---------- a temporary web root (the mobile UI stand-in) ----------
 const tmpParent = fs.mkdtempSync(path.join(os.tmpdir(), 'lan-test-'));
@@ -256,6 +267,52 @@ assert.equal(typeof portA, 'number');
   const res = await request(portA, '/api/status', { method: 'POST' });
   assert.equal(res.status, 405);
 }
+
+// ---------- chat route on server A: the write path ----------
+{
+  const res = await postChat(portA, { text: 'hello agent', profile: 'edith' });
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.reply, 'pong');
+  assert.equal(body.sessionId, 'local-abc');
+  assert.ok(
+    callsA.some((args) => args[0] === '-p' && args[1] === 'edith' && args.includes('chat')),
+    'the chat run names the profile',
+  );
+}
+{
+  // A session id continues the conversation instead of starting a new one.
+  const res = await postChat(portA, { text: 'again', sessionId: 'local-x' });
+  assert.equal(res.status, 200);
+  assert.ok(
+    callsA.some((args) => args.includes('--resume') && args.includes('local-x')),
+    'the session id reaches the CLI as --resume',
+  );
+}
+{
+  const res = await postChat(portA, { text: '   ' });
+  const body = await res.json();
+  assert.equal(res.status, 400);
+  assert.equal(body.error.code, 'bad_request');
+}
+{
+  const res = await postChat(portA, 'not json');
+  const body = await res.json();
+  assert.equal(res.status, 400);
+  assert.equal(body.error.code, 'bad_request');
+}
+{
+  // Chat is the only write route: GET on it is a method error, and so is POST elsewhere.
+  const res = await request(portA, '/api/hermes/chat');
+  assert.equal(res.status, 405);
+}
+{
+  // A body over the cap is drained (not buffered) and answered with 413.
+  const res = await postChat(portA, { text: 'x'.repeat(70 * 1024) });
+  const body = await res.json();
+  assert.equal(res.status, 413);
+  assert.equal(body.error.code, 'payload_too_large');
+}
 {
   const res = await request(portA, '/');
   assert.equal(res.status, 302);
@@ -334,6 +391,13 @@ const portB = lanB.address().port;
   });
   assert.equal(res.status, 200);
 }
+{
+  // The chat route is behind the same pairing token as every other API route.
+  const res = await postChat(portB, { text: 'hi' });
+  const body = await res.json();
+  assert.equal(res.status, 401);
+  assert.equal(body.error.code, 'unauthorized');
+}
 await lanB.close();
 
 // ---------- server C: the detail route searches other profiles for the id ----------
@@ -380,7 +444,44 @@ await lanC.ready;
     ),
   );
 }
+{
+  // A chat run the CLI rejects becomes a 502 with its code — the queue still stays usable.
+  const res = await postChat(lanC.address().port, { text: 'hi' });
+  const body = await res.json();
+  assert.equal(res.status, 502);
+  assert.equal(body.error.code, 'hermes_failed');
+  const res2 = await postChat(lanC.address().port, { text: 'hi again' });
+  assert.equal(res2.status, 502, 'a failed chat does not wedge the queue');
+}
 await lanC.close();
+
+// ---------- server D: concurrent chat runs are serialized ----------
+{
+  let active = 0;
+  let maxActive = 0;
+  const lanD = startLanServer({
+    hermes: {
+      env: {},
+      run: async () => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        active -= 1;
+        return CHAT_OUT;
+      },
+    },
+  });
+  await lanD.ready;
+  const portD = lanD.address().port;
+  const [r1, r2] = await Promise.all([
+    postChat(portD, { text: 'one' }),
+    postChat(portD, { text: 'two' }),
+  ]);
+  assert.equal((await r1.json()).reply, 'pong');
+  assert.equal((await r2.json()).reply, 'pong');
+  assert.equal(maxActive, 1, 'two concurrent chats never run the agent at the same time');
+  await lanD.close();
+}
 
 fs.rmSync(tmpParent, { recursive: true, force: true });
 console.log('lan tests: passed');

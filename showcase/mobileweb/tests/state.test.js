@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  applyChatReply,
   DEFAULT_VIEW,
   VIEWS,
   buildHash,
@@ -27,6 +28,7 @@ test('parseHash: valid routes', () => {
   assert.deepEqual(parseHash('#/sessions/abc123'), { view: 'sessions', param: 'abc123' });
   assert.deepEqual(parseHash('sessions'), { view: 'sessions', param: null });
   assert.deepEqual(parseHash('#/profiles/my%20profile'), { view: 'profiles', param: 'my profile' });
+  assert.deepEqual(parseHash('#/chat'), { view: 'chat', param: null });
 });
 
 test('parseHash: empty, garbage, unknown views fall back to default', () => {
@@ -107,6 +109,39 @@ test('reduceViews: updates only the named view; unknown view is a no-op', () => 
   assert.equal(views.sessions.phase, 'idle');
   const before = views;
   assert.equal(reduceViews(views, 'nope', { type: 'load' }), before);
+});
+
+// ── Chat reply folding (applyChatReply) ───────────────────────────────
+
+test('applyChatReply: appends the exchange and keeps an existing session id', () => {
+  const body = { session: { id: 'local-abc' }, messages: [{ role: 'user', text: 'old' }] };
+  const next = applyChatReply(body, { userText: 'hello', reply: 'pong', sessionId: 'local-abc' });
+  assert.equal(next.messages.length, 3);
+  assert.deepEqual(next.messages[1], { role: 'user', text: 'hello', at: null });
+  assert.deepEqual(next.messages[2], { role: 'assistant', text: 'pong', at: null });
+  assert.equal(next.session.id, 'local-abc');
+  assert.equal(body.messages.length, 1, 'the input body is never mutated');
+  assert.notEqual(next, body);
+});
+
+test('applyChatReply: adopts the id when the session had none (a new chat)', () => {
+  const next = applyChatReply(
+    { session: {} },
+    {
+      userText: 'hi',
+      reply: 'pong',
+      sessionId: 'local-new',
+    },
+  );
+  assert.equal(next.session.id, 'local-new');
+});
+
+test('applyChatReply: skips blank text and tolerates a missing body/messages', () => {
+  const next = applyChatReply({}, { userText: '  ', reply: '', sessionId: null });
+  assert.deepEqual(next.messages, []);
+  const next2 = applyChatReply(null, { userText: 'hi', reply: 'pong' });
+  assert.equal(next2.messages.length, 2);
+  assert.deepEqual(next2.session, {});
 });
 
 // ── Session filtering / sorting ───────────────────────────────────────

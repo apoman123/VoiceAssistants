@@ -1,24 +1,26 @@
 # Hermes Management Console — user guide
 
-The Hermes console lets you watch and browse your Hermes agents from the Jarvis
-desktop app and from your phone: profiles, past sessions (with transcripts),
-cron jobs and their run history, and gateway status. It is **read-only** — it
-never changes Hermes state — and it talks to the `hermes` CLI installed on the
-desktop (fixtures pinned to v0.23.0 output).
+The Hermes console lets you watch, browse and **talk to** your Hermes agents
+from the Jarvis desktop app and from your phone: profiles, past sessions (with
+transcripts), cron jobs and their run history, gateway status — plus a
+Hermes-style text chat. Browsing is **read-only**; the one write path is the
+text chat, which creates or resumes Hermes sessions and changes nothing else.
+Everything goes through the `hermes` CLI installed on the desktop (fixtures
+pinned to v0.23.0 output).
 
 Plan and design rationale: `docs/HERMES_CONSOLE_PLAN.md`.
 
 ## Pieces
 
-| Piece | Where | What it does |
-|---|---|---|
-| Data layer | `showcase/tauri/sidecar/hermes.mjs` | Runs the `hermes` CLI read-only and parses its tables (profiles, sessions, cron, runs, status, export). Env overrides: `JARVIS_HERMES_BIN`, `JARVIS_HERMES_HOME`. |
-| Console protocol | `showcase/tauri/sidecar/hermesconsole.mjs` | Maps `hermes_console` panel messages to `{type:'panel', msg:{kind:'hermes', …}}` replies; CLI failures become typed error states, never crashes. |
-| LAN server | `showcase/tauri/sidecar/lan.mjs` | JSON API under `/api/*` plus the mobile web UI at `/m`. Bearer pairing token for non-loopback clients; loopback is exempt. |
-| LAN toggle | `showcase/tauri/sidecar/lancontrol.mjs` | The panel's "Allow phone connection" lifecycle: start/stop the server on `0.0.0.0:8742`, persist the token in the data dir, hand it out exactly once. |
-| Desktop pane | `showcase/panel/hermes-console.js`, `hermes-theme.css` | The "Hermes" page in the desktop panel, themed with the Hermes desktop's light tokens. |
-| Mobile web UI | `showcase/mobileweb/` | The phone interface (Sessions / Profiles / Cron / Status), served at `/m`, bundled into the desktop build by `showcase/tauri/build.sh`. |
-| Native app | `mobile/` | The revived Jarvis Console Expo app: Connect screen, console WebView, status screen. See `mobile/README.md`. |
+| Piece            | Where                                                  | What it does                                                                                                                                                                                 |
+| ---------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Data layer       | `showcase/tauri/sidecar/hermes.mjs`                    | Runs the `hermes` CLI — read-only browsing (profiles, sessions, cron, runs, status, export) plus the chat write path (`chatSend`). Env overrides: `JARVIS_HERMES_BIN`, `JARVIS_HERMES_HOME`. |
+| Console protocol | `showcase/tauri/sidecar/hermesconsole.mjs`             | Maps `hermes_console` panel messages to `{type:'panel', msg:{kind:'hermes', …}}` replies; CLI failures become typed error states, never crashes.                                             |
+| LAN server       | `showcase/tauri/sidecar/lan.mjs`                       | JSON API under `/api/*` plus the mobile web UI at `/m`. Bearer pairing token for non-loopback clients; loopback is exempt.                                                                   |
+| LAN toggle       | `showcase/tauri/sidecar/lancontrol.mjs`                | The panel's "Allow phone connection" lifecycle: start/stop the server on `0.0.0.0:8742`, persist the token in the data dir, hand it out exactly once.                                        |
+| Desktop pane     | `showcase/panel/hermes-console.js`, `hermes-theme.css` | The "Hermes" page in the desktop panel, themed with the Hermes desktop's light tokens.                                                                                                       |
+| Mobile web UI    | `showcase/mobileweb/`                                  | The phone interface (Sessions / Profiles / Cron / Status), served at `/m`, bundled into the desktop build by `showcase/tauri/build.sh`.                                                      |
+| Native app       | `mobile/`                                              | The revived Jarvis Console Expo app: Connect screen, console WebView, status screen. See `mobile/README.md`.                                                                                 |
 
 ## All sessions, merged
 
@@ -30,6 +32,28 @@ so transcripts load no matter which profile holds them. A profile whose store
 cannot be read is named in a warning line instead of breaking the list.
 Picking one profile in the pane — or `?profile=` on the LAN API — narrows the
 list to that store; the phone's filter chips narrow the merged list client-side.
+
+## Text chat with your agents
+
+Every agent you can see is one you can message:
+
+- **Desktop pane**: open a session in the Sessions tab and type in the
+  composer under its transcript — the CLI resumes that exact session. **New
+  chat** (next to the profile picker) starts a fresh conversation; pick the
+  profile first if you have more than one.
+- **Phone**: **New chat** on the Sessions screen (with a profile picker), or
+  the composer at the bottom of any open session.
+
+How it works: the message is sent to `hermes chat -Q --format text` with the
+text on stdin (never shell-interpreted), a new conversation stored with the
+`cli` source so it shows up in the sessions list like any other, and an
+existing one continued with `--resume <session id>`. Hard guardrails: one run
+is capped at 300 s (`--run-budget`) and 20 tool turns (`--max-turns`); the
+process timeout adds a 60 s margin. On the LAN API the chat is the **only**
+write route (`POST /api/hermes/chat`, 64 KB body cap) and runs are serialized
+one at a time — several phones can queue messages, but the agent never runs
+two conversations at once. Replies that fail come back as typed error states
+in the UI, and a failed send never wedges the queue.
 
 ## Pairing your phone
 
@@ -60,6 +84,9 @@ npm run format:check
 # the console protocol over stdin. Uses the installed hermes CLI when present;
 # otherwise asserts the typed hermes_missing error state. Not part of npm test.
 node test/hermes-smoke.manual.mjs
+# Add JARVIS_SMOKE_CHAT=1 to also run one real model round-trip through the
+# chat view (slower; costs one tiny agent run).
+JARVIS_SMOKE_CHAT=1 node test/hermes-smoke.manual.mjs
 
 # Mobile app checks (what the CI mobile job runs)
 cd mobile && npm ci && npm test && npm run typecheck && npx eslint .
@@ -73,7 +100,7 @@ cd showcase/mobileweb && npm test
   `dist/`, bundles the sidecar (the mobile UI lands beside `sidekick.mjs`;
   `JARVIS_MOBILEWEB` overrides the location).
 - iOS (Sidestore, no App Store): `cd mobile && python scripts/build_native.py
-  ios` on macOS with Xcode → unsigned IPA → sideload with Sidestore, which
+ios` on macOS with Xcode → unsigned IPA → sideload with Sidestore, which
   re-signs on-device. `app.json` declares the local-networking ATS exception
   so LAN http works.
 - Android: `python scripts/build_native.py android` with the Android SDK and
@@ -85,7 +112,9 @@ cd showcase/mobileweb && npm test
 - **Voice parity is not implemented** (plan P6, deliberately last and
   feature-flagged). The mobile app keeps the archived console's microphone
   permission flow, but the desktop voice bridge for phone conversations is
-  future work; the console covers browsing use cases only.
+  future work; text chat (above) covers conversing with the agents today.
+- Chat runs are one-shot per message: the UI shows a "Thinking…" bubble and
+  the reply arrives when the agent finishes (no token streaming).
 - The parsers are pinned to hermes CLI **v0.23.0** output shapes; a CLI
   upgrade needs its fixtures re-checked (`test/hermes.test.mjs` is the
   source of truth).
@@ -104,4 +133,4 @@ cd showcase/mobileweb && npm test
   token shows a new one).
 - **Phone cannot reach the desktop**: both devices must share the LAN; the
   app only accepts plain-http desktop addresses for private ranges
-  (192.168.*, 10.*, 172.16–31.*). Check the desktop firewall allows the port.
+  (192.168._, 10._, 172.16–31.*). Check the desktop firewall allows the port.

@@ -1,14 +1,16 @@
 // lan.mjs — the desktop's LAN server: it serves the Hermes console API (hermes.mjs) and the mobile web UI
 // (showcase/mobileweb, served at /m) to the phone app. Loopback-only by default; binding the LAN interface is an
 // explicit choice that comes with a Bearer pairing token, and the token is never logged. No new dependencies:
-// node:http plus the static files as they are. Tests in test/lan.test.mjs drive it with real HTTP on an
-// ephemeral port and a fixture hermes runner.
+// node:http plus the static files as they are. Chat is the one write route — POST /api/hermes/chat — and chat runs
+// are serialized: the agent is a single process, so queued messages wait their turn. Tests in test/lan.test.mjs
+// drive it with real HTTP on an ephemeral port and a fixture hermes runner.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import {
   HermesCliError,
+  chatSend,
   cronRuns,
   cronStatus,
   exportSessionAnywhere,
@@ -21,6 +23,8 @@ import {
 } from './hermes.mjs';
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+/** Hard cap on a chat request body (the message text plus a little JSON overhead). */
+const CHAT_BODY_LIMIT = 64 * 1024;
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -84,6 +88,73 @@ export function startLanServer(opts = {}) {
     log = () => {},
   } = opts;
   const webRoot = webDir ? path.resolve(webDir) : null;
+  /** Tail of the serialized chat queue: each agent run is appended to this chain. */
+  let chatChain = Promise.resolve();
+
+  /**
+   * Read a request body as text with a hard size cap. On overflow the chunks are dropped but the
+   * body keeps draining (memory stays bounded) so the 413 response can still reach the client;
+   * resolves to null when the cap was exceeded.
+   */
+  const readBody = (req, limit) =>
+    new Promise((resolve, reject) => {
+      const chunks = [];
+      let size = 0;
+      let overflow = false;
+      req.on('data', (chunk) => {
+        if (overflow) return;
+        size += chunk.length;
+        if (size > limit) {
+          overflow = true;
+          chunks.length = 0;
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on('end', () => resolve(overflow ? null : Buffer.concat(chunks).toString('utf8')));
+      req.on('error', reject);
+    });
+
+  /**
+   * POST /api/hermes/chat: one user message to the agent, one reply back. The run is appended to
+   * a per-server queue so concurrent messages from several phones execute one at a time; hermes
+   * failures map to 502 with their code, like every other API route.
+   */
+  const handleChat = async (req, res) => {
+    let raw;
+    try {
+      raw = await readBody(req, CHAT_BODY_LIMIT);
+    } catch {
+      return sendError(req, res, 400, 'bad_request');
+    }
+    if (raw === null) return sendError(req, res, 413, 'payload_too_large');
+    let body;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      return sendError(req, res, 400, 'bad_request', 'Chat body must be JSON.');
+    }
+    const text = typeof body?.text === 'string' ? body.text.trim() : '';
+    if (!text) return sendError(req, res, 400, 'bad_request', 'Missing chat text.');
+    const chatOpts = { ...hermes, text };
+    if (typeof body.profile === 'string' && body.profile) chatOpts.profile = body.profile;
+    if (typeof body.sessionId === 'string' && body.sessionId) chatOpts.sessionId = body.sessionId;
+    chatChain = chatChain.then(async () => {
+      try {
+        const { reply, sessionId } = await chatSend(chatOpts);
+        sendJson(req, res, 200, { reply, sessionId });
+      } catch (error) {
+        if (error instanceof HermesCliError) {
+          log(`lan: hermes ${error.code}: ${error.message}`);
+          sendError(req, res, 502, error.code, error.message);
+        } else {
+          log(`lan: chat internal: ${error?.message ?? error}`);
+          sendError(req, res, 500, 'internal');
+        }
+      }
+    });
+    return chatChain;
+  };
 
   /** One API route result as JSON, with hermes failures normalised to 502. */
   const api = async (req, res, pathname, query) => {
@@ -198,7 +269,12 @@ export function startLanServer(opts = {}) {
     } catch {
       return sendError(req, res, 400, 'bad_path');
     }
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
+    // Read-only everywhere except the chat route: POST /api/hermes/chat is the one write path.
+    if (
+      req.method !== 'GET' &&
+      req.method !== 'HEAD' &&
+      !(req.method === 'POST' && pathname === '/api/hermes/chat')
+    ) {
       return sendError(req, res, 405, 'method_not_allowed');
     }
     if (pathname === '/') {
@@ -209,6 +285,10 @@ export function startLanServer(opts = {}) {
       if (token && !isLoopback(req) && req.headers.authorization !== `Bearer ${token}`) {
         log('lan: rejected a request without the pairing token');
         return sendError(req, res, 401, 'unauthorized');
+      }
+      if (pathname === '/api/hermes/chat') {
+        if (req.method !== 'POST') return sendError(req, res, 405, 'method_not_allowed');
+        return handleChat(req, res);
       }
       return api(req, res, pathname, query);
     }

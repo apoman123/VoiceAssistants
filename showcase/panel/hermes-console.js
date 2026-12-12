@@ -1,9 +1,9 @@
-// hermes-console.js — the panel's "Hermes" page: read-only agent profiles, past sessions, cron jobs and
-// gateway status, plus the "Allow phone connection" toggle that pairs the mobile app. Self-contained on
-// purpose: it builds its own DOM from cached console messages (the panel re-renders call page() again and
-// the data survives), talks to the sidekick through the same invoke bridge as panel.js, and wears the
-// Hermes design tokens from hermes-theme.css. In a plain browser preview (no Tauri bridge) it shows a
-// gentle notice instead of data.
+// hermes-console.js — the panel's "Hermes" page: agent profiles, past sessions, cron jobs, gateway status,
+// a Hermes-style text chat with each agent, plus the "Allow phone connection" toggle that pairs the mobile
+// app. Self-contained on purpose: it builds its own DOM from cached console messages (the panel re-renders
+// call page() again and the data survives), talks to the sidekick through the same invoke bridge as panel.js,
+// and wears the Hermes design tokens from hermes-theme.css. In a plain browser preview (no Tauri bridge) it
+// shows a gentle notice instead of data.
 window.HermesConsole = (() => {
   'use strict';
 
@@ -37,6 +37,10 @@ window.HermesConsole = (() => {
   let openSession = null; // session id whose transcript is expanded
   let openJob = null; // cron job id whose runs are expanded
   let lan = null; // last lan_control result
+  // Chat send state: the key whose composer is live, the in-flight flag, the last error, the
+  // draft text (kept across re-renders) and whether the new-chat card is open.
+  let chat = { key: null, sending: false, error: null, text: '', pendingText: '', newChat: false };
+  let newChatProfile = ''; // profile picked for a new chat ('' = the CLI's active one)
 
   /** The cache entry for a view key, created on first use. */
   const entry = (key) => {
@@ -151,6 +155,109 @@ window.HermesConsole = (() => {
       }),
     );
 
+  /**
+   * The Hermes-style composer: one text field and a send button; Enter sends. The draft text
+   * lives in `chat` so a re-render mid-typing keeps it. opts.msg builds the sidekick message;
+   * opts.before (optional) sets the send context — which transcript folds the answer in.
+   */
+  const composer = (opts) => {
+    const submit = () => {
+      const text = (chat.text ?? '').trim();
+      if (!text || chat.sending) return;
+      chat.text = '';
+      chat.pendingText = text;
+      chat.sending = true;
+      chat.error = null;
+      if (opts.before) opts.before(text);
+      send(opts.msg(text));
+      renderPane();
+    };
+    const input = el('input', {
+      type: 'text',
+      class: 'hz-composer-input',
+      placeholder: 'Message the agent…',
+      'aria-label': 'Message',
+      value: chat.text,
+      disabled: chat.sending || undefined,
+      oninput: (ev) => {
+        chat.text = ev.target.value;
+      },
+      onkeydown: (ev) => {
+        if (ev.key === 'Enter' && !ev.isComposing) {
+          ev.preventDefault();
+          submit();
+        }
+      },
+    });
+    return el(
+      'div',
+      { class: 'hz-composer' },
+      input,
+      el('button', {
+        type: 'button',
+        class: 'px btn ghost mini hz-composer-send',
+        text: chat.sending ? '…' : 'Send',
+        disabled: chat.sending || undefined,
+        onclick: submit,
+      }),
+    );
+  };
+
+  /** The profile choice for a new chat ('' keeps the CLI's active profile); hidden with <2 profiles. */
+  const newChatPicker = () => {
+    const names = cache.get('profiles')?.data?.profiles ?? [];
+    if (names.length < 2) return null;
+    return el(
+      'label',
+      { class: 'hz-picker' },
+      el('span', { class: 'hz-picker-label', text: 'Profile' }),
+      el(
+        'select',
+        {
+          onchange: (ev) => {
+            newChatProfile = ev.target.value;
+          },
+        },
+        el('option', { value: '', selected: newChatProfile === '' }, 'CLI default'),
+        ...names.map((p) =>
+          el(
+            'option',
+            { value: p.name, selected: newChatProfile === p.name },
+            `${p.current ? '◆ ' : ''}${p.name}`,
+          ),
+        ),
+      ),
+    );
+  };
+
+  /** The new-chat card: pick a profile, send the first message; the reply opens the session. */
+  const newChatCard = () => {
+    if (!chat.newChat) return null;
+    return el(
+      'section',
+      { class: 'hz-card' },
+      el('h3', { class: 'hz-card-title', text: 'New chat' }),
+      newChatPicker(),
+      chat.error
+        ? el('p', {
+            class: 'hz-note hz-note-error',
+            text: chat.error.message ?? 'Chat failed.',
+          })
+        : null,
+      composer({
+        msg: (text) => ({
+          type: 'hermes_console',
+          view: 'chatSend',
+          text,
+          profile: newChatProfile || undefined,
+        }),
+        before: () => {
+          chat.newChat = true;
+        },
+      }),
+    );
+  };
+
   /** Sessions: the recent list; opening one pulls its transcript through sessions export. */
   const sessionsList = () =>
     frame(`sessions:${profile}`, 'No sessions found.', (m) =>
@@ -162,7 +269,30 @@ window.HermesConsole = (() => {
           const open = openSession === s.id;
           const detail = open
             ? frame(`session:${s.id}`, 'No transcript.', (d) =>
-                el('div', { class: 'hz-msgs' }, ...(d.messages ?? []).map(messageRow)),
+                el(
+                  'div',
+                  { class: 'hz-detail' },
+                  el('div', { class: 'hz-msgs' }, ...(d.messages ?? []).map(messageRow)),
+                  chat.error
+                    ? el('p', {
+                        class: 'hz-note hz-note-error',
+                        text: chat.error.message ?? 'Chat failed.',
+                      })
+                    : null,
+                  composer({
+                    msg: (text) => ({
+                      type: 'hermes_console',
+                      view: 'chatSend',
+                      text,
+                      sessionId: s.id,
+                      profile: profile || undefined,
+                    }),
+                    before: () => {
+                      chat.key = `session:${s.id}`;
+                      chat.newChat = false;
+                    },
+                  }),
+                ),
               )
             : null;
           return el(
@@ -437,13 +567,38 @@ window.HermesConsole = (() => {
         'div',
         { class: 'hz-head' },
         el('h2', { class: 'hz-title', text: 'Hermes' }),
-        el('span', { class: 'hz-sub', text: 'Agent profiles, sessions and cron — read-only' }),
+        el('span', {
+          class: 'hz-sub',
+          text: 'Agent profiles, sessions, cron — and a text chat with each agent',
+        }),
         el('button', { type: 'button', class: 'px btn ghost mini', onclick: refresh }, 'Refresh'),
       ),
       statusCard(),
       tabs(),
       sub === 'profiles' ? profilesList() : null,
-      sub !== 'profiles' ? el('div', { class: 'hz-picker-row' }, profilePicker()) : null,
+      sub !== 'profiles'
+        ? el(
+            'div',
+            { class: 'hz-picker-row' },
+            profilePicker(),
+            sub === 'sessions'
+              ? el(
+                  'button',
+                  {
+                    type: 'button',
+                    class: 'px btn ghost mini',
+                    onclick: () => {
+                      chat.newChat = !chat.newChat;
+                      chat.error = null;
+                      renderPane();
+                    },
+                  },
+                  chat.newChat ? 'Close new chat' : 'New chat',
+                )
+              : null,
+          )
+        : null,
+      sub === 'sessions' ? newChatCard() : null,
       sub === 'sessions' ? sessionsList() : null,
       sub === 'cron' ? cronList() : null,
       lanCard(),
@@ -466,6 +621,38 @@ window.HermesConsole = (() => {
       return;
     }
     if (m.kind !== 'hermes') return;
+    if (m.view === 'chatSend') {
+      // A chat answer is an event, not a cached view: fold it into the open transcript, or open
+      // the session a brand-new chat just created.
+      const sent = chat.pendingText;
+      chat.sending = false;
+      chat.pendingText = '';
+      if (m.error) {
+        chat.error = m.error;
+      } else if (chat.newChat && m.sessionId) {
+        chat.newChat = false;
+        openSession = m.sessionId;
+        ensure(`session:${m.sessionId}`, {
+          view: 'session',
+          sessionId: m.sessionId,
+          profile: profile || undefined,
+        });
+      } else {
+        chat.error = null;
+        const e = cache.get(chat.key);
+        if (e?.data && Array.isArray(e.data.messages))
+          e.data = {
+            ...e.data,
+            messages: [
+              ...e.data.messages,
+              { role: 'user', text: sent },
+              { role: 'assistant', text: m.reply ?? '' },
+            ],
+          };
+      }
+      renderPane();
+      return;
+    }
     const e = entry(keyOf(m));
     e.loading = false;
     e.fetched = true;

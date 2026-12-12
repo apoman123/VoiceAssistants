@@ -49,6 +49,7 @@ const STATUS = [
   '  Ticker heartbeat: 19s ago',
   '  No active jobs',
 ].join('\n');
+const CHAT_OUT = 'pong\n\nsession_id: local-abc\n';
 
 /** A fixture runner: records args, answers from the fixtures, or fails on a marked command. */
 const makeRun = (calls, fail) => async (args) => {
@@ -62,6 +63,7 @@ const makeRun = (calls, fail) => async (args) => {
   if (args.includes('cron') && args.includes('list')) return CRON_LIST;
   if (args.includes('cron') && args.includes('runs')) return RUNS;
   if (args.includes('cron') && args.includes('status')) return STATUS;
+  if (args.includes('chat')) return CHAT_OUT;
   throw new HermesCliError('hermes_failed', `unexpected hermes command: ${key}`);
 };
 
@@ -187,6 +189,41 @@ const ask = async (msg, calls, fail) =>
   const calls = [];
   const res = await ask({ view: 'cronJob' }, calls);
   assert.equal(res.msg.error.code, 'bad_request');
+}
+
+// ---------- chatSend: the console's write path ----------
+{
+  const calls = [];
+  const res = await ask({ view: 'chatSend', text: 'hello', profile: 'edith' }, calls);
+  assert.equal(res.msg.view, 'chatSend');
+  assert.equal(res.msg.reply, 'pong');
+  assert.equal(res.msg.sessionId, 'local-abc');
+  assert.deepEqual(res.msg.echo, { profile: 'edith' });
+  assert.deepEqual(
+    calls[0].slice(0, 3),
+    ['-p', 'edith', 'chat'],
+    'the profile is forwarded and the chat subcommand runs',
+  );
+  assert.ok(!calls[0].includes('hello'), 'the user text never reaches the argument list');
+}
+{
+  // A session id continues the conversation instead of starting a new one.
+  const calls = [];
+  const res = await ask({ view: 'chatSend', text: 'again', sessionId: 'local-x' }, calls);
+  assert.ok(calls[0].includes('--resume') && calls[0].includes('local-x'));
+  assert.deepEqual(res.msg.echo, { sessionId: 'local-x' });
+}
+{
+  // Empty or missing text is a bad request: no CLI run at all.
+  const calls = [];
+  const res = await ask({ view: 'chatSend', text: '   ' }, calls);
+  assert.equal(res.msg.error.code, 'bad_request');
+  assert.equal(calls.length, 0);
+}
+{
+  // A failing chat run becomes a typed error state, never a protocol throw.
+  const res = await ask({ view: 'chatSend', text: 'hi' }, [], 'chat ');
+  assert.equal(res.msg.error.code, 'hermes_failed');
 }
 
 // ---------- status is the default view ----------

@@ -4,6 +4,7 @@
 // failure becomes a typed error state in the message, never a throw into the protocol loop.
 import {
   HermesCliError,
+  chatSend,
   cronRuns,
   cronStatus,
   exportSessionAnywhere,
@@ -14,7 +15,7 @@ import {
   listSessions,
 } from './hermes.mjs';
 
-const VIEWS = new Set(['status', 'profiles', 'sessions', 'session', 'cron', 'cronJob']);
+const VIEWS = new Set(['status', 'profiles', 'sessions', 'session', 'cron', 'cronJob', 'chatSend']);
 const ECHO_KEYS = ['profile', 'sessionId', 'jobId', 'limit'];
 
 /** Wraps console data in the panel envelope; Rust evals msg straight into window.__panel. */
@@ -53,6 +54,18 @@ async function viewData(viewName, msg, hermesOpts) {
       const runs = job ? await cronRuns(job.id, hermesOpts) : [];
       return { job, runs };
     }
+    case 'chatSend': {
+      // The console's write path: one user message to the agent, one reply back. The text is
+      // validated here (never in the CLI args); an empty message is a bad request, not a CLI run.
+      const text = typeof msg.text === 'string' ? msg.text.trim() : '';
+      if (!text) return { error: { code: 'bad_request', message: 'Missing chat text.' } };
+      const { reply, sessionId } = await chatSend({
+        sessionId: msg.sessionId || undefined,
+        text,
+        ...hermesOpts,
+      });
+      return { reply, sessionId };
+    }
     default: {
       const [presence, status] = await Promise.all([
         hermesPresence(hermesOpts),
@@ -67,7 +80,7 @@ async function viewData(viewName, msg, hermesOpts) {
  * Handles one panel message of type hermes_console.
  *
  * Args:
- *   msg: { view, profile?, sessionId?, jobId?, limit? }; an unknown view falls back to 'status'.
+ *   msg: { view, profile?, sessionId?, jobId?, limit?, text? }; an unknown view falls back to 'status'.
  *   opts: { hermes } — { env, run, profile } forwarded to hermes.mjs (tests inject fixtures).
  *
  * Returns: { type: 'panel', msg: { kind: 'hermes', view, echo, ...data-or-error } }.

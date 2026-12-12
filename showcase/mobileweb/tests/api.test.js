@@ -272,3 +272,42 @@ test('extractTokenFromHash: never throws on garbage', () => {
     assert.equal(typeof out.hash, 'string');
   }
 });
+
+// ── Chat route (POST) ─────────────────────────────────────────────────
+
+test('chat POSTs the message with a JSON body and the Bearer header', async () => {
+  const fx = fixtureFetch(fakeRes(200, { reply: 'pong', sessionId: 'local-abc' }));
+  const { api, storage } = makeApi(fx);
+  storage.setItem(TOKEN_STORAGE_KEY, 'secret123');
+  const body = await api.chat({ text: 'hello', profile: 'edith' });
+  assert.deepEqual(body, { reply: 'pong', sessionId: 'local-abc' });
+  const call = fx.calls[0];
+  assert.equal(call.url, 'http://desktop.local/api/hermes/chat');
+  assert.equal(call.init.method, 'POST');
+  assert.equal(call.init.headers['Content-Type'], 'application/json');
+  assert.equal(call.init.headers.Authorization, 'Bearer secret123');
+  assert.deepEqual(JSON.parse(call.init.body), { text: 'hello', profile: 'edith' });
+});
+
+test('chat drops undefined profile/sessionId from the body', async () => {
+  const fx = fixtureFetch(fakeRes(200, { reply: 'ok', sessionId: null }));
+  const { api } = makeApi(fx);
+  await api.chat({ text: 'hi' });
+  assert.equal(fx.calls[0].init.method, 'POST');
+  assert.deepEqual(JSON.parse(fx.calls[0].init.body), { text: 'hi' });
+});
+
+test('chat 502 keeps the server error code', async () => {
+  const fx = fixtureFetch(
+    fakeRes(502, { error: { code: 'hermes_failed', message: 'run failed' } }),
+  );
+  const { api } = makeApi(fx);
+  await assert.rejects(
+    () => api.chat({ text: 'hi' }),
+    (err) => {
+      assert.equal(err.code, 'hermes_failed');
+      assert.equal(err.status, 502);
+      return true;
+    },
+  );
+});

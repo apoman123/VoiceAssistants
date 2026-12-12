@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   HermesCliError,
+  chatSend,
   cronRuns,
   cronStatus,
   exportSession,
@@ -17,6 +18,7 @@ import {
   listCron,
   listProfiles,
   listSessions,
+  parseChatOutput,
   parseCronList,
   parseCronRuns,
   parseCronStatus,
@@ -181,6 +183,52 @@ assert.equal(exported.messages[1].text, 'part one part two', 'content parts join
 assert.equal(exported.messages[2].text, '');
 assert.throws(() => parseExport('not json'), HermesCliError, 'a garbage line throws a typed error');
 assert.throws(() => parseExport('not json'), /export line 1 is not JSON/);
+
+// ---------- chat output ----------
+{
+  // The plain one-shot shape: reply, blank line, session_id marker.
+  const got = parseChatOutput('pong\r\n\r\nsession_id: local-abc\r\n');
+  assert.deepEqual(got, { reply: 'pong', sessionId: 'local-abc' });
+}
+{
+  // A resumed run prepends the CLI's status lines; they are stripped, the reply is not.
+  const got = parseChatOutput(
+    [
+      '↻ Resumed session local-abc "Jarvis console test" (1 user message, 2 total messages)',
+      'Model restored from session: Qwen4-35B-A3B (custom:local-(localhost:8080))',
+      'pong',
+      '',
+      'session_id: local-abc',
+    ].join('\r\n'),
+  );
+  assert.deepEqual(got, { reply: 'pong', sessionId: 'local-abc' });
+}
+{
+  // With merged streams (stdout + stderr) the status lines land AFTER the reply —
+  // they are still diagnostics, never reply content.
+  const got = parseChatOutput(
+    [
+      'pong',
+      '',
+      '↻ Resumed session local-abc "Jarvis console test" (1 user message, 2 total messages)',
+      'Model restored from session: Qwen4-35B-A3B (custom:local-(localhost:8080))',
+      '',
+      'session_id: local-abc',
+      '',
+    ].join('\r\n'),
+  );
+  assert.deepEqual(got, { reply: 'pong', sessionId: 'local-abc' });
+}
+{
+  // A multi-paragraph reply keeps its inner blank lines.
+  const got = parseChatOutput('line one\n\nline two\n\nsession_id: local-abc');
+  assert.equal(got.reply, 'line one\n\nline two');
+}
+{
+  // No marker (an older shape): everything is the reply, sessionId stays null.
+  assert.deepEqual(parseChatOutput('just a reply'), { reply: 'just a reply', sessionId: null });
+  assert.deepEqual(parseChatOutput(''), { reply: '', sessionId: null });
+}
 
 // ---------- cron list ----------
 const CRON_LIST = [
@@ -418,6 +466,87 @@ const fakeRun = (output) => {
     return '';
   };
   await assert.rejects(exportSessionAnywhere('local-x', { run }), /session not found/);
+}
+
+// ---------- chatSend: the write path ----------
+{
+  // A new conversation: no --resume, a cli source so it shows up in sessions list, guardrails on,
+  // and the user's text travels on stdin — never in the args.
+  const seen = [];
+  const run = async (args, opts) => {
+    seen.push({ args, opts });
+    return 'pong\n\nsession_id: local-new\n';
+  };
+  const got = await chatSend({ profile: 'edith', text: 'hello "quoted" $text', run });
+  assert.deepEqual(got, { reply: 'pong', sessionId: 'local-new' });
+  assert.deepEqual(seen[0].args, [
+    '-p',
+    'edith',
+    'chat',
+    '-Q',
+    '--format',
+    'text',
+    '--query-file',
+    '-',
+    '--source',
+    'cli',
+    '--max-turns',
+    '20',
+    '--run-budget',
+    '300',
+  ]);
+  assert.equal(seen[0].opts.input, 'hello "quoted" $text', 'the text rides on stdin');
+  assert.equal(
+    seen[0].opts.timeout,
+    360_000,
+    'the process timeout is the run budget plus a margin',
+  );
+  assert.equal(seen[0].opts.mergeStderr, true, 'the session_id marker rides on stderr');
+  assert.ok(
+    !seen[0].args.includes('hello "quoted" $text'),
+    'no user text ever reaches the argument list',
+  );
+}
+{
+  // Continuing a session: --resume replaces --source; guardrails can be overridden.
+  const seen = [];
+  const run = async (args) => {
+    seen.push(args);
+    return 'pong\n\nsession_id: local-x\n';
+  };
+  await chatSend({ sessionId: 'local-x', text: 'again', runBudget: 60, maxTurns: 5, run });
+  assert.ok(seen[0].includes('--resume') && seen[0].includes('local-x'));
+  assert.ok(!seen[0].includes('--source'), 'a resumed run does not restamp the source');
+  assert.ok(seen[0].includes('60') && seen[0].includes('5'), 'guardrail overrides reach the CLI');
+}
+{
+  // A failing CLI run rejects with the typed error like every other call.
+  const run = async () => {
+    throw new HermesCliError('hermes_timeout', 'chat timed out');
+  };
+  await assert.rejects(chatSend({ text: 'hi', run }), /chat timed out/);
+}
+{
+  // Real spawn: runHermes must feed `input` to the child's stdin and close it.
+  // execFile has no `input` option — a `--query-file -` reader would hang
+  // forever on stdin that is never closed, so this pins the real path.
+  const echoStdin = await runHermes(
+    [
+      '-e',
+      'let d="";process.stdin.on("data",(c)=>d+=c);process.stdin.on("end",()=>process.stdout.write(d))',
+    ],
+    { bin: process.execPath, input: 'hello stdin' },
+  );
+  assert.equal(echoStdin, 'hello stdin');
+}
+{
+  // Real spawn: mergeStderr appends the child's stderr — the chat path needs it
+  // because a successful quiet run prints the session_id marker there.
+  const script = ['-e', 'process.stdout.write("out");process.stderr.write("err")'];
+  const both = await runHermes(script, { bin: process.execPath, mergeStderr: true });
+  assert.equal(both, 'outerr');
+  const plain = await runHermes(script, { bin: process.execPath });
+  assert.equal(plain, 'out', 'without mergeStderr only stdout resolves');
 }
 {
   const { calls, run } = fakeRun(CRON_LIST);

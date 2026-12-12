@@ -216,3 +216,39 @@ countries (`acf75d8`), sidecar tool/draw/safety modules (`b3e90ca`). Remaining
 gaps, queued after P2 (or interleaved by fan-out if the user prefers):
 `sidekick.mjs` (249 declarations awaiting annotation; digest built),
 `jarvis/agent.js` (unannotated), `jarvis/ink.js` (partial, coverage unverified).
+
+## 10. Addendum (2026-12-12): text chat (R9)
+
+User request after P3/P4: "i also want the interface to be like hermes agent
+text input interface so i can also use text to comunicate with my agents."
+
+- **R9**: a Hermes-style text input on both surfaces — the desktop pane and
+  the phone UI — so the user can message any agent and read the reply inside
+  the session view.
+- **P8 (delivered)**:
+  - Data: `chatSend()` + `parseChatOutput()` in `hermes.mjs` —
+    `hermes chat -Q --format text --query-file -`, the text on stdin (never
+    shell-interpreted), `--resume <id>` for continuity, guardrails
+    `--run-budget 300` / `--max-turns 20`, process timeout = budget + 60 s.
+  - Protocol: a `chatSend` view in `hermesconsole.mjs` (empty text → typed
+    bad_request; CLI failure → typed error state, never a throw).
+  - LAN: `POST /api/hermes/chat` — the only write route; 64 KB body cap;
+    per-server serialization queue (the agent never runs two conversations at
+    once); HermesCliError → 502 with its code; a failed send never wedges
+    the queue.
+  - UI: composer under the pane's open-session transcript + a New chat card
+    with a profile picker; phone `#/chat` new-chat screen + session-detail
+    composer; pending "Thinking…" bubble, inline error note, and the reply
+    folded into the transcript via the pure `applyChatReply()`.
+  - Tests: hermes (parser + args/stdin), hermesconsole (view mapping), lan
+    (auth/validation/serialization/413/405/502), mobileweb (api POST +
+    applyChatReply), and the smoke's opt-in `JARVIS_SMOKE_CHAT=1` real-model
+    round-trip.
+- **Boundary note**: the read-only boundary is deliberately crossed for chat
+  only. Conversations started from the console are stored with the `cli`
+  source, so they appear in the existing sessions list with no schema change.
+- **CLI facts pinned by the tests** (v0.23.0): in `-Q` mode the reply goes to
+  **stdout** while the `session_id:` marker and the resume status lines go to
+  **stderr** — the chat path merges the streams (`runHermes` `mergeStderr`)
+  and `parseChatOutput` separates them. And `execFile` has no `input` option:
+  stdin is fed by hand and closed, or a `--query-file -` reader hangs forever.

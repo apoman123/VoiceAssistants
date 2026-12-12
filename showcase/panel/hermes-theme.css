@@ -292,3 +292,47 @@
   font-size: 0.78rem;
   padding: 0.15rem 0.1rem;
 }
+
+/* ── Text chat composer ─────────────────────────────────────────────── */
+
+#pane-hermes .hz-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+#pane-hermes .hz-composer {
+  display: flex;
+  gap: 0.5rem;
+  align-items: stretch;
+  margin-top: 0.25rem;
+}
+
+#pane-hermes .hz-composer-input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--hz-stroke-secondary);
+  border-radius: var(--hz-radius-md);
+  background: var(--hz-card);
+  color: var(--hz-foreground);
+  font-size: 0.875rem;
+}
+
+#pane-hermes .hz-composer-input::placeholder {
+  color: var(--hz-muted);
+}
+
+#pane-hermes .hz-composer-input:focus {
+  outline: none;
+  border-color: var(--hz-primary);
+}
+
+#pane-hermes .hz-composer-input:disabled,
+#pane-hermes .hz-composer-send:disabled {
+  opacity: 0.55;
+}
+
+#pane-hermes .hz-composer-send {
+  flex-shrink: 0;
+}

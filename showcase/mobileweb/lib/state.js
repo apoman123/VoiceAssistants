@@ -1,7 +1,7 @@
 // Pure state logic: routing, per-view load state, session filtering/sorting.
 // No DOM, no fetch — every function is deterministic and unit-testable.
 
-export const VIEWS = ['profiles', 'sessions', 'cron', 'status'];
+export const VIEWS = ['profiles', 'sessions', 'cron', 'status', 'chat'];
 export const DEFAULT_VIEW = 'sessions';
 
 /**
@@ -135,4 +135,27 @@ export function initialViews() {
 export function reduceViews(views, view, action) {
   if (!VIEWS.includes(view)) return views;
   return { ...views, [view]: viewReducer(views[view] ?? initialViewState(), action) };
+}
+
+/**
+ * Apply one chat round-trip to a session-detail body: append the user message and the assistant
+ * reply, and adopt the session id the CLI reported (a new chat starts without one; an existing
+ * session keeps its id). Returns a NEW body — the input is never mutated. A missing messages
+ * array is treated as empty; blank text/reply are skipped.
+ */
+export function applyChatReply(body, { userText, reply, sessionId } = {}) {
+  const base = body != null && typeof body === 'object' ? body : {};
+  const messages = Array.isArray(base.messages) ? base.messages : [];
+  const next = [...messages];
+  if (typeof userText === 'string' && userText.trim() !== '') {
+    next.push({ role: 'user', text: userText, at: null });
+  }
+  if (typeof reply === 'string' && reply !== '') {
+    next.push({ role: 'assistant', text: reply, at: null });
+  }
+  const session = { ...(base.session ?? {}) };
+  if (typeof sessionId === 'string' && sessionId !== '' && session.id == null) {
+    session.id = sessionId;
+  }
+  return { ...base, session, messages: next };
 }

@@ -1,4 +1,5 @@
-// hermes.mjs — read-only window into the user's Hermes agent install for the console pages. Everything goes
+// hermes.mjs — window into the user's Hermes agent install for the console pages: read-only browsing
+// (profiles, sessions, cron) plus the chat write path (chatSend). Everything goes
 // through the installed hermes CLI (JARVIS_HERMES_BIN, else the platform default bin path): no state.db access and
 // no new dependencies. The JARVIS_ overrides are deliberate — hermes's own HERMES_HOME points at a profile folder
 // when set inside a hermes session, which is not where the CLI lives. Parsers are pure functions over the CLI's
@@ -9,6 +10,10 @@ import os from 'node:os';
 import path from 'node:path';
 
 const HERMES_TIMEOUT_MS = 20_000;
+/** Chat guardrails: --run-budget hard-caps one agent run; the process timeout adds a margin. */
+export const CHAT_RUN_BUDGET_S = 300;
+export const CHAT_MAX_TURNS = 20;
+const CHAT_TIMEOUT_MS = (CHAT_RUN_BUDGET_S + 60) * 1000;
 const ANSI = /\u001b\[[0-9;]*[A-Za-z]/g;
 const EM_DASH = '—';
 
@@ -46,38 +51,68 @@ const cell = (value) => (value === EM_DASH || value === '' ? null : value);
 /**
  * Run the hermes CLI once and resolve with its stdout.
  *
+ * `input` (a string) is written to stdin — the chat path uses it with `--query-file -` so user
+ * text is never shell-interpreted; `maxBuffer` raises the stdout cap for long replies.
+ * `mergeStderr` (the chat path) resolves with stdout+stderr instead: on a successful quiet
+ * one-shot run the `session_id:` marker rides on stderr, and parseChatOutput strips it.
+ *
  * Rejects with HermesCliError: hermes_missing (no binary), hermes_timeout, or hermes_failed (non-zero exit,
  * last stderr lines in the message). windowsHide keeps no console window flashing on Windows.
  */
-export function runHermes(args, { env = process.env, bin, timeout = HERMES_TIMEOUT_MS } = {}) {
+export function runHermes(
+  args,
+  {
+    env = process.env,
+    bin,
+    timeout = HERMES_TIMEOUT_MS,
+    input,
+    maxBuffer,
+    mergeStderr = false,
+  } = {},
+) {
   const exe = bin || hermesBin(env);
   return new Promise((resolve, reject) => {
-    execFile(exe, args, { timeout, windowsHide: true }, (error, stdout, stderr) => {
-      if (error) {
-        if (error.code === 'ENOENT') {
-          reject(
-            new HermesCliError('hermes_missing', `hermes CLI not found at ${exe}; set HERMES_BIN.`),
-          );
-        } else if (error.killed || /timed out/i.test(String(error.message))) {
-          reject(
-            new HermesCliError(
-              'hermes_timeout',
-              `hermes ${args.join(' ')} timed out after ${timeout} ms.`,
-            ),
-          );
-        } else {
-          const tail = stripAnsi(stderr).trim().split('\n').slice(-3).join(' ');
-          reject(
-            new HermesCliError(
-              'hermes_failed',
-              `hermes ${args.join(' ')} failed: ${tail || error.message}`,
-            ),
-          );
+    const child = execFile(
+      exe,
+      args,
+      { timeout, windowsHide: true, maxBuffer },
+      (error, stdout, stderr) => {
+        if (error) {
+          if (error.code === 'ENOENT') {
+            reject(
+              new HermesCliError(
+                'hermes_missing',
+                `hermes CLI not found at ${exe}; set HERMES_BIN.`,
+              ),
+            );
+          } else if (error.killed || /timed out/i.test(String(error.message))) {
+            reject(
+              new HermesCliError(
+                'hermes_timeout',
+                `hermes ${args.join(' ')} timed out after ${timeout} ms.`,
+              ),
+            );
+          } else {
+            const tail = stripAnsi(stderr).trim().split('\n').slice(-3).join(' ');
+            reject(
+              new HermesCliError(
+                'hermes_failed',
+                `hermes ${args.join(' ')} failed: ${tail || error.message}`,
+              ),
+            );
+          }
+          return;
         }
-        return;
-      }
-      resolve(stripAnsi(stdout));
-    });
+        resolve(mergeStderr ? `${stripAnsi(stdout)}${stripAnsi(stderr)}` : stripAnsi(stdout));
+      },
+    );
+    // execFile has no `input` option: feed stdin by hand and close it, so a
+    // `--query-file -` reader sees EOF. EPIPE (the child exited first) is
+    // ignored — the exit callback reports the real error.
+    if (input != null && child.stdin) {
+      child.stdin.on('error', () => {});
+      child.stdin.end(input);
+    }
   });
 }
 
@@ -246,6 +281,30 @@ export function parseExport(text) {
     }
   }
   return { session, messages };
+}
+
+/**
+ * Parse `hermes chat -Q --format text` output (stdout, plus stderr when the chat path
+ * merges it): the final reply, then a trailing "session_id: <id>" marker. The CLI's status
+ * lines ("↻ Resumed session …", "Model restored from session: …") are diagnostics, not
+ * reply content, and are dropped wherever they appear — with merged streams they land
+ * after the reply, not before it. sessionId is null when the CLI printed no marker
+ * (an older output shape).
+ */
+export function parseChatOutput(text) {
+  const lines = toLines(text);
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  let sessionId = null;
+  const last = lines.length ? lines[lines.length - 1].trim() : '';
+  const m = /^session_id:\s*(\S+)$/.exec(last);
+  if (m) {
+    sessionId = m[1];
+    lines.pop();
+  }
+  const kept = lines.filter(
+    (l) => !/^↻\s/.test(l.trim()) && !l.trim().startsWith('Model restored from session:'),
+  );
+  return { reply: kept.join('\n').trim(), sessionId };
 }
 
 /** cron list detail label → model key (the CLI pads labels to 11 chars, multi-word included). */
@@ -469,4 +528,52 @@ export async function cronRuns(jobId, { profile, env, run = runHermes } = {}) {
 export async function cronStatus({ profile, env, run = runHermes } = {}) {
   const args = [...(profile ? ['-p', profile] : []), 'cron', 'status'];
   return parseCronStatus(await run(args, { env }));
+}
+
+/**
+ * Send one text message to the agent and get its reply — the console's chat write path.
+ *
+ * The message travels on stdin (`--query-file -`), so nothing is shell-interpreted; the CLI runs
+ * in quiet one-shot mode (`chat -Q --format text`) with hard guardrails (--run-budget, --max-turns).
+ * New conversations are stored as `cli`-source sessions so they show up in `sessions list` like
+ * any other; an existing conversation continues via `--resume <id>`.
+ *
+ * Args:
+ *   text: the user's message. opts.profile: target profile (the CLI's active one when absent).
+ *   opts.sessionId: continue that session instead of starting a new one. opts.runBudget /
+ *   opts.maxTurns: override the guardrails.
+ *
+ * Returns: parseChatOutput's { reply, sessionId }. Rejects with HermesCliError like every other
+ * call (hermes_missing, hermes_timeout, hermes_failed).
+ */
+export async function chatSend({
+  profile,
+  sessionId,
+  text,
+  runBudget = CHAT_RUN_BUDGET_S,
+  maxTurns = CHAT_MAX_TURNS,
+  env,
+  run = runHermes,
+}) {
+  const args = [
+    ...(profile ? ['-p', profile] : []),
+    'chat',
+    '-Q',
+    '--format',
+    'text',
+    '--query-file',
+    '-',
+    ...(sessionId ? ['--resume', sessionId] : ['--source', 'cli']),
+    '--max-turns',
+    String(maxTurns),
+    '--run-budget',
+    String(runBudget),
+  ];
+  const out = await run(args, {
+    env,
+    input: text,
+    timeout: CHAT_TIMEOUT_MS,
+    mergeStderr: true, // the session_id marker rides on stderr in quiet mode
+  });
+  return parseChatOutput(out);
 }

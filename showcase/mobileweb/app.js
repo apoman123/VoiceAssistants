@@ -5,15 +5,17 @@
 import { createApi, extractTokenFromHash } from './lib/api.js';
 import { relativeTime, formatSchedule, truncate } from './lib/format.js';
 import {
+  applyChatReply,
   buildHash,
   DEFAULT_VIEW,
-  VIEWS,
   filterSessions,
   initialViewState,
+  normalizeError,
   parseHash,
   reduceViews,
   sessionProfiles,
   sortSessionsByUpdated,
+  VIEWS,
 } from './lib/state.js';
 
 /** The <main> container every view renders into. */
@@ -52,6 +54,12 @@ const state = {
   statusTimer: null,
   // Session-detail cache + render sequencing.
   sessionCache: null,
+  // In-flight chat send, tied to a view key so a stale flag never leaks into another view.
+  chat: { key: null, sending: false, error: null },
+  // Profile picked for a new chat (null = the CLI's active profile).
+  newChatProfile: null,
+  // One-shot cache of the profile list for the chat picker.
+  profilesCache: null,
 };
 
 /** Monotonic render counter: a render commits only while its sequence is still the newest. */
@@ -69,6 +77,7 @@ const VIEW_TITLES = {
   profiles: 'Profiles',
   cron: 'Cron',
   status: 'Status',
+  chat: 'Chat',
 };
 
 /** Applies one reducer action to a view's state machine (lib/state.js). */
@@ -253,7 +262,8 @@ async function renderSessions(param) {
       {},
       search,
       warnings,
-      emptyBlock('No sessions yet', 'Start a conversation in Hermes and it will show up here.'),
+      emptyBlock('No sessions yet', 'Send your first message and the conversation shows up here.'),
+      el('a', { class: 'new-chat-btn', href: '#/chat', text: 'New chat' }),
     );
   }
 
@@ -283,8 +293,13 @@ async function renderSessions(param) {
     el(
       'div',
       { class: 'view-heading' },
-      el('h2', { text: 'Recent' }),
-      el('span', { class: 'count-pill', text: `${visible.length}` }),
+      el(
+        'span',
+        { class: 'view-heading-left' },
+        el('h2', { text: 'Recent' }),
+        el('span', { class: 'count-pill', text: `${visible.length}` }),
+      ),
+      el('a', { class: 'new-chat-btn', href: '#/chat', text: 'New chat' }),
     ),
     rows.length > 0
       ? group(...rows)
@@ -339,11 +354,7 @@ async function renderSessionDetail(id) {
     }),
   );
 
-  if (!Array.isArray(messages) || messages.length === 0) {
-    return el('div', {}, head, emptyBlock('No messages', 'This session has no recorded messages.'));
-  }
-
-  const bubbles = messages.map((m) =>
+  const bubbles = (Array.isArray(messages) ? messages : []).map((m) =>
     el(
       'div',
       { class: 'bubble', 'data-role': m.role ?? 'assistant' },
@@ -353,7 +364,208 @@ async function renderSessionDetail(id) {
     ),
   );
 
-  return el('div', {}, head, el('div', { class: 'thread' }, ...bubbles));
+  // The Hermes-style composer: keep talking in this session (the CLI resumes it by id).
+  const bar = chatBar({
+    key,
+    placeholder: 'Message the agent…',
+    onSend: (text) =>
+      sendChat({ key, sessionId: session?.id ?? id, profile: session?.profile ?? null, text }),
+  });
+  return el(
+    'div',
+    { class: 'chat-page' },
+    head,
+    el(
+      'div',
+      { class: 'thread' },
+      ...bubbles,
+      messages.length === 0
+        ? emptyBlock('No messages', 'This session has no recorded messages — say hello below.')
+        : null,
+      chatPendingBubble(key),
+    ),
+    chatErrorNote(key),
+    bar,
+  );
+}
+
+// ── Chat (text input) ─────────────────────────────────────────────────
+
+/** The "thinking" bubble shown while a chat message is in flight for this view's key. */
+function chatPendingBubble(key) {
+  if (state.chat.key !== key || !state.chat.sending) return null;
+  return el(
+    'div',
+    { class: 'bubble pending', 'data-role': 'assistant' },
+    el('span', { class: 'bubble-role', text: 'assistant' }),
+    el('div', { class: 'bubble-body', text: 'Thinking…' }),
+  );
+}
+
+/** The inline error note for a failed chat send, tied to the view's key. */
+function chatErrorNote(key) {
+  if (state.chat.key !== key || state.chat.error == null) return null;
+  return el('div', { class: 'chat-error', text: state.chat.error.message });
+}
+
+/**
+ * The Hermes-style composer: one text field and a send button. Enter sends; while a message is
+ * in flight both controls are disabled.
+ */
+function chatBar({ key, placeholder, onSend }) {
+  const sending = state.chat.key === key && state.chat.sending;
+  const input = el('input', {
+    class: 'composer-input',
+    type: 'text',
+    placeholder,
+    'aria-label': 'Message',
+    disabled: sending || undefined,
+    onkeydown: (e) => {
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        submit();
+      }
+    },
+  });
+  const button = el('button', {
+    class: 'composer-send',
+    type: 'button',
+    disabled: sending || undefined,
+    text: sending ? '…' : 'Send',
+    onclick: () => submit(),
+  });
+  /** Send the field's text (if any) unless a message is already in flight. */
+  function submit() {
+    const text = input.value.trim();
+    if (text === '' || (state.chat.key === key && state.chat.sending)) return;
+    onSend(text);
+  }
+  return el('div', { class: 'composer' }, input, button);
+}
+
+/**
+ * Send one chat message through the desktop and fold the exchange into the transcript cache.
+ * A new chat (no sessionId yet) jumps to the session the CLI created once the reply arrives.
+ */
+async function sendChat({ key, sessionId, profile, text }) {
+  state.chat = { key, sending: true, error: null };
+  render();
+  let body;
+  try {
+    body = await api.chat({ text, sessionId, profile });
+  } catch (err) {
+    state.chat = { key, sending: false, error: normalizeError(err) };
+    render();
+    return;
+  }
+  const seeded =
+    state.sessionCache?.key === key && state.sessionCache?.phase === 'ready'
+      ? state.sessionCache.body
+      : { session: {} };
+  state.sessionCache = {
+    key,
+    phase: 'ready',
+    body: applyChatReply(seeded, { userText: text, reply: body.reply, sessionId: body.sessionId }),
+  };
+  state.chat = { key: null, sending: false, error: null };
+  if (sessionId == null && body.sessionId != null && body.sessionId !== '') {
+    // The CLI stored the new conversation: open it so the server-side transcript takes over.
+    window.location.hash = buildHash('sessions', body.sessionId);
+    return; // the hashchange listener renders the session detail
+  }
+  render();
+}
+
+/** Load the profile list once for the chat picker; failures degrade to "no picker" (CLI default). */
+async function loadChatProfiles() {
+  if (state.profilesCache?.phase === 'ready') return state.profilesCache.data;
+  if (state.profilesCache?.phase === 'loading') return [];
+  state.profilesCache = { phase: 'loading' };
+  try {
+    const body = await api.profiles();
+    state.profilesCache = { phase: 'ready', data: body.profiles ?? [] };
+  } catch {
+    state.profilesCache = { phase: 'error' };
+  }
+  return state.profilesCache.phase === 'ready' ? state.profilesCache.data : [];
+}
+
+/**
+ * The new-chat screen (#/chat): pick the profile to talk to, type the first message. Until the
+ * CLI replies with a session id the exchange lives only in the local cache.
+ */
+async function renderChat() {
+  const key = 'chat:new';
+  const profiles = await loadChatProfiles();
+  const cache =
+    state.sessionCache?.key === key && state.sessionCache?.phase === 'ready'
+      ? state.sessionCache.body
+      : null;
+  const messages = Array.isArray(cache?.messages) ? cache.messages : [];
+  const head = el(
+    'div',
+    { class: 'detail-head' },
+    backButton('#/sessions'),
+    el('h2', { class: 'detail-title', text: 'New chat' }),
+  );
+  const picker =
+    profiles.length > 1
+      ? el(
+          'div',
+          { class: 'chat-profile-picker' },
+          el('label', { class: 'chat-profile-label', text: 'Profile' }),
+          el(
+            'select',
+            {
+              class: 'chat-profile-select',
+              onchange: (e) => {
+                state.newChatProfile = e.target.value || null;
+              },
+            },
+            el('option', {
+              value: '',
+              text: 'CLI default',
+              selected: state.newChatProfile == null,
+            }),
+            ...profiles.map((p) =>
+              el('option', {
+                value: p.name,
+                text: p.name,
+                selected: p.name === state.newChatProfile,
+              }),
+            ),
+          ),
+        )
+      : null;
+  const bubbles = messages.map((m) =>
+    el(
+      'div',
+      { class: 'bubble', 'data-role': m.role ?? 'assistant' },
+      el('span', { class: 'bubble-role', text: m.role ?? 'message' }),
+      el('div', { class: 'bubble-body', text: m.text ?? '' }),
+    ),
+  );
+  return el(
+    'div',
+    { class: 'chat-page' },
+    head,
+    picker,
+    el(
+      'div',
+      { class: 'thread' },
+      ...bubbles,
+      chatPendingBubble(key),
+      messages.length === 0
+        ? emptyBlock('Say hello', 'Your first message starts the session.')
+        : null,
+    ),
+    chatErrorNote(key),
+    chatBar({
+      key,
+      placeholder: 'Message the agent…',
+      onSend: (text) => sendChat({ key, sessionId: null, profile: state.newChatProfile, text }),
+    }),
+  );
 }
 
 // ── Profiles view ─────────────────────────────────────────────────────
@@ -694,6 +906,7 @@ const RENDERERS = {
   profiles: renderProfiles,
   cron: renderCron,
   status: renderStatus,
+  chat: renderChat,
 };
 
 /** Renders the current hash route: title, tab highlight, then the view node (sequence-guarded). */

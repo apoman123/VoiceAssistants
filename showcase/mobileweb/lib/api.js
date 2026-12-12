@@ -102,22 +102,28 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
   }
 
   /**
-   * GET json. Resolves with parsed body on 2xx.
+   * Request json (GET by default; the chat route POSTs a JSON body). Resolves with the parsed
+   * body on 2xx.
    * Rejects with Error carrying { code, message, status } on any failure:
    *   - HTTP error with JSON { error: { code, message } } -> that code/message
    *   - HTTP error without usable JSON                  -> http_<status>
    *   - network/abort/timeout                           -> 'network'
    *   - 2xx with unparseable body                       -> 'bad_response'
    */
-  async function request(path, { signal } = {}) {
+  async function request(path, { method = 'GET', payload = null, signal } = {}) {
     const url = `${apiBase}${path.startsWith('/') ? path : `/${path}`}`;
     const headers = { Accept: 'application/json' };
     const token = getToken();
     if (token != null) headers.Authorization = `Bearer ${token}`;
+    const init = { method, headers, signal };
+    if (payload != null) {
+      headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(payload);
+    }
 
     let res;
     try {
-      res = await doFetch(url, { headers, signal });
+      res = await doFetch(url, init);
     } catch (err) {
       if (err != null && err.name === 'AbortError') throw abortError();
       const e = new Error('Could not reach the desktop server.');
@@ -186,5 +192,11 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
     session: (id) => request(`/hermes/sessions/${encodeURIComponent(String(id))}`),
     cron: () => request('/hermes/cron?all=1'),
     cronJob: (id) => request(`/hermes/cron/${encodeURIComponent(String(id))}`),
+    /**
+     * One chat round-trip: POST { text, profile?, sessionId? } and resolve with
+     * { reply, sessionId } — undefined fields are dropped by JSON.stringify.
+     */
+    chat: ({ text, profile, sessionId } = {}) =>
+      request('/hermes/chat', { method: 'POST', payload: { text, profile, sessionId } }),
   };
 }

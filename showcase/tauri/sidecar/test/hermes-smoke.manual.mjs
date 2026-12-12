@@ -63,6 +63,40 @@ child.stdin.write(JSON.stringify({ type: 'hermes_console', view: 'sessions', lim
 child.stdin.write(JSON.stringify({ type: 'lan_control', action: 'status' }) + '\n');
 
 const outcome = await done;
+
+// Opt-in real-model chat round-trip (JARVIS_SMOKE_CHAT=1): one tiny message through the console
+// protocol. The agent may take minutes, so the deadline is generous and the reply is asserted to
+// be a non-empty string carrying a session id.
+let chatMsg = null;
+let chatOutcome = 'skipped';
+if (process.env.JARVIS_SMOKE_CHAT === '1' && outcome === 'ok') {
+  child.stdin.write(
+    JSON.stringify({
+      type: 'hermes_console',
+      view: 'chatSend',
+      profile: 'edith',
+      text: 'Connectivity test from the Jarvis console smoke: reply with exactly one word: pong',
+    }) + '\n',
+  );
+  chatOutcome = await new Promise((resolve) => {
+    // Worst case: the run budget (300 s) + the process-timeout margin (60 s) + CLI overhead.
+    const deadline = setTimeout(() => resolve('timeout'), 450_000);
+    const timer = setInterval(() => {
+      if (hermesView('chatSend')) {
+        clearTimeout(deadline);
+        clearInterval(timer);
+        resolve('ok');
+      }
+    }, 500);
+    child.on('exit', () => {
+      clearTimeout(deadline);
+      clearInterval(timer);
+      resolve('exit');
+    });
+  });
+  chatMsg = hermesView('chatSend');
+}
+
 child.kill();
 fs.rmSync(dataDir, { recursive: true, force: true });
 
@@ -92,6 +126,15 @@ else if (
   lanMsg.hasToken !== false
 )
   problems.push(`unexpected lan status: ${JSON.stringify(lanMsg).slice(0, 200)}`);
+if (process.env.JARVIS_SMOKE_CHAT === '1') {
+  if (chatOutcome !== 'ok') problems.push(`chat round-trip did not answer (${chatOutcome})`);
+  else if (chatMsg.error)
+    problems.push(`chat reply was an error state: ${chatMsg.error.code}: ${chatMsg.error.message}`);
+  else if (typeof chatMsg.reply !== 'string' || chatMsg.reply.trim() === '')
+    problems.push('chat reply was empty');
+  else if (typeof chatMsg.sessionId !== 'string' || chatMsg.sessionId === '')
+    problems.push('chat reply carried no session id');
+}
 
 if (problems.length) {
   console.error(`hermes console smoke: FAILED\n- ${problems.join('\n- ')}`);
@@ -103,6 +146,12 @@ const detail = hermesMsg.error
 const sessDetail = sessionsMsg.error
   ? `sessions error ${sessionsMsg.error.code}`
   : `${sessionsMsg.sessions.length} sessions merged across profiles`;
+const chatDetail =
+  process.env.JARVIS_SMOKE_CHAT !== '1'
+    ? 'chat skipped (JARVIS_SMOKE_CHAT=1 to include)'
+    : chatMsg?.error
+      ? `chat error ${chatMsg.error.code}`
+      : `chat round-trip ok ("${(chatMsg?.reply ?? '').slice(0, 40)}")`;
 console.log(
-  `hermes console smoke: passed (sidekick answered; ${detail}; ${sessDetail}; lan status off)`,
+  `hermes console smoke: passed (sidekick answered; ${detail}; ${sessDetail}; lan status off; ${chatDetail})`,
 );
