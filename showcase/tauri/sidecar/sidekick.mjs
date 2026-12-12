@@ -2402,7 +2402,9 @@ async function learnFacts(facts) {
 // s: a Classic session, or a Live call's { id: 'live', messages } (livecall's onEnd). One pass at a time
 // (memoryQueue): a Live call's and a Classic conversation's never forget or add the same fact twice.
 const memoryQueue = oneAtATime();
+/** Runs one memory pass for a session, queued so only one runs at a time. */
 const memoryPass = (s, why) => memoryQueue(() => memoryPassNow(s, why));
+/** Does the memory pass now: pulls facts from the transcript and saves them. */
 async function memoryPassNow(s, why) {
   const messages = s.messages.filter((m) => !isSummary(m));
   if (!config.model || !transcript(messages, userName, stripNote).trim()) return [];
@@ -2441,18 +2443,20 @@ async function memoryPassNow(s, why) {
 // A request that took 5+ tools and worked may teach a skill (brain.mjs). It waits for their next message (or a few
 // quiet minutes): if that says it was wrong, nothing is learned. Kept skills show in the panel's Recent list.
 let pendingLearn = null;
+/** Queues a skill pass for a request that used several tools, to run after a quiet wait. */
 function queueLearn(messages, used) {
   dropLearn();
   pendingLearn = { messages, used, timer: setTimeout(() => runLearn('quiet'), 3 * 60_000) };
   pendingLearn.timer.unref?.();
 }
+/** Cancels the pending skill pass, if one is queued. */
 function dropLearn() {
   if (pendingLearn) {
     clearTimeout(pendingLearn.timer);
     pendingLearn = null;
   }
 }
-// Their next message arrived: learn from the last request unless it says that one went wrong.
+/** Their next message arrived: learn from the last request unless it says that one went wrong. */
 function nextMessageLearn(words) {
   if (!pendingLearn || !words) return;
   if (soundsWrong(words)) {
@@ -2462,6 +2466,7 @@ function nextMessageLearn(words) {
   }
   runLearn('next');
 }
+/** Runs the queued skill pass, saving any skill it parses from the request. */
 async function runLearn(why) {
   const p = pendingLearn;
   dropLearn();
@@ -2515,6 +2520,7 @@ const toolNames = new Map(); // tool call id → tool name (tool_call_end doesn'
 // Activity log: ~/Jarvis/Data/logs/YYYY-MM-DD.log, one line per event, kept 7 days. What Sidekick did and how it
 // went (tools, steps, timings, errors), for working out what went wrong. Typed text is reduced to its length.
 const LOG_DIR = path.join(DATA_DIR, 'logs');
+/** Appends one event line to the day's activity log, for working out what went wrong. */
 const logLine = (kind, data) => {
   const now = new Date(),
     day = now.toLocaleDateString('en-CA');
@@ -2528,6 +2534,7 @@ const logLine = (kind, data) => {
 // Every error someone sees is worded by errors.mjs: one short line. The raw error goes to the log (scrubbed) and is
 // kept as the last problem, which Copy details in the guide and the panel puts on the clipboard.
 let lastProblem = null;
+/** Words an error into one short line, logs the raw one and keeps it as the last problem. */
 function problem(area, err, ctx = {}) {
   const p = explain(area, err, ctx);
   lastProblem = { area, code: p.code, text: p.text, raw: p.raw, at: Date.now() };
@@ -2535,11 +2542,12 @@ function problem(area, err, ctx = {}) {
   panel();
   return p;
 }
-// A spoken bubble has room to say where the fix is.
+/** A spoken bubble has room to say where the fix is. */
 const aloud = (p) => (p.where === 'model' ? `${p.text} Open the Model page in ${PANEL}.` : p.text);
+/** The problem's code and copy fields, to attach to a panel or guide message. */
 const linked = (p) => ({ code: p.code, copy: p.copy });
 const OS_LINE = `${MAC ? `macOS ${macVersion}` : LINUX ? distro || 'Linux' : `${os.type()} ${os.release()}`} (${process.platform} ${os.arch()})`;
-// from: 'panel' or the setup guide, whichever asked; it hears how the copy went.
+/** from: 'panel' or the setup guide, whichever asked; it hears how the copy went. */
 async function copyProblem(from) {
   const ok =
     !!lastProblem &&
@@ -2553,6 +2561,7 @@ async function copyProblem(from) {
   });
 }
 
+/** Deletes activity log files older than seven days. */
 async function pruneLogs() {
   const cutoff = Date.now() - 7 * 864e5;
   for (const f of await fs.readdir(LOG_DIR).catch(() => [])) {
@@ -2582,6 +2591,7 @@ process.on('uncaughtException', (e, origin) => {
 // One line per request in ~/Jarvis/Data/usage.jsonl: token counts and timings only, never what was said.
 const USAGE_FILE = path.join(DATA_DIR, 'usage.jsonl');
 const usageToday = { day: '', requests: 0, tokens: 0 };
+/** Appends one request's token and timing counts to the usage log. */
 function logUsage(rec) {
   const day = new Date().toDateString();
   if (usageToday.day !== day) Object.assign(usageToday, { day, requests: 0, tokens: 0 });
@@ -2590,7 +2600,7 @@ function logUsage(rec) {
   fs.appendFile(USAGE_FILE, JSON.stringify(rec) + '\n', { mode: 0o600 }).catch(() => {});
   menu();
 }
-// usage.jsonl only grows: past ~512 KB keep the last 90 days, rewritten atomically.
+/** usage.jsonl only grows: past ~512 KB keep the last 90 days, rewritten atomically. */
 async function pruneUsage() {
   try {
     if ((await fs.stat(USAGE_FILE)).size < 512 * 1024) return;
@@ -2609,7 +2619,7 @@ async function pruneUsage() {
 }
 let lastReply = '',
   lastFailed = false;
-// The agent for the next request, made or rebuilt if needed: null when ready, else what to tell the user.
+/** The agent for the next request, made or rebuilt if needed: null when ready, else what to tell the user. */
 async function readyAgent() {
   await resumed;
   await voiceKeysLoaded;
@@ -2663,8 +2673,10 @@ async function readyAgent() {
   }
   return null;
 }
-// About to be asked (talk keys down, the ask bubble open): Claude Code starts now instead of after the words
-// arrive. Queued like a request, so it never swaps the agent under one that's running.
+/**
+ * About to be asked (talk keys down, the ask bubble open): Claude Code starts now instead of after the words
+ * arrive. Queued like a request, so it never swaps the agent under one that's running.
+ */
 function warmUp() {
   running = running
     .then(async () => {
@@ -2674,8 +2686,10 @@ function warmUp() {
 }
 // The front window, looked up when the talk keys are let go: the words take a moment more to arrive.
 let frontSoon = null;
-// The front window for a request, waited for at most 150 ms: a slow helper never holds the request up (it goes
-// without front-window info instead).
+/**
+ * The front window for a request, waited for at most 150 ms: a slow helper never holds the request up (it goes
+ * without front-window info instead).
+ */
 const frontWithin = (p) =>
   new Promise((done) => {
     const t = setTimeout(() => done(''), 150);
@@ -2696,6 +2710,7 @@ let autoTurn = null;
 // typed out and said (reply_said), so Jarvis can't wake itself. Let go after a while in case that never comes.
 let wakeHeld = false,
   wakeHoldTimer = null;
+/** Holds the wake word off while a reply runs, letting go after a while in case it never finishes. */
 function holdWake(on) {
   clearTimeout(wakeHoldTimer);
   wakeHoldTimer = null;
@@ -2704,7 +2719,9 @@ function holdWake(on) {
   wakeHeld = on;
   if (WAKE_OK) send({ type: 'wake_hold', on });
 }
+/** The configured number of seconds to wait for speech after a listen. */
 const listenSecs = () => listenWait(config.listenSecs);
+/** Whether auto-listen is on: voice ready, configured, and not in the intro. */
 const autoListenOn = () =>
   VOICE_OK && !!config.voice && !!config.autoListen && voiceReady() && !intro;
 // The agents' news waits for a quiet moment (desk.tick): nothing running or queued, not listening, the last reply
@@ -2737,8 +2754,10 @@ const desk = newsDesk({
   signedIn: () => signedIn.size > 0 && [...signedIn.values()].some(Boolean),
 });
 const stir = desk.stir;
-// Live mode (livecall.mjs): a tap of the talk chord opens a Gemini Live call with this same prompt and these same
-// tools; Classic never makes one. The key is the Gemini voice key (or the Model page's Gemini key).
+/**
+ * Live mode (livecall.mjs): a tap of the talk chord opens a Gemini Live call with this same prompt and these same
+ * tools; Classic never makes one. The key is the Gemini voice key (or the Model page's Gemini key).
+ */
 const liveSystem = () => {
   const l = livePrompt('', { live: true });
   return `${system()}\n\n${l.turn}\n${l.memory}`;
@@ -2769,8 +2788,10 @@ const liveCall = createLiveCall({
   onEnd: (messages, why) => memoryPass({ id: 'live', messages }, `live_${why}`),
 });
 // news: the agent ids this system turn passes on.
+/** Whether snooze-listen is on: voice ready, configured, and not in the intro. */
 const snoozeListenOn = () =>
   VOICE_OK && !!config.voice && !!config.snoozeListen && voiceReady() && !intro;
+/** Sends one message to the agent and streams the reply, handling voice, images and news. */
 async function prompt(
   text,
   image = null,
@@ -2813,6 +2834,7 @@ async function prompt(
   turnImage = image;
   ui({ kind: 'agent', e: { type: 'start', ...(agentish ? { agentish: true } : {}) } });
   let hatching = agentish;
+  /** Stops the agents' corner from hatching once the brief is under way. */
   const hatchOff = () => {
     if (hatching) {
       hatching = false;
@@ -2834,6 +2856,7 @@ async function prompt(
     // released at a sentence end, since "On it, checking Paris." is a whole sentence; past 40 characters it's an answer.
     let beatText = voice ? '' : null,
       trimNext = false;
+    /** Shows a slice of the reply on screen, trimming a leading space after a dropped beat. */
     const showText = (text) => {
       if (trimNext) {
         text = text.replace(/^\s+/, '');
@@ -2842,6 +2865,7 @@ async function prompt(
       }
       ui({ kind: 'agent', e: { type: 'text', text } });
     };
+    /** Releases the held pre-tool beat, showing it or dropping it before the next text. */
     const releaseBeat = (drop) => {
       if (beatText == null) return;
       const t = beatText;
@@ -2934,6 +2958,7 @@ async function prompt(
     lastInput = null;
     let fresh = false; // the reply that matters is the last turn's text (after any tool calls)
     let writing = null; // the beat timer while a tool call is being written
+    /** Clears the beat timer used while a tool call is being written. */
     const doneWriting = () => {
       clearTimeout(writing);
       writing = null;
@@ -2944,6 +2969,7 @@ async function prompt(
     // the reply); otherwise they show as usual. Once any agent launches, the rest of the request's words are dropped.
     let hold = agentish ? '' : null,
       launched = false;
+    /** Releases the held words of an agent request once it is clear whether an agent launched. */
     const release = () => {
       if (hold == null) return;
       const h = hold;
@@ -2955,7 +2981,7 @@ async function prompt(
         fresh = false;
       }
     };
-    // A heading ThoughtFilter held to the end of a model turn turned out to be the answer: it goes out as text would.
+    /** A heading ThoughtFilter held to the end of a model turn turned out to be the answer: it goes out as text would. */
     const heldThought = () => {
       const t = echo.push(thoughts.flush());
       if (!t || launched) return;
@@ -3267,6 +3293,7 @@ async function prompt(
   }
 }
 const STALL_MS = 120_000;
+/** The line said when the AI stops answering for two minutes and the request is given up on. */
 const stallMessage = () =>
   `${PROVIDER_LABELS[config.provider] ?? 'The AI'} stopped answering for two minutes, so I gave up on that one. Ask me again?`;
 
@@ -3274,10 +3301,12 @@ const stallMessage = () =>
 let askSeq = 0;
 const pending = new Map();
 let askQueued = null;
+/** Asks the user a question in the overlay's input bubble, one at a time. */
 function ask(opts, signal) {
   askQueued ??= oneYesNoAtATime(showAsk);
   return askQueued(opts, signal);
 }
+/** Shows one question in the input bubble and resolves with the answer when it returns. */
 function showAsk(opts, signal) {
   const id = `a${++askSeq}`;
   const to = onboarding ? ob : ui;
@@ -3307,6 +3336,7 @@ let loggingIn = null,
   loginStatus = '',
   loginSeq = 0,
   loginRun = null;
+/** Cancels the sign-in in progress (or a given one), stopping it and clearing the menu. */
 function cancelLogin(id) {
   if (!loginRun || (id != null && loginRun.id !== id)) return;
   loginRun.controller.abort();
@@ -3315,6 +3345,7 @@ function cancelLogin(id) {
   loginStatus = '';
   menu();
 }
+/** Runs the browser sign-in flow for a provider, reporting progress and storing credentials. */
 async function oauthLogin(provider, id = `l${++loginSeq}`) {
   cancelLogin();
   const run = { id, provider, controller: new AbortController() };
@@ -3322,7 +3353,9 @@ async function oauthLogin(provider, id = `l${++loginSeq}`) {
   loggingIn = provider;
   loginStatus = '';
   menu();
+  /** True while this sign-in run is still the current one. */
   const live = () => loginRun === run;
+  /** Sends a sign-in progress message to the setup guide while the run is still live. */
   const tell = (msg) => {
     if (live() && onboarding) ob({ kind: 'login', provider, id, ...msg });
   };
@@ -3403,7 +3436,7 @@ async function oauthLogin(provider, id = `l${++loginSeq}`) {
   }
 }
 
-// `id`: a provider, or one kind of its key ('kimi-code' vs 'moonshot', as keyKinds lists them).
+/** `id`: a provider, or one kind of its key ('kimi-code' vs 'moonshot', as keyKinds lists them). */
 async function apiKeyLogin(id, given) {
   const provider = storageKeyProvider(id);
   const meta = AUTH_PROVIDERS.find((p) => p.value === provider);
@@ -3440,7 +3473,7 @@ async function apiKeyLogin(id, given) {
   } else say(`Got it. ${PROVIDER_LABELS[provider]} is connected.`, 'happy');
 }
 
-// Removes a provider from Jarvis: its sign-in and every kind of key it has saved (or Ollama's connection).
+/** Removes a provider from Jarvis: its sign-in and every kind of key it has saved (or Ollama's connection). */
 async function signOut(provider) {
   if (!MENU_PROVIDERS.includes(provider)) return;
   const label = PROVIDER_LABELS[provider] ?? provider;
@@ -3483,6 +3516,7 @@ async function signOut(provider) {
   panelNote(`${label} is removed.`);
 }
 
+/** Opens a URL in the platform's default browser or handler. */
 function openUrl(url) {
   if (process.platform === 'win32') return void winOpen(url);
   const [cmd, args] = process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
@@ -3490,7 +3524,7 @@ function openUrl(url) {
 }
 
 // ---------- replies: text only, or voice and text ----------
-// A new look brings its voice: it greets you in it (its "One sec." beats are made again).
+/** A new look brings its voice: it greets you in it (its "One sec." beats are made again). */
 function setLook(l) {
   if (!LOOKS.some(([id]) => id === l)) return;
   const changed = l !== config.look;
@@ -3513,6 +3547,7 @@ function setLook(l) {
   }
 }
 
+/** Switches replies between text-only and voice, starting or stopping speech to match. */
 async function setReplies(mode) {
   await voiceKeysLoaded;
   if (mode === 'voice' && !speech.on) return voiceKeyLogin({ thenVoice: true });
@@ -3531,7 +3566,7 @@ async function setReplies(mode) {
   else say('Text only from now on.', 'happy');
 }
 
-// A line from the app itself (not the model), shown and spoken.
+/** A line from the app itself (not the model), shown and spoken. */
 function speakLine(text, mood = 'happy') {
   say(text, mood);
   const v = config.replies === 'voice' ? speech.start() : null;
@@ -3542,7 +3577,7 @@ function speakLine(text, mood = 'happy') {
   }
 }
 
-// Fish Audio or Gemini. One without a key yet speaks once it has one (the panel and the guide ask for it).
+/** Fish Audio or Gemini. One without a key yet speaks once it has one (the panel and the guide ask for it). */
 async function setTts(id) {
   if (!TTS[id] || id === tts().id) return;
   await voiceKeysLoaded;
@@ -3560,7 +3595,7 @@ async function setTts(id) {
   if (VOICE_ON()) speakLine('This is how I sound.');
 }
 
-// VoiceStudio checked now; when it isn't ready, the reason is said (and shown where it was asked from).
+/** VoiceStudio checked now; when it isn't ready, the reason is said (and shown where it was asked from). */
 async function studioReady() {
   const s = await speech.checkLocal();
   menu();
@@ -3570,7 +3605,7 @@ async function studioReady() {
   panelNote(s.message, true);
   return false;
 }
-// 'default': the engine's own voice. Otherwise a saved VoiceStudio voice id; once the list is known, only those.
+/** 'default': the engine's own voice. Otherwise a saved VoiceStudio voice id; once the list is known, only those. */
 function setStudioVoice(id) {
   const known = speech.local?.voices;
   if (id === 'default') id = null;
@@ -3589,7 +3624,7 @@ function setStudioVoice(id) {
   if (onboarding) obState();
   if (tts().local && VOICE_ON()) speakLine('This is my new voice.');
 }
-// VoiceStudio for the Voice page and the guide: checked yet, ready or why not, its engine, and the voices saved there.
+/** VoiceStudio for the Voice page and the guide: checked yet, ready or why not, its engine, and the voices saved there. */
 const studioState = () => {
   const l = speech.local;
   if (!l) return { checking: true, voice: speech.localVoice };
@@ -3603,6 +3638,7 @@ const studioState = () => {
   };
 };
 
+/** Sets the Gemini voice for the current look and previews it when that voice is active. */
 function setGeminiVoice(v) {
   if (!GEMINI_VOICES.some((x) => x.id === v) || v === geminiVoice()) return;
   config.geminiVoices = { ...config.geminiVoices, [config.look]: v };
@@ -3613,6 +3649,7 @@ function setGeminiVoice(v) {
   if (tts().id === 'gemini' && VOICE_ON()) speakLine('This is how I sound.');
 }
 
+/** Removes a voice service's saved API key and falls back to text or the shared key. */
 async function removeVoiceKey(id = tts().id) {
   const t = TTS[id];
   if (!t) return;
@@ -3650,6 +3687,7 @@ async function removeVoiceKey(id = tts().id) {
 // A key for Fish Audio or Gemini: checked, saved, and that service is then the one that speaks.
 // note(text, bad, problem): typed into the panel or the setup guide, so how it went shows there too, next to the field.
 const KEY_STORE = MAC ? 'Keychain' : LINUX ? 'keyring' : '';
+/** Adds and checks a Fish Audio or Gemini API key, saves it, and makes that service speak. */
 async function voiceKeyLogin({
   provider = tts().id,
   thenVoice = false,
@@ -3733,6 +3771,7 @@ async function voiceKeyLogin({
 // Open at Login (Rust: login_item()). On by default the first time an installed copy runs; after that the
 // real setting wins, so switching it off in System Settings or Task Manager sticks.
 const login = { supported: false, on: false, asked: false };
+/** Applies the Open-at-Login status from the shell and defaults it on for a first run. */
 function onLoginStatus(m) {
   login.supported = !!m.supported;
   login.on = !!m.on;
@@ -3753,6 +3792,7 @@ function onLoginStatus(m) {
   menu();
   if (onboarding) obState();
 }
+/** Asks the shell to turn Open at Login on or off. */
 function setLogin(on) {
   login.asked = true;
   send({ type: 'login_item', on });
@@ -3770,6 +3810,7 @@ const update = {
   page: false,
   done: null,
 };
+/** Asks the shell to check the signed update feed, reporting progress for a manual check. */
 function checkUpdates(manual = false) {
   update.manual = manual;
   if (manual) {
@@ -3779,12 +3820,14 @@ function checkUpdates(manual = false) {
   }
   send({ type: 'update', install: false });
 }
+/** Asks the shell to install the pending update and restart. */
 function installUpdate() {
   if (update.installing) return;
   update.installing = true;
   menu();
   send({ type: 'update', install: true });
 }
+/** Logs and announces each update status the shell reports, from checking to installed. */
 function onUpdateStatus(m) {
   logLine('update_status', {
     state: String(m.state ?? ''),
@@ -3862,12 +3905,15 @@ function onUpdateStatus(m) {
 // ---------- focus mode (focus.mjs) ----------
 // A timed block: every CHECK_MS it looks at the window in front (app, title, address; never kept or logged) and, when
 // they stay on something from their distraction list, asks the model for a playful nudge. Ends by itself.
+/** The apps or sites that drift them off a focus block trigger a nudge (the default list if none set). */
 const distractionList = () => config.distractions ?? DEFAULT_DISTRACTIONS;
+/** A prompt line describing the running focus block: minutes left, task and drifts. */
 function focusLine() {
   if (!focusBlock) return '';
   const left = Math.max(0, Math.round((focusBlock.until - Date.now()) / 60_000));
   return `- Focus block running${focusBlock.task ? ` (on: ${focusBlock.task})` : ''}: ${left} min left, until ${new Date(focusBlock.until).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}; drifted ${focusBlock.drifts} time${focusBlock.drifts === 1 ? '' : 's'} so far. Help them stay on it.\n`;
 }
+/** Starts a focus block for the given minutes and task, and begins checking for drift. */
 function startFocus(minutes, task) {
   focusBlock = startBlock(minutes, task);
   clearInterval(focusTimer);
@@ -3877,6 +3923,7 @@ function startFocus(minutes, task) {
   menu();
   return `Focus block started: ${focusBlock.minutes} minutes, until ${fmtWhen(focusBlock.until)}. I'll check in if they drift to: ${distractionList().slice(0, 8).join(', ')}${distractionList().length > 8 ? ' and more' : ''}.`;
 }
+/** Ends the running focus block, clears its timer and reports how it went. */
 function stopFocus(byPanel = false) {
   if (!focusBlock) return 'No focus block is running.';
   const b = focusBlock;
@@ -3889,6 +3936,7 @@ function stopFocus(byPanel = false) {
   if (byPanel) say('Focus block ended. Nice work.', 'happy');
   return `Focus block ended after ${Math.round((Date.now() - b.startedAt) / 60_000)} minutes, with ${b.drifts} drift${b.drifts === 1 ? '' : 's'}.`;
 }
+/** Checks the front window each tick: nudges on drift, and ends the block when time is up. */
 async function focusTick() {
   const b = focusBlock;
   if (!b) return;
@@ -3917,11 +3965,13 @@ async function focusTick() {
 // With a sync folder set: a pass every minute, and a few seconds after a change here. A pass merges the other
 // computers' files into memory (only if nothing changed here meanwhile) and writes this computer's file.
 const SYNC_STATE = path.join(STORE_DIR, 'sync-state.json');
+/** Schedules a memory-sync pass a few seconds after a local change (if a sync folder is set). */
 function syncSoon() {
   if (!config.syncDir) return;
   clearTimeout(syncSoonTimer);
   syncSoonTimer = setTimeout(() => syncPass().catch(() => {}), 4000);
 }
+/** Merges the other computers' synced memory into this one's and writes this computer's file back. */
 async function syncPass() {
   if (!config.syncDir || syncing) return syncing;
   syncing = (async () => {
@@ -4018,6 +4068,7 @@ if (config.syncDir) setTimeout(() => syncPass(), 5000);
 // window's bounds go to the overlay every few seconds (from the hands helper; nothing kept or logged). Not on Linux.
 let gameTicking = false;
 const WIN = process.platform === 'win32';
+/** Sends the front window's bounds to the overlay so game mode can move Jarvis to the edge. */
 async function gameModeTick() {
   if (gameTicking) return;
   gameTicking = true;
@@ -4033,6 +4084,7 @@ if (HANDS_OK) setInterval(() => gameModeTick().catch(() => {}), WIN ? 3000 : 30_
 // ---------- the list on screen ----------
 // Today / Later, drawn by the overlay next to Sidekick. seconds: how long it stays up (0 = just update it if it's open).
 // flash: the item that just changed, so the overlay can animate it.
+/** Formats a time for the list: yesterday, today's clock time, a weekday, or a date. */
 const shortWhen = (ms, now = Date.now()) => {
   const d = new Date(ms),
     t = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
@@ -4043,9 +4095,11 @@ const shortWhen = (ms, now = Date.now()) => {
     return `${d.toLocaleDateString(undefined, { weekday: 'short' })} ${t}`;
   return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 };
+/** Draws the Today and Later list on the overlay beside Sidekick. */
 function showList({ seconds = 0, flash = null, toggle = false } = {}) {
   const now = Date.now(),
     L = listItems(now);
+  /** Shapes one list item for the overlay: id, text, done, overdue and when. */
   const fmt = (i) => ({
     id: i.id,
     text: i.text,
@@ -4055,6 +4109,7 @@ function showList({ seconds = 0, flash = null, toggle = false } = {}) {
   });
   ui({ kind: 'list', today: L.today.map(fmt), later: L.later.map(fmt), seconds, flash, toggle });
 }
+/** Marks a list item done or open again, then refreshes the menu and list. */
 async function toggleItem(id) {
   const c = listItems()
     .today.concat(listItems().later)
@@ -4065,7 +4120,7 @@ async function toggleItem(id) {
   scheduleReminders();
   showList({ flash: id, seconds: 4 });
 }
-// Finished items stay struck through for the rest of the day; at midnight they're deleted.
+/** Finished items stay struck through for the rest of the day; at midnight they're deleted. */
 async function midnightClean() {
   const n = await clearFinished().catch(() => 0);
   if (n) {
@@ -4081,6 +4136,7 @@ async function midnightClean() {
 
 // ---------- menu ----------
 // ---------- diagnostics: one .log file to send when something goes wrong (diagnostics.mjs) ----------
+/** Asks the app shell for its diagnostics info, giving up after 15 seconds. */
 const askShell = () =>
   new Promise((resolve) => {
     const timer = setTimeout(() => {
@@ -4094,6 +4150,7 @@ const askShell = () =>
     send({ type: 'diagnostics' });
   });
 
+/** Collects logs, system and permission info into one diagnostics file to send. */
 async function saveDiagnostics() {
   if (diagnosing) return;
   diagnosing = true;
@@ -4203,7 +4260,7 @@ async function saveDiagnostics() {
   }
 }
 
-// The right-click menu: the basics. Everything else (memory, model, settings, updates) is in the panel.
+/** The right-click menu: the basics. Everything else (memory, model, settings, updates) is in the panel. */
 function menu() {
   const current = getModel(config.model);
   const status = busy
@@ -4249,6 +4306,7 @@ function menu() {
 let panelOpen = false,
   panelQueued = false,
   panelAt = 0;
+/** Sends the panel its current state, throttled to one refresh per tick while it's open. */
 function panel() {
   if (!panelOpen || panelQueued) return;
   panelQueued = true;
@@ -4262,14 +4320,16 @@ function panel() {
 }
 // Opens the panel on a page (the one-time tab rides on its next state).
 let panelTab = null;
+/** Opens the panel on the given page, showing it and refreshing if it is already open. */
 function openPanel(tab) {
   panelTab = tab;
   send({ type: 'panel_show' });
   if (panelOpen) panel();
 }
+/** Sends a note line (optionally an error) to the panel while it's open. */
 const panelNote = (text, bad = false, p = null) =>
   panelOpen && send({ type: 'panel', msg: { kind: 'note', text, bad, ...(p ? linked(p) : {}) } });
-// The Second brain page: what's saved, the locations in use (found in root where unset) and what's in them.
+/** The Second brain page: what's saved, the locations in use (found in root where unset) and what's in them. */
 function brainState() {
   const saved = migrateBrain(config.secondBrain),
     using = brain();
@@ -4282,12 +4342,15 @@ function brainState() {
     name: BRAIN_NAME,
   };
 }
-// The page's messages: check (the status of each location typed, and what root holds), save (an existing folder,
-// with any location chosen by hand) and create (a new one: folders and starter files, never over a file).
+/**
+ * The page's messages: check (the status of each location typed, and what root holds), save (an existing folder,
+ * with any location chosen by hand) and create (a new one: folders and starter files, never over a file).
+ */
 function onSecondBrain(m) {
   const form = Object.fromEntries(
     BRAIN_KEYS.map((k) => [k, String(m.form?.[k] ?? '').slice(0, 1000)]),
   );
+  /** Sends a Second-brain page message back to the panel. */
   const reply = (msg) => send({ type: 'panel', msg: { kind: 'brain', seq: m.seq ?? 0, ...msg } });
   if (m.op === 'check')
     return reply({ op: 'check', ...checkForm(form, HOME, { create: m.mode === 'create' }) });
@@ -4325,6 +4388,7 @@ function onSecondBrain(m) {
     );
   }
 }
+/** Builds the whole state the panel shows: version, platform, status, model, memory and settings. */
 function panelState() {
   const current = getModel(config.model);
   const doing = activity.doing();
@@ -4616,11 +4680,15 @@ const SPEECH_LANGS = [
   'zh-CN',
   'hi-IN',
 ];
+/** The speech language to recognise, or 'auto' to follow the Mac's language list. */
 const speechLangId = () => (SPEECH_LANGS.includes(config.speechLang) ? config.speechLang : 'auto');
 let langInfo = null; // what the voice helper settled on for it: { id, engine, online }
-// Live mode on the Mac runs the helper even with Classic talking off: a call needs its chord and its mic, not the
-// speech model (in Live the helper has no takes; its wake word opens a call, live_wake).
+/**
+ * Live mode on the Mac runs the helper even with Classic talking off: a call needs its chord and its mic, not the
+ * speech model (in Live the helper has no takes; its wake word opens a call, live_wake).
+ */
 const liveTalk = () => MAC && voiceModeOf(config) === 'live';
+/** Tells the voice helper its settings (listening, wake word, language, Live) and the pill's state. */
 const voiceConfig = () => {
   send({
     type: 'voice_config',
@@ -4640,6 +4708,7 @@ const voiceConfig = () => {
 // Progress goes to the setup guide often and to the tray menu now and then.
 let modelShownAt = 0,
   modelMenuAt = 0;
+/** Reports voice-model download progress to the setup guide and tray menu, throttled. */
 function modelUpdate(force) {
   const now = Date.now();
   if (!force && now - modelShownAt < 300) return;
@@ -4651,6 +4720,7 @@ function modelUpdate(force) {
     menu();
   }
 }
+/** Downloads the on-device voice model once, tracking progress and reporting errors. */
 async function getVoiceModel() {
   if (!NEEDS_MODEL || voiceReady() || voiceModel.status === 'downloading') return;
   Object.assign(voiceModel, { status: 'downloading', error: null });
@@ -4686,6 +4756,7 @@ async function getVoiceModel() {
   }
   modelUpdate(true);
 }
+/** Starts the voice-model download, or reports its progress if one is running. */
 const startVoiceDownload = () => {
   if (voiceModel.status === 'downloading')
     return say(
@@ -4701,7 +4772,9 @@ const startVoiceDownload = () => {
 const PRIVACY = { microphone: 'Privacy_Microphone', speech: 'Privacy_SpeechRecognition' };
 // The mics the voice helper last listed (asked whenever the panel opens), and the pick sent to it ('' is automatic).
 let mics = { list: [], auto: '' };
+/** Sends the chosen microphone (or automatic) to the voice helper. */
 const micPick = () => send({ type: 'voice_mic', id: config.mic ?? '' });
+/** Handles the voice helper's reports: listening state, spoken words, mics, language and errors. */
 function onVoice(m) {
   if (m.type === 'voice_state') {
     voiceBusy = m.state === 'listening' || m.state === 'processing';
@@ -4788,9 +4861,10 @@ function onVoice(m) {
   }
 }
 
+/** Asks the shell to show Sidekick's overlay. */
 const overlays = () => send({ type: 'overlays', ids: ['sidekick'] });
 
-// What a second launch asked for (jarvis --list | --talk | --ask).
+/** What a second launch asked for (jarvis --list | --talk | --ask). */
 async function onCli(action) {
   logLine('cli', { action });
   if (action === 'list') return showList({ seconds: 20, toggle: true });
@@ -4805,6 +4879,7 @@ async function onCli(action) {
 // Things only the shell can do, asked for with an id and answered with the same id (screenshot_done, clipboard_done).
 const shellCalls = new Map();
 let shellId = 0;
+/** Asks the shell to do something only it can, waiting for the answer that carries the same id. */
 function shellCall(msg, timeout = 90_000) {
   const id = ++shellId;
   return new Promise((resolve) => {
@@ -4819,6 +4894,7 @@ function shellCall(msg, timeout = 90_000) {
     send({ ...msg, id });
   });
 }
+/** Resolves a waiting shell call with the answer the shell sent for its id. */
 function shellAnswer(m) {
   const done = shellCalls.get(m.id);
   if (done) {
@@ -4831,10 +4907,12 @@ function shellAnswer(m) {
 // jarvis --ask, or a tap of the typing shortcut. That tap opens it, or closes it when it's open, and what's sent
 // from it interrupts a reply that's still running, as talking over it does.
 let barAsk = null;
+/** Opens the type-to-ask bar beside the cursor and sends what is typed, interrupting a running reply. */
 async function typeToAsk({ interrupt = false, value = '' } = {}) {
   warmUp();
   if (VOICE_ON()) speech.prewarm(); // the reply may be spoken: its socket opens while they type
   frontSoon = { at: Date.now(), p: whereNow() }; // and the front window, as for talking
+  /** A controller for the ask-bar, kept in barAsk so another tap can cancel it. */
   const ctl = (barAsk = new AbortController());
   const text = await ask(
     { placeholder: 'Ask me anything…', bar: true, ...(value ? { value } : {}) },
@@ -4843,6 +4921,7 @@ async function typeToAsk({ interrupt = false, value = '' } = {}) {
   if (barAsk === ctl) barAsk = null;
   if (text?.trim()) enqueue(text.trim(), { interrupt });
 }
+/** Handles a tap of the type-to-ask shortcut: opens the ask bar, or closes it if open. */
 function onWriteTap() {
   if (onboarding) return;
   logLine('write_tap', { open: !!barAsk });
@@ -4850,7 +4929,7 @@ function onWriteTap() {
   else typeToAsk({ interrupt: true }).catch((e) => console.error('ask', e));
 }
 
-// The voice mode, from Settings or the Live error card's Switch to Classic. A switch hangs up an open call.
+/** The voice mode, from Settings or the Live error card's Switch to Classic. A switch hangs up an open call. */
 function switchVoiceMode(mode) {
   const was = voiceModeOf(config);
   if (!setVoiceMode(config, mode)) return;
@@ -4860,6 +4939,7 @@ function switchVoiceMode(mode) {
   menu();
 }
 
+/** Runs a tray or menu action: show, ask, stop, new chat, forget, panel, quit and the list items. */
 async function onMenu(id, via) {
   if (id === 'show') ui({ kind: 'summon', show: true });
   else if (id === 'ask') await typeToAsk();
@@ -5343,6 +5423,7 @@ async function onMenu(id, via) {
 // ---------- area snap (⌃⌥A) ----------
 // The next question (typed in the bubble, or spoken with the talk keys) is sent with the picture.
 let snap = null;
+/** Captures a circled screen area and sends it with the next question, or into an open Live call. */
 async function areaSnap() {
   if (!SNAP_OK || snapping) return;
   snapping = true;
@@ -5370,8 +5451,10 @@ async function areaSnap() {
   }
 }
 let snapping = false;
-// Snap, then just talk: start listening straight away (hands-free, ends when you pause). Whatever is heard goes out
-// with the picture (onSpoken's takeSnap). If nothing is said in 12 s, ask by typing instead (areaask.mjs).
+/**
+ * Snap, then just talk: start listening straight away (hands-free, ends when you pause). Whatever is heard goes out
+ * with the picture (onSpoken's takeSnap). If nothing is said in 12 s, ask by typing instead (areaask.mjs).
+ */
 const askAboutSnap = () =>
   listenThenAsk({
     pending: () => snap,
@@ -5383,8 +5466,10 @@ const askAboutSnap = () =>
     ask,
     enqueue,
   });
-// Classic: a circle drawn with the highlight keys and nothing said by the time they were let go. The circled area
-// waits like a ⌃⌥A snap: the mic keeps listening hands-free for the question, then the "What about this?" field.
+/**
+ * Classic: a circle drawn with the highlight keys and nothing said by the time they were let go. The circled area
+ * waits like a ⌃⌥A snap: the mic keeps listening hands-free for the question, then the "What about this?" field.
+ */
 async function onHighlight(area) {
   const file = area?.file;
   if (typeof file !== 'string' || !file) return;
@@ -5404,7 +5489,7 @@ async function onHighlight(area) {
     fs.unlink(file).catch(() => {});
   }
 }
-// Words said while the talk or highlight keys were held, maybe with an area circled with the highlight keys.
+/** Words said while the talk or highlight keys were held, maybe with an area circled with the highlight keys. */
 async function onSpoken(text, area) {
   if (!area?.file) return enqueue(text, { interrupt: true, image: takeSnap(), byVoice: true });
   try {
@@ -5422,7 +5507,7 @@ async function onSpoken(text, area) {
     enqueue(text, { interrupt: true, image: takeSnap(), byVoice: true });
   }
 }
-// A pending snap goes with the next spoken question, if it comes within two minutes.
+/** A pending snap goes with the next spoken question, if it comes within two minutes. */
 function takeSnap() {
   if (!snap || Date.now() - snap.at > 120_000) {
     snap = null;
@@ -5443,10 +5528,12 @@ function takeSnap() {
 // here). The chat is its own conversation; when it ends, a memory pass over it saves what it learned as facts.
 let introKnown = new Set(); // facts that existed before the chat, so the end can show only what it learned
 let beforeIntro = null; // the conversation the chat interrupted: it carries on afterwards
+/** The facts the getting-to-know-them chat learned (those added since it began). */
 const introFacts = () =>
   listFacts()
     .filter((f) => !introKnown.has(f.id))
     .map((f) => ({ id: f.id, text: f.text }));
+/** Starts the getting-to-know-them chat in its own fresh session. */
 async function startIntro() {
   if (intro) return ob({ kind: 'chat_state', status: 'busy' });
   await refreshAuth();
@@ -5460,9 +5547,11 @@ async function startIntro() {
   await enqueue(openNote(userName, lookName()));
   introTurn();
 }
-// However it ends, the chat's notes and questions don't steer what comes next (what it learned is in memory):
-// the conversation from before it carries on, or a clean one if there wasn't one.
-// Resolves once the memory pass over the chat is done (right away if they never answered).
+/**
+ * However it ends, the chat's notes and questions don't steer what comes next (what it learned is in memory):
+ * the conversation from before it carries on, or a clean one if there wasn't one.
+ * Resolves once the memory pass over the chat is done (right away if they never answered).
+ */
 function endIntro() {
   if (!intro) return Promise.resolve([]);
   const answered = intro.n > 0;
@@ -5474,7 +5563,7 @@ function endIntro() {
   menu();
   return learned;
 }
-// After each reply: the next question, or the end (all answered, they wanted out, or it failed).
+/** After each reply: the next question, or the end (all answered, they wanted out, or it failed). */
 async function introTurn() {
   const me = intro;
   if (!me) return;
@@ -5494,6 +5583,7 @@ async function introTurn() {
   }
   ob({ kind: 'chat_turn', n: me.n, total: QUESTIONS, ...splitTurn(lastReply) });
 }
+/** Answers one getting-to-know-them question with what they typed or said, then moves on. */
 async function introAnswer(text) {
   const me = intro;
   if (!me || !text || busy) return;
@@ -5510,6 +5600,7 @@ async function introAnswer(text) {
 }
 
 // ---------- setup guide ----------
+/** Sends the setup guide everything it shows: platform, keys, model, voice, brain and step state. */
 function obState() {
   const current = getModel(config.model);
   ob({
@@ -5567,9 +5658,12 @@ function obState() {
     },
   });
 }
-// The "Your second brain" step's Continue: make (or fill in) the default one on the Desktop, use a chosen folder as
-// it is (its locations found in it at each chat), or skip (nothing saved). Answered with kind 'brain'.
+/**
+ * The "Your second brain" step's Continue: make (or fill in) the default one on the Desktop, use a chosen folder as
+ * it is (its locations found in it at each chat), or skip (nothing saved). Answered with kind 'brain'.
+ */
 function obBrain(m) {
+  /** Reports the second-brain step's result to the guide and refreshes its state. */
   const done = (r) => {
     ob({ kind: 'brain', ...r });
     obState();
@@ -5610,6 +5704,7 @@ function obBrain(m) {
 // Desktop, Documents and Downloads are protected on macOS. The first read shows the system prompt
 // (one per folder), so it only happens when the user presses Allow; after that, reads just check.
 const FOLDERS = ['Desktop', 'Documents', 'Downloads'];
+/** Reports whether Desktop, Documents and Downloads are readable (macOS prompts on the first read). */
 async function filesStatus(request) {
   if (process.platform !== 'darwin') return Object.fromEntries(FOLDERS.map((f) => [f, 'granted']));
   if (!request && !config.filesAsked) return Object.fromEntries(FOLDERS.map((f) => [f, 'unknown']));
@@ -5630,6 +5725,7 @@ async function filesStatus(request) {
 }
 
 let keysBefore = null;
+/** Handles every message from the setup guide window, from steps to keys to logins. */
 async function onGuide(m) {
   if (m.type === 'ob_hello') {
     onboarding = true;
@@ -5683,6 +5779,7 @@ async function onGuide(m) {
     await speech.checkLocal();
     obState();
   } else if ((m.type === 'ob_fishkey' || m.type === 'ob_geminikey') && typeof m.key === 'string') {
+    /** Sends a voice-key result (or its error) back to the setup guide. */
     const note = (text, bad, p) =>
       ob({ kind: 'fish', ok: !bad, error: bad ? text : null, ...(bad && p ? linked(p) : {}) });
     await voiceKeyLogin({
@@ -6030,8 +6127,10 @@ createInterface({ input: process.stdin })
     );
   });
 
-// Retired sign-ins (Claude from before Claude Code, the old ChatGPT, Kimi, Grok and Google ones) no longer work:
-// each is removed from auth.json, and said once.
+/**
+ * Retired sign-ins (Claude from before Claude Code, the old ChatGPT, Kimi, Grok and Google ones) no longer work:
+ * each is removed from auth.json, and said once.
+ */
 let retired = (async () => {
   const notes = [];
   for (const r of await auth.legacySignIns().catch(() => []))
@@ -6049,7 +6148,7 @@ ensureModel();
 refreshCatalogs();
 // The first request after launch gets a warm Claude Code too.
 if (config.onboarded) warmUp();
-// Due commitments turn into a nudge, but only when Sidekick isn't mid-conversation.
+/** Due commitments turn into a nudge, but only when Sidekick isn't mid-conversation. */
 async function remindTick() {
   if (busy || queued || loggingIn || onboarding) {
     reminderRetry();
@@ -6080,12 +6179,14 @@ async function remindTick() {
     say(`Reminder: ${due[0].text}`, 'concerned');
   }
 }
+/** Retries the reminder tick in two seconds after a skip while Sidekick was busy. */
 function reminderRetry() {
   setTimeout(() => remindTick().catch(() => {}), 2000);
 }
 // Sleeps until the next due reminder (to the second), not a once-a-minute poll. A long sleep is capped
 // so clock changes and sleep/wake are picked up; anything due while busy fires as soon as it's free.
 let reminderTimer = null;
+/** Sleeps until the next due reminder, capped at a minute to catch sleep and clock changes. */
 function scheduleReminders() {
   clearTimeout(reminderTimer);
   const next = nextDue();
@@ -6097,8 +6198,10 @@ function scheduleReminders() {
 }
 scheduleReminders();
 
-// Scheduled jobs (jobs.mjs): at its time each one starts a background agent, with the usual safety checks and Allow
-// prompts; what it finds comes back as agent news (desk.tick). A recurring job carries on in its last run's folder.
+/**
+ * Scheduled jobs (jobs.mjs): at its time each one starts a background agent, with the usual safety checks and Allow
+ * prompts; what it finds comes back as agent news (desk.tick). A recurring job carries on in its last run's folder.
+ */
 async function runJob(j, { now = false } = {}) {
   if (!j) throw new Error('No such scheduled job.');
   await agents.loaded;
@@ -6131,7 +6234,7 @@ async function runJob(j, { now = false } = {}) {
     panel();
   }
 }
-// A row on the Abilities page's Routines tab: when it runs next, how often, and how its last run went.
+/** A row on the Abilities page's Routines tab: when it runs next, how often, and how its last run went. */
 function jobRow(j) {
   const a = j.lastAgentId ? agents.get(j.lastAgentId) : null;
   const last = !j.lastRunAt
@@ -6155,12 +6258,14 @@ function jobRow(j) {
     bad: !!j.lastError || a?.state === 'failed',
   };
 }
+/** Runs every scheduled job that is due now, skipped while onboarding. */
 async function jobTick() {
   if (onboarding) return;
   for (const j of await takeDueJobs()) await runJob(j);
 }
 // Like the reminders: sleeps until the next job is due, capped at a minute so sleep and clock changes are noticed.
 let jobTimer = null;
+/** Sleeps until the next scheduled job is due, capped at a minute to catch sleep and clock changes. */
 function scheduleJobs() {
   clearTimeout(jobTimer);
   const next = nextJobDue();
@@ -6204,6 +6309,7 @@ logLine('start', {
 // Explorer adds its entry a moment after the icon appears, so it's looked for a few times.
 if (process.platform === 'win32' && process.env.JARVIS_EXE && !config.trayShown) {
   let tries = 0;
+  /** Shows the Windows 11 tray icon, retrying until Explorer adds its entry. */
   const tryShow = () =>
     showTrayIcon({ exe: process.env.JARVIS_EXE, exec: runInput })
       .then((r) => {
