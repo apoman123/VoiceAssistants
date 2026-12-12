@@ -6,11 +6,11 @@ them on, click and type in other apps, write files and run commands. Security re
 
 ## Supported versions
 
-Only the latest release gets security fixes: [latest GitHub release](https://github.com/EricTechPro/jarvis/releases/latest).
+Security fixes land on the default branch of [this repository](https://github.com/apoman123/VoiceAssistants).
 
 ## Reporting a vulnerability
 
-Please **do not open a public issue**. Report privately through [GitHub security advisories](https://github.com/EricTechPro/jarvis/security/advisories/new).
+Please **do not open a public issue**. Report privately through [GitHub security advisories](https://github.com/apoman123/VoiceAssistants/security/advisories/new).
 
 Include:
 
@@ -27,6 +27,8 @@ You'll get an acknowledgement within 7 days. Once a fix ships, the advisory will
 - the Tauri shell and its commands
 - the macOS helpers (voice and hands)
 - memory, settings and session files in `~/Jarvis/Data/`
+- the LAN server and its pairing token (`showcase/tauri/sidecar/lan.mjs`, `lancontrol.mjs`)
+- the Hermes console chat path: the stdin transport, the run guardrails and the LAN write route
 
 ## Out of scope
 

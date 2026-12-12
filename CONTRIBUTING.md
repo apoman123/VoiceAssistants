@@ -8,8 +8,8 @@ With Rust, Node.js 22+, the [Tauri prerequisites](https://v2.tauri.app/start/pre
 the Xcode Command Line Tools installed:
 
 ```bash
-git clone https://github.com/EricTechPro/jarvis.git
-cd jarvis/showcase/tauri
+git clone https://github.com/apoman123/VoiceAssistants.git
+cd VoiceAssistants/showcase/tauri
 (cd sidecar && npm ci && npm test)
 ./build.sh dev        # debug build
 ./build.sh            # release bundle for this OS

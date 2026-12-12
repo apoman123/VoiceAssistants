@@ -45,6 +45,13 @@ to them on its own.
 
 Each provider's own privacy policy applies to what is sent to it.
 
+**Hermes agents (this fork's console)**: the Hermes page reads your local Hermes profiles,
+sessions and cron jobs through the `hermes` CLI installed on your machine — that data never leaves
+your computer by itself. When you send a chat message from the console or your phone, the text
+goes to the local Hermes agent you picked, which reaches whatever model provider that agent is
+configured with. The LAN server is local-network only: it is never exposed to the internet, and
+the pairing token stays on your devices.
+
 ## Speech, microphone and screen
 
 - **macOS:** speech is turned into text on your Mac by Apple's on-device recognizer. On Macs where on-device
@@ -83,6 +90,9 @@ and stays on your computer:
 | `Skills/`                | the skills Jarvis learned or you installed, one folder each with its `SKILL.md`   |
 | `Agents/`                | what background agents made                                                         |
 
+Enabling the phone connection writes the LAN pairing token (`lan-token.json`) into the app's data
+folder; it is only ever sent from your own phone to your own desktop as a Bearer credential.
+
 Your AI sign-ins are in `~/.gg/auth.json` (on Windows, `%USERPROFILE%\.gg\auth.json`), shared with GG Coder.
 
 Older versions kept Jarvis' data in `~/.gg/sidekick` and `~/.gg/sidekick.json`. The first launch after
@@ -117,4 +127,4 @@ Changes to this notice are made in this file on GitHub, so its history shows wha
 
 ## Questions
 
-[Open an issue](https://github.com/EricTechPro/jarvis/issues).
+[Open an issue](https://github.com/apoman123/VoiceAssistants/issues).

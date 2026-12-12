@@ -13,7 +13,8 @@ for continuity (renaming them later is a documented option, not a blocker).
 - **Console** (`src/app/console.tsx`): `react-native-webview` loading
   `<origin>/m` with the pairing token appended as a URL fragment
   (`#token=***`). `onShouldStartLoadWithRequest` keeps every navigation
-  inside the validated origin (`src/lib/connection.ts`).
+  inside the validated origin (`src/lib/connection.ts`). The embedded `/m` console includes
+  Hermes profile/session/cron browsing and the text chat with agents (added 2026-12).
 - **Status** (`src/app/status.tsx`): link health via `fetch` of
   `<origin>/api/status` (Bearer token when set), showing the desktop version
   and the last reported error.

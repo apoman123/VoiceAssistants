@@ -2,56 +2,68 @@
 
 <img src="docs/art/jarvis-orb.gif" width="180" alt="JARVIS, a glowing orb of light that ripples as it speaks">
 
-<h1>Jarvis</h1>
+<h1>VoiceAssistants</h1>
 
-<p><strong>Talk to your computer like Jarvis.</strong></p>
+<p><strong>A Jarvis fork with a Hermes agent console, text chat and a phone companion.</strong></p>
 
-<p>It sees your screen, points, draws, clicks and calls tools, all grounded in your second brain.</p>
+<p>Talk to your computer like Jarvis — then watch and text your Hermes agents from the desktop pane, and carry the same console on your phone over your LAN.</p>
 
 <p>
 <img alt="Platforms" src="https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-desktop-1f883d?style=flat-square">
 <img alt="Models" src="https://img.shields.io/badge/Gemini%20%C2%B7%20Claude%20%C2%B7%20ChatGPT%20%C2%B7%20local-models-d97757?style=flat-square">
+<img alt="Mobile" src="https://img.shields.io/badge/mobile-iOS%20(Sidestore)%20%C2%B7%20Android-6f42c1?style=flat-square">
 <img alt="License" src="https://img.shields.io/badge/license-AGPL--3.0-0969da?style=flat-square">
 </p>
 
-<p>⭐ Star it · <a href="https://www.skool.com/erictech">Join the community →</a></p>
-
-<p>🎤 DevFest Vancouver 2026 talk: <a href="slides/Gemini%20Live%20Agents.pdf"><strong>Gemini Live Agents slides (PDF)</strong></a> · <a href="slides/">deck folder</a></p>
-
-<p><a href="#install">Install</a> · <a href="#how-it-works">How it works</a> · <a href="#second-brain">Second brain</a> · <a href="#models">Models</a> · <a href="#safety">Safety</a></p>
+<p><a href="#what-this-fork-adds">What this fork adds</a> · <a href="#install">Install</a> · <a href="#hermes-console">Hermes console</a> · <a href="#mobile">Mobile</a> · <a href="#safety">Safety</a></p>
 
 </div>
 
+## What this fork adds
+
+The base is [EricTechPro/jarvis](https://github.com/EricTechPro/jarvis), a voice-controlled desktop
+assistant. This fork keeps all of that and adds a second half of the app: a console for the
+[Hermes](https://hermes-agent.nousresearch.com/docs) agents running on your machine, on the desktop
+and in your pocket.
+
+- **Hermes console (desktop pane)** — every Hermes profile, its sessions and cron jobs, browsed
+  from the desktop app. Sessions across all profiles are merged newest-first, transcripts open in
+  the pane, and cross-profile search works.
+- **Text chat with your agents** — a Hermes-style text input under every open session, plus a
+  "New chat" card for a fresh conversation with any profile. Your message rides the CLI's stdin
+  (never argv), replies fold into the transcript, and conversations continue with `--resume`.
+  Hard guardrails: 300 s run budget, 20 turns per reply.
+- **Phone companion over your LAN** — the panel's "Allow phone connection" toggle serves the same
+  console at `http://<desktop-ip>:8742/m/`. Open it in any phone browser, or install the Expo app
+  (iOS via Sidestore, Android APK). Bearer pairing token; the LAN API exposes exactly one write
+  route — the chat.
+- **A dependency-free mobile web app** (`showcase/mobileweb/`) bundled into the desktop build, and
+  an Expo shell (`mobile/`) that embeds it in a WebView.
+
+Guide: [docs/HERMES_CONSOLE.md](docs/HERMES_CONSOLE.md) · design rationale:
+[docs/HERMES_CONSOLE_PLAN.md](docs/HERMES_CONSOLE_PLAN.md)
+
 ## Install
 
-macOS and Linux:
+Build from source (macOS, Windows, Linux):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/EricTechPro/jarvis/main/get.sh | bash
-```
-
-Windows (PowerShell):
-
-```powershell
-curl.exe -fsSL https://raw.githubusercontent.com/EricTechPro/jarvis/main/get.ps1 | powershell -NoProfile -ExecutionPolicy Bypass -Command -
-```
-
-Build from source instead:
-
-```bash
-git clone https://github.com/EricTechPro/jarvis.git
-cd jarvis/showcase/tauri
+git clone https://github.com/apoman123/VoiceAssistants.git
+cd VoiceAssistants/showcase/tauri
 (cd sidecar && npm ci && npm test)
 ./build.sh
 ```
 
-- Needs Rust, Node.js 22+, [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
+- Needs Rust, Node.js 22+, [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+- On Windows, run these in **Git Bash**, not PowerShell: `build.sh` is a Bash script.
+- `build.sh` copies `showcase/mobileweb/` into the bundle, so the phone UI ships with the desktop
+  app and is served once you enable the LAN toggle.
 
 ## How it works
 
-```md
-# how-it-works.md
+The base assistant is unchanged:
 
+```md
 1. Hold ⌃ + ⌥ and talk
 2. Jarvis reads your notes
 3. It answers out loud
@@ -60,56 +72,61 @@ cd jarvis/showcase/tauri
 
 <p align="center"><img src="docs/art/jarvis-shows-you-how.gif" width="49%" alt="Jarvis rings the button to click"> <img src="docs/art/jarvis-explains.gif" width="49%" alt="Jarvis sketches an answer on screen"></p>
 
-## Second brain
+Your notes folder is the memory ("second brain"): every chat starts with your `AGENTS.md`, `_raw/`
+is read-only, outputs land in `_research/`. Shortcuts: talk `⌃ + ⌥` (Ctrl + Alt), highlight
+`⌃ + ⌘`, type `⌥ + ⌘`, show `⌃ + ⌥ + S`. Models: Gemini (free key from
+[AI Studio](https://aistudio.google.com/apikey)), Claude, ChatGPT, or local (Ollama, LM Studio —
+needs vision, tool calls, 32k+ context).
 
-Your notes folder is the memory.
+## Hermes console
 
-```
-your-notes/
-├── AGENTS.md
-├── _context/
-│   └── index.md
-├── _raw/
-├── _research/
-├── projects/
-│   └── index.md
-└── .agents/
-```
+Open the **Hermes** page in the desktop panel:
 
-```md
-# AGENTS.md
+- **Sessions** — merged across every profile, newest first; pick one profile or keep "All
+  profiles"; open a transcript to read it or keep talking in it.
+- **Chat** — type into any session, or start a new chat from the profile picker. Replies are
+  one-shot (a "Thinking…" bubble, no token streaming); the answer lands when the agent finishes.
+- **Cron** — scheduled jobs and their recent runs, per profile.
+- **Phone connection** — the toggle that serves the console on your LAN (below).
 
-- Read _context first
-- Cite _raw, never edit it
-- Put outputs in _research
-```
+Everything goes through the `hermes` CLI installed on your machine — no database access, no extra
+services. Full walkthrough: [docs/HERMES_CONSOLE.md](docs/HERMES_CONSOLE.md).
 
-- Every chat starts with your `AGENTS.md`
+## Mobile
 
-## Shortcuts
+### Quickest: your phone's browser (no install)
 
-```md
-# shortcuts.md
+1. Desktop panel → Hermes page → toggle **Allow phone connection**. The pane shows the pairing
+   token **once** (with a Copy button) and the address to open: `http://<desktop-lan-ip>:8742/m/`.
+2. On the phone, open that address with the token appended as a URL fragment:
+   `http://<desktop-lan-ip>:8742/m/#token=<paste>`. The page absorbs it into session storage —
+   fragments are never sent to the server, so the token never appears in desktop logs.
+3. Loopback connections on the desktop itself never need the token. Turning the toggle off stops
+   the server; **Reset token** issues a fresh one.
 
-talk       ⌃ + ⌥        Ctrl + Alt
-highlight  ⌃ + ⌘        (Mac: hold and circle)
-type       ⌥ + ⌘        Ctrl + Shift
-show       ⌃ + ⌥ + S    Ctrl + Shift + S
-```
+### Android
 
-## Models
-
-```md
-# models.md
-
-- Gemini    free key, AI Studio
-- Claude    subscription
-- ChatGPT   subscription
-- Local     Ollama, LM Studio
+```bash
+cd mobile
+python scripts/build_native.py android   # needs the Android SDK and JDK 17
 ```
 
-- Free Gemini key: [AI Studio](https://aistudio.google.com/apikey)
-- Local models need vision, tool calls, **32k+ context**
+Produces `build/PersonalConsole.apk` — install it on the device. On the **Connect** screen enter
+the desktop address (e.g. `http://192.168.1.50:8742`; plain-LAN http is accepted for private
+ranges only), paste the pairing token, tap **Connect my desktop**.
+
+### iOS (Sidestore)
+
+No App Store account, no provisioning certificates — Sidestore re-signs the app on-device:
+
+1. On a macOS machine with Xcode: `cd mobile && python scripts/build_native.py ios` produces
+   `build/PersonalConsole-unsigned.ipa`.
+2. Sideload the unsigned IPA with **Sidestore**; it re-signs with your Apple ID.
+3. Connect as on Android. The app declares a local-networking ATS exception so cleartext LAN
+   http works; HTTPS origins remain the documented upgrade path.
+
+Details, security model and troubleshooting: [mobile/README.md](mobile/README.md) ·
+[showcase/mobileweb/README.md](showcase/mobileweb/README.md)
 
 ## Safety
 
@@ -126,21 +143,38 @@ Risky things start off. Defaults:
 ```
 
 - Data goes only to the model you pick ([PRIVACY.md](PRIVACY.md))
+- The LAN server binds your local network only, requires the pairing token from anything that is
+  not the desktop itself, and its only write route is the agent chat.
 
 ## Settings
 
 - Starters to copy into `~/Jarvis/Data/settings.json` (keys stay in the keychain): [Classic](docs/settings.classic.example.json), [Live](docs/settings.live.example.json)
 
+## Uninstall
+
+1. Quit the app and turn the LAN toggle off.
+2. Delete the data folder: `~/Jarvis` (Windows: `%USERPROFILE%\Jarvis`) — settings, memory,
+   sessions, logs and the LAN pairing token live there and nowhere else.
+3. Remove the app itself from your Applications folder / Start menu / desktop shortcut.
+
+## Docs
+
+- [docs/HERMES_CONSOLE.md](docs/HERMES_CONSOLE.md) — console, chat and phone setup guide
+- [docs/HERMES_CONSOLE_PLAN.md](docs/HERMES_CONSOLE_PLAN.md) — requirements and design rationale
+- [mobile/README.md](mobile/README.md) — Expo app: pairing, security model, native builds
+- [showcase/mobileweb/README.md](showcase/mobileweb/README.md) — the phone web UI
+- [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [PRIVACY.md](PRIVACY.md)
+
 ---
 
 ## Credits
 
-- Based on [Roamies](https://github.com/KenKaiii/Roamies) by Ken Kai
-- Agent: Ken Kai's [gg-framework](https://github.com/KenKaiii/gg-framework)
-- Modified by Eric Tech, 2026-11-22: renamed, second brain, updater off
+- Based on [jarvis](https://github.com/EricTechPro/jarvis) by Eric Tech, itself based on
+  [Roamies](https://github.com/KenKaiii/Roamies) by Ken Kai; agent: Ken Kai's
+  [gg-framework](https://github.com/KenKaiii/gg-framework)
+- Forked and extended by apoman123 (2026-12): Hermes console, text chat with agents, LAN phone
+  companion, mobile web app and Expo client
 - License: [AGPL-3.0](LICENSE). Share source if you ship changes
 - Other licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
 <sub>Art by Ken Kai. Not affiliated with Marvel, Disney or Valve. [Takedown request](https://github.com/EricTechPro/jarvis/issues)</sub>
-
-<p align="center"><sub>Made by Eric Tech</sub></p>
