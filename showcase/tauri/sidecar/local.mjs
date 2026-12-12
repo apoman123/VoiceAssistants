@@ -12,20 +12,26 @@ import {
   toModelInfo,
 } from '@kenkaiiii/gg-core';
 
+/** The built-in Ollama endpoint from gg-core’s defaults. */
 export const OLLAMA = DEFAULT_LOCAL_ENDPOINTS.find((e) => e.id === 'ollama');
+/** The storage key Ollama’s API key is kept under. */
 export const OLLAMA_KEY = localAuthStorageKey(OLLAMA.id);
+/** The built-in LM Studio endpoint. */
 export const LMSTUDIO = {
   id: 'lmstudio',
   label: 'LM Studio',
   baseUrl: 'http://127.0.0.1:1234/v1',
   kind: 'lmstudio',
 };
+/** The endpoints always offered: Ollama and LM Studio. */
 export const BUILT_IN = [OLLAMA, LMSTUDIO];
+/** How many custom servers the user may add. */
 export const MAX_SERVERS = 8;
-// Requests are fitted to half the window, and the system prompt and tools alone are about 12.6k tokens.
+/** Requests are fitted to half the window, and the system prompt and tools alone are about 12.6k tokens. */
 export const MIN_CONTEXT = 32_768;
 
 // The window gg-core gives a model of this size (room for the prompt on small windows).
+/** Model info with a measured context window and a matching max output. */
 export const withWindow = (info, contextWindow) => ({
   ...info,
   contextWindow,
@@ -47,6 +53,7 @@ export const localModels = (probes, windows = new Map()) =>
         }),
     );
 
+/** True for a saved server worth keeping: a valid new id, label and baseUrl. */
 const okServer = (s) =>
   s &&
   typeof s === 'object' &&
@@ -125,6 +132,7 @@ export async function storedKey(auth, id) {
   return token && token !== LOCAL_API_KEY_PLACEHOLDER ? token : undefined;
 }
 
+/** A model filter matching the models of one server. */
 const onServer = (id) => (m) =>
   m.provider === 'local' && parseLocalModelId(m.id)?.endpointId === id;
 
@@ -195,6 +203,7 @@ export const downNote = (server, reason) =>
 /** What to tell the user when a server serves too small a context, else ''. */
 // Lite mode (#73) sends far less each time, so half the memory is enough.
 export const LITE_MIN_CONTEXT = 16_384;
+/** What to tell the user when a server’s context is below the minimum, per server kind; '' when it is fine. */
 export const contextNote = (window, server = OLLAMA, lite = false) => {
   const min = lite ? LITE_MIN_CONTEXT : MIN_CONTEXT,
     need = `${min / 1024}k`;
@@ -208,10 +217,12 @@ export const contextNote = (window, server = OLLAMA, lite = false) => {
 };
 // A model's size from its name ("qwen3.5:9b", "gemma-4-e4b-it", "llama-3.2-3B-instruct"), in billions; null when the
 // name doesn't say. Small (9B or less) is when Lite mode is suggested.
+/** A model’s size in billions from its name, or null when it doesn’t say. */
 export const modelBillions = (id) => {
   const m = /(?:^|[^a-z0-9.])e?(\d+(?:\.\d+)?)b(?![a-z0-9])/i.exec(String(id ?? ''));
   return m ? Number(m[1]) : null;
 };
+/** True when the model’s name says 9B or less, when Lite mode is suggested. */
 export const isSmallModel = (id) => {
   const b = modelBillions(id);
   return b != null && b <= 9;

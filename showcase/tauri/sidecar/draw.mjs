@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { checkUrl } from './safety.mjs';
 import { COUNTRIES } from './countries.mjs';
 
+/** Caps on one draw call: beats, marks, points, parts, atoms, bytes, nodes, links, table sizes, tex, questions, cards. */
 export const LIMITS = {
   beats: 12,
   marks: 40,
@@ -29,8 +30,10 @@ export const LIMITS = {
   questions: 6,
   cardsShown: 4,
 };
+/** The tone colours a mark can take. */
 export const TONES = ['accent', 'teal', 'amber', 'coral', 'lilac', 'sky', 'lime', 'red', 'white'];
 // Marks on the real screen (they need a place on it), actions in apps, and cards drawn on calm space.
+/** Mark kinds that need a place on the real screen. */
 export const SCREEN = [
   'point',
   'target',
@@ -55,7 +58,9 @@ export const SCREEN = [
   'circle',
   'rect',
 ];
+/** Mark kinds that act in an app rather than draw: emote, sfx, type, copy, open, handoff, button. */
 export const ACTIONS = ['emote', 'sfx', 'type', 'copy', 'open', 'handoff', 'button'];
+/** Mark kinds drawn as a card on calm space, from note and list to map, math, geometry and quiz. */
 export const CARDS = [
   'card',
   'note',
@@ -79,18 +84,28 @@ export const CARDS = [
   'ticket',
   'medal',
 ];
+/** Every mark kind the schema accepts: screen marks, app actions and cards. */
 export const KINDS = [...SCREEN, ...ACTIONS, ...CARDS];
-// Drawn from a list of points (screenshot pixels) instead of one place.
+/** Drawn from a list of points (screenshot pixels) instead of one place. */
 const PATHS = new Set(['trace', 'line', 'curve', 'arrow']);
+/** The names an emote mark may use. */
 const EMOTES = ['hype', 'wave', 'upset', 'remind', 'motivate'];
+/** The names an sfx mark may play. */
 const SOUNDS = ['pop', 'tick', 'blip', 'whoosh', 'scan', 'done', 'page', 'hype', 'focus', 'expand'];
+/** The 3-D shapes a model mark may draw. */
 const SHAPES = ['box', 'sphere', 'cylinder', 'cone', 'torus'];
+/** The motions a 3-D part may run. */
 const MOTIONS = ['spin', 'orbit', 'slide', 'pulse'];
+/** The shapes a mind-map or flow node may take. */
 const NODE_SHAPES = ['box', 'round', 'diamond'];
 
+/** A Zod schema for one number. */
 const num = z.number();
+/** A Zod schema for a pair of numbers, [x, y]. */
 const pair = z.array(num).length(2);
+/** A Zod schema for a triple of numbers, [x, y, z]. */
 const triple = z.array(num).length(3);
+/** Zod schema for where a mark goes: text, an id, an area, or x and y with a size. */
 const Target = z.object({
   text: z.string().min(1).max(80).optional(),
   every: z.boolean().optional(),
@@ -101,6 +116,7 @@ const Target = z.object({
   w: num.optional(),
   h: num.optional(),
 });
+/** Zod schema for one mark: its kind, its targets, and every field the kinds may use. */
 const Mark = z.object({
   kind: z.enum(KINDS),
   at: Target.optional(),
@@ -302,10 +318,14 @@ const Mark = z.object({
 });
 // Some models (Gemini Flash-Lite, #81) put a lone mark's fields on its beat or on the call itself instead of in marks,
 // a button's text as label, a card's heading as title: moved where they go before the schema sees them.
+/** The keys a beat, or the call itself, owns; anything else found on them is a lone mark’s fields, moved in first. */
 const BEAT_KEYS = new Set(['say', 'marks', 'wait']),
   CALL_KEYS = new Set(['target', 'beats', 'edit', 'deep', 'keep']);
+/** True for a plain object: not null, not an array. */
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+/** An object’s entries without the keys in keep. */
 const loose = (o, keep) => Object.fromEntries(Object.entries(o).filter(([k]) => !keep.has(k)));
+/** Moves a lone mark’s fields to where the schema expects them: a button’s label as text, a card’s title as heading. */
 function tidyMark(m) {
   if (!isObj(m)) return m;
   if (m.kind === 'button' && !m.text && typeof m.label === 'string') return { ...m, text: m.label };
@@ -313,6 +333,7 @@ function tidyMark(m) {
     return { ...m, heading: m.title };
   return m;
 }
+/** Folds fields a model put on the beat into its one mark, and defaults say to an empty string. */
 function tidyBeat(b) {
   if (!isObj(b)) return b;
   const extra = loose(b, BEAT_KEYS);
@@ -329,6 +350,7 @@ function tidyBeat(b) {
     marks: Array.isArray(marks) ? marks.map(tidyMark) : marks,
   };
 }
+/** Moves fields a model put on the call itself onto its first beat, before the schema sees them. */
 export function tidyDraw(a) {
   if (!isObj(a) || !Array.isArray(a.beats)) return a;
   const extra = loose(a, CALL_KEYS);
@@ -341,11 +363,13 @@ export function tidyDraw(a) {
     beats = [{ ...beats[0], say: a.say }, ...beats.slice(1)];
   return { ...a, beats: beats.map(tidyBeat) };
 }
+/** Zod schema for one beat: the line to say, the marks to draw, and an optional wait. */
 const Beat = z.object({
   say: z.string().max(240),
   marks: z.array(Mark).max(LIMITS.marks),
   wait: z.enum(['click', 'hover']).optional(),
 });
+/** Zod schema for one edit of what is drawn: recolor, move, erase or clear. */
 const Edit = z.object({
   do: z.enum(['recolor', 'move', 'erase', 'clear']),
   part: z.string().max(8).optional(),
@@ -353,6 +377,7 @@ const Edit = z.object({
   dx: num.optional(),
   dy: num.optional(),
 });
+/** The draw tool’s arguments after tidyDraw: an optional target, beats, edits, deep and keep. */
 export const DrawArgs = z.preprocess(
   tidyDraw,
   z.object({
@@ -364,6 +389,7 @@ export const DrawArgs = z.preprocess(
   }),
 );
 
+/** True when a target says where: text, an id, or x and y. */
 const hasAt = (t) => !!t && (t.text != null || t.id != null || (t.x != null && t.y != null));
 /** Everything wrong with a draw call that the schema can't say, as lines for the model; [] when it's fine. */
 export function checkDraw(args) {
@@ -446,8 +472,9 @@ export function checkDraw(args) {
   return out;
 }
 
+/** A list of names as "a", "b", for error messages. */
 const quoted = (list) => list.map((s) => `"${s}"`).join(', ');
-// Ids that must be there and be different: nodes of a flow, vertices of a figure.
+/** Ids that must be there and be different: nodes of a flow, vertices of a figure. */
 function idProblems(list, what) {
   const seen = new Set(),
     out = [];
@@ -457,6 +484,7 @@ function idProblems(list, what) {
   }
   return out;
 }
+/** Per-kind checks for marks the schema can’t express, each returning problem lines. */
 const CHECKS = {
   model(m) {
     if (!m.parts?.length) return ['needs parts.'];
@@ -594,9 +622,11 @@ const CHECKS = {
     return out;
   },
 };
+/** Text normalised for comparing: trimmed, single-spaced, lower-case. */
 const sameText = (s) => String(s).trim().replace(/\s+/g, ' ').toLowerCase();
 
 // ---------------------------------------------------------------- where marks go
+/** Clamps v to between a and b. */
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 /** A thing's corner radius from its box and accessibility role: round for small square things and checkboxes, a pill
  *  for thin things and words, a gently rounded box for fields, lists and anything bigger. r: given by the model. */
@@ -794,6 +824,7 @@ export async function resolveTargets(beats, look) {
 }
 
 // ---------------------------------------------------------------- parts drawn so far
+/** A short quoted excerpt of a string, for descriptions. */
 const quote = (s) => `“${String(s).replace(/\s+/g, ' ').slice(0, 40)}”`;
 /** What a mark is, in a few words, for the tool result: ring “Export”, card “Compound interest”. */
 export function partDesc(m) {
@@ -839,6 +870,7 @@ export function quizNote(m, picks) {
 /** Drawn lists the user changes on the card (#115): ticks, added items and edits. They reach the model as one note with
  *  the next message (note), and the part's description keeps the current items. */
 export const LIST_MAX = 30;
+/** Tracks the lists drawn on cards that the user ticks, adds to or edits, and reports what changed. */
 export function createLists() {
   const all = new Map(); // part → { title, items, done, base: done when last told, log: [added / changed], closed }
   const cut = (t) => `“${String(t).replace(/\s+/g, ' ').slice(0, 120)}”`;
@@ -923,6 +955,7 @@ export function createLists() {
     },
   };
 }
+/** The mark kinds that leave nothing drawn and so get no part id. */
 const SILENT = new Set(['emote', 'sfx', 'copy', 'open', 'handoff']);
 /** The parts on screen: ids never reused in a conversation, screen marks cleared on their own, cards until closed. */
 export function createParts() {
@@ -983,6 +1016,7 @@ export const describeParts = (entries) => entries.map(([id, p]) => `${id} ${p.de
 // ---------------------------------------------------------------- photos and favicons
 // Fetched through the same rules as web_fetch (public http(s) only, every redirect checked), size-capped, and handed
 // to the overlay as data URLs so it can dither them on its canvas without loading anything itself.
+/** Fetches a URL through the safety rules, following redirects, and returns its bytes, type and final URL. */
 async function getChecked(url, { fetchImpl = fetch, max, accept }) {
   let at = String(url),
     res;
@@ -1013,7 +1047,9 @@ async function getChecked(url, { fetchImpl = fetch, max, accept }) {
     url: at,
   };
 }
+/** The content types that count as a picture. */
 const IMAGE = /^image\/(png|jpeg|jpg|gif|webp|x-icon|vnd\.microsoft\.icon|svg\+xml)$/;
+/** Fetches a URL as a data URL, refusing anything that isn’t a picture. */
 async function imageData(url, opts) {
   const { buf, type } = await getChecked(url, { ...opts, accept: 'image/*' });
   if (!IMAGE.test(type)) throw new Error("That link isn't a picture.");
@@ -1044,7 +1080,7 @@ export async function photoFor({ query, url }, { fetchImpl = fetch } = {}) {
     credit: 'Wikipedia',
   };
 }
-// What a model can be shown: not a drawing file (svg) or an icon.
+/** What a model can be shown: not a drawing file (svg) or an icon. */
 const LOOKABLE = /^image\/(png|jpe?g|gif|webp)$/;
 /** The pictures the model has looked at (the see_photo tool). Labels go on a picture by where its parts are, which
  *  the model can't know for a picture it hasn't seen: a labelled photo is refused until its picture has been looked
@@ -1093,6 +1129,7 @@ export function createPhotos({ fetchImpl = fetch, max = 12 } = {}) {
     get: async (m) => seen.get(key(m)) ?? photoFor({ query: m.query, url: m.url }, { fetchImpl }),
   };
 }
+/** Favicons fetched so far, by host: a data URL or null. */
 const icons = new Map();
 /** A site's favicon as a data URL (cached), or null: the overlay draws a dot instead. */
 export async function faviconFor(link, { fetchImpl = fetch } = {}) {
@@ -1114,8 +1151,11 @@ export async function faviconFor(link, { fetchImpl = fetch } = {}) {
 }
 
 // ---------------------------------------------------------------- SMILES (a small, strict subset)
+/** The element symbols read as organic-subset atoms in SMILES. */
 const ORGANIC = ['Cl', 'Br', 'B', 'C', 'N', 'O', 'P', 'S', 'F', 'I'];
+/** The lower-case letters that mark an aromatic atom in SMILES. */
 const AROMATIC = ['b', 'c', 'n', 'o', 'p', 's'];
+/** Normal valences per element, for filling in implicit hydrogens. */
 const VALENCE = {
   B: [3],
   C: [4],
@@ -1356,6 +1396,7 @@ export function flowLayers(nodes, links) {
 }
 
 // ---------------------------------------------------------------- maps: countries and regions by name
+/** Named map regions as [west, south, east, north] boxes in degrees. */
 const REGIONS = {
   world: [-169, -56, 180, 82],
   africa: [-20, -36, 53, 38],
@@ -1373,6 +1414,7 @@ const REGIONS = {
   caribbean: [-86, 9, -59, 27],
   'central america': [-93, 7, -77, 19],
 };
+/** Other names for the regions above. */
 const REGION_ALSO = {
   australasia: 'oceania',
   'south east asia': 'southeast asia',
@@ -1382,6 +1424,7 @@ const REGION_ALSO = {
   globe: 'world',
   'latin america': 'south america',
 };
+/** A name for matching: accent-free, lower-case, punctuation and "the" dropped. */
 const normName = (s) =>
   String(s)
     .normalize('NFKD')
@@ -1392,7 +1435,7 @@ const normName = (s) =>
     .split(' ')
     .filter((w) => w && w !== 'the')
     .join(' ');
-// Places often asked for by name that are part of a country here.
+/** Places often asked for by name that are part of a country here. */
 const PART_OF = {
   england: 'United Kingdom',
   scotland: 'United Kingdom',
@@ -1405,10 +1448,12 @@ const PART_OF = {
   sicily: 'Italy',
   corsica: 'France',
 };
+/** Normalised country names and aliases to their index in COUNTRIES. */
 const BY_NAME = new Map();
 COUNTRIES.forEach((c, i) => {
   for (const k of [normName(c.n), ...c.a]) BY_NAME.set(k, i);
 });
+/** The Levenshtein distance between two strings. */
 function editDistance(a, b) {
   let row = Array.from({ length: b.length + 1 }, (_, j) => j);
   for (let i = 1; i <= a.length; i++) {
@@ -1501,6 +1546,7 @@ export function resolveRegion(m) {
 }
 
 // ---------------------------------------------------------------- maths (a small, strict subset of LaTeX)
+/** Greek letter names to their characters. */
 const GREEK = {
   alpha: 'α',
   beta: 'β',
@@ -1539,6 +1585,7 @@ const GREEK = {
   Psi: 'Ψ',
   Omega: 'Ω',
 };
+/** LaTeX commands to ordinary symbols: Greek, math operators, arrows and the like. */
 const TEX_ORD = {
   ...GREEK,
   infty: '∞',
@@ -1587,6 +1634,7 @@ const TEX_ORD = {
   vert: '|',
   backslash: '\\',
 };
+/** LaTeX commands to binary operator symbols. */
 const TEX_OP = {
   times: '×',
   cdot: '·',
@@ -1603,6 +1651,7 @@ const TEX_OP = {
   vee: '∨',
   oplus: '⊕',
 };
+/** LaTeX commands to relation and arrow symbols. */
 const TEX_REL = {
   le: '≤',
   leq: '≤',
@@ -1649,6 +1698,7 @@ const TEX_REL = {
   because: '∵',
   mid: '∣',
 };
+/** The LaTeX function names drawn as words (sin, log, lim…). */
 const TEX_FN = new Set([
   'sin',
   'cos',
@@ -1680,7 +1730,9 @@ const TEX_FN = new Set([
   'dim',
   'ker',
 ]);
+/** LaTeX spacing commands to their width in ems. */
 const TEX_SPACE = { ',': 0.17, ':': 0.22, ';': 0.28, ' ': 0.33, '!': 0, quad: 1, qquad: 2 };
+/** LaTeX commands to the accent or mark drawn over (or under) their argument. */
 const TEX_OVER = {
   vec: 'vec',
   overrightarrow: 'vec',
@@ -1694,7 +1746,7 @@ const TEX_OVER = {
   underline: 'under',
   cancel: 'cancel',
 };
-// Styles and sizes that change nothing drawn here: read past.
+/** Styles and sizes that change nothing drawn here: read past. */
 const TEX_SKIP = new Set([
   'displaystyle',
   'textstyle',
@@ -1716,6 +1768,7 @@ const TEX_SKIP = new Set([
   'nonumber',
   'notag',
 ]);
+/** The LaTeX font-style commands whose argument is drawn unchanged. */
 const TEX_STYLE = new Set([
   'mathrm',
   'mathbf',
@@ -1727,8 +1780,11 @@ const TEX_STYLE = new Set([
   'bm',
   'mathnormal',
 ]);
+/** Blackboard-bold letters to their Unicode characters. */
 const TEX_BB = { N: 'ℕ', Z: 'ℤ', Q: 'ℚ', R: 'ℝ', C: 'ℂ' };
+/** Plain-text operator characters mapped to the form they are drawn in. */
 const CHAR_OP = { '+': '+', '-': '−', '−': '−', '*': '·', '×': '×', '·': '·', '÷': '÷', '±': '±' };
+/** The plain-text relation characters kept as they are. */
 const CHAR_REL = {
   '=': '=',
   '<': '<',
@@ -1740,6 +1796,7 @@ const CHAR_REL = {
   '→': '→',
   '⇒': '⇒',
 };
+/** The brackets \left and \right may name, to the character drawn. */
 const FENCES = {
   '(': '(',
   ')': ')',
@@ -1759,6 +1816,7 @@ const FENCES = {
   '\\lvert': '|',
   '\\rvert': '|',
 };
+/** The list of supported LaTeX, shown in error messages. */
 const TEX_HELP =
   'supported: \\frac, \\sqrt, ^, _, \\left( \\right), \\text, \\vec, \\bar, \\boxed, Greek letters, and symbols like \\times \\cdot \\pm \\le \\ne \\approx \\to \\pi \\infty \\sum \\int';
 /** One line of maths as a tree for the overlay to lay out. Nodes: { t: 's', s, k } a symbol (k: num, var, op, rel, fn,

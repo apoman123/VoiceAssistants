@@ -2,6 +2,7 @@
 // a scribble or a dot, and placed in the marked area, so the model hears what was pointed at as well as seeing it.
 // Strokes are [[x, y], ...] in global screen points; rect is the captured area [x, y, w, h] in the same points.
 
+/** The distance between two points. */
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 
 /** 'dot' | 'circle' | 'scribble' | 'underline' | 'line' | 'curve' */
@@ -38,6 +39,7 @@ export function placeOf([x, y], [rx, ry, rw, rh]) {
   return `the ${[row, col].filter(Boolean).join(' ') || 'middle'}`;
 }
 
+/** The middle point of a stroke. */
 const centre = (pts) => [
   pts.reduce((s, p) => s + p[0], 0) / pts.length,
   pts.reduce((s, p) => s + p[1], 0) / pts.length,

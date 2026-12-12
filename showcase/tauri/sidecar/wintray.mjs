@@ -2,6 +2,7 @@
 // There's no API to show it; Windows keeps the choice per program under HKCU\Control Panel\NotifyIconSettings\<id>
 // (ExecutablePath, and IsPromoted: 1 shows it next to the clock). Explorer makes that entry once the icon has been
 // added. Undocumented, so it's tried once and quietly given up on if the entry never shows up.
+/** The registry key Windows keeps each tray icon’s settings under. */
 const ROOT = 'HKCU\\Control Panel\\NotifyIconSettings';
 
 /** `reg query <ROOT> /s /v ExecutablePath` output → [{ key, path }]. */
@@ -21,6 +22,7 @@ export function trayEntries(out) {
 
 // The path may start with a known-folder GUID instead of the folder ("{F1B32785-…}\Jarvis\jarvis.exe"), so the
 // program is matched on its folder and file name.
+/** The last two path segments, lower-cased, for matching a program by folder and file name. */
 const tail = (p) =>
   String(p)
     .toLowerCase()
@@ -28,6 +30,7 @@ const tail = (p) =>
     .filter(Boolean)
     .slice(-2)
     .join('\\');
+/** The tray entries belonging to this program’s exe. */
 export const entriesFor = (entries, exe) =>
   exe ? entries.filter((e) => tail(e.path) === tail(exe) && tail(exe).includes('\\')) : [];
 

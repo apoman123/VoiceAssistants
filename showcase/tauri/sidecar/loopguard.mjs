@@ -8,21 +8,29 @@ import { createHash } from 'node:crypto';
 
 // ponytail: identical calls that saw nothing change before the next one is refused. 3 because Eric's Live call
 // scrolled a page behind a modal 17 times; a real retry rarely needs more than two. Raise it if real retries get cut off.
+/** Identical calls that see nothing change in a row are refused after this many. */
 export const LOOP_LIMIT = 3;
+/** The refusal the model gets when the loop limit is hit. */
 export const LOOP_MESSAGE = `nothing changed after ${LOOP_LIMIT} tries: stop, take_screenshot, look at what's actually on screen and try a different step (e.g. open the control first), or ask the user.`;
 
 // ponytail: with goals on, the same goal failing twice, or 3 failed act_in_app calls, ends act_in_app for the request.
 // Eric's Live call tried one goal (tick Public, then Save) 12 ways in one turn; raise these if real work gets cut off.
+/** Fails of one goal before act_in_app is ended for the request. */
 export const GOAL_LIMIT = 2;
+/** Failed act_in_app calls before act_in_app is ended for the request. */
 export const FAIL_LIMIT = 3;
 // ponytail: checks that ran nothing (a stale screenshot) that are free per request before they count as failures, so
 // take_screenshot then a stale click_at can't alternate forever. Eric's v0.2.9 Live call needed 2 in one turn.
+/** Checks that ran nothing are free this many times per request before counting. */
 export const RAN_NOTHING_FREE = 3;
+/** The stop message the model gets when act_in_app keeps failing. */
 export const STUCK_MESSAGE =
   "these app steps keep failing: stop, take_screenshot once to see what's actually on screen, then either hand it to the operator (send_agent with type operator and a complete brief) or tell the user what's blocking it. No more act_in_app this request.";
 // A goal: act_in_app's first click, by its text or id, so rewordings of one attempt count as one. Clicks by screenshot
 // pixels (click_at) are one goal, AT, wherever they land.
+/** The goal key for clicks made by screenshot pixels. */
 const AT = 'act_in_app|@pixels';
+/** The goal a call serves: act_in_app’s first click by text or id, or AT for pixel clicks. */
 const goalOf = (name, args) => {
   const s =
     name === 'act_in_app' && Array.isArray(args?.steps)
@@ -37,7 +45,7 @@ const goalOf = (name, args) => {
           .toLowerCase()}`;
 };
 
-// Select all, or a delete key: a plan that clears what's there.
+/** Select all, or a delete key: a plan that clears what's there. */
 const wipes = (args) =>
   (Array.isArray(args?.steps) ? args.steps : []).some(
     (x) =>
@@ -46,6 +54,7 @@ const wipes = (args) =>
         String(x.key ?? '').replace(/\s/g, ''),
       ),
   );
+/** The value with every object’s keys sorted, so equal arguments compare equal. */
 const sorted = (v) =>
   Array.isArray(v)
     ? v.map(sorted)
@@ -72,6 +81,7 @@ export function actionKey(name, args = {}) {
 }
 // A result's change signal: its text, plus each picture's bytes (a screenshot's text is a fixed caption, so the
 // picture is what shows the screen moved).
+/** A result’s change signal: its text, plus each picture’s bytes. */
 const signalOf = (raw) => {
   const c = typeof raw === 'string' ? raw : (raw?.content ?? '');
   return typeof c === 'string'
@@ -84,14 +94,16 @@ const signalOf = (raw) => {
           .join('\n')
       : '';
 };
-// Looking is never refused: it is the step the guard itself asks for, and it changes nothing.
+/** Looking is never refused: it is the step the guard itself asks for, and it changes nothing. */
 const LOOKS = new Set(['take_screenshot']);
-// act_in_app without "Now showing:" (the helper sent no controls) says nothing about the screen, so it can't show a loop.
+/** act_in_app without "Now showing:" (the helper sent no controls) says nothing about the screen, so it can't show a loop. */
 const saysNothing = (name, raw) =>
   name === 'act_in_app' && typeof raw === 'string' && !/\nNow showing: /.test(raw);
+/** A short hash of a string, for comparing results. */
 const digest = (s) => createHash('sha1').update(String(s)).digest('hex').slice(0, 12);
 // Why a call failed, as a short code from the helper's and the tools' error wording: never the message itself, which
 // holds screen text and what was asked for. First match wins.
+/** Error wording to short reason codes, first match wins. */
 const REASONS = [
   [/^Blocked for safety/, 'blocked'],
   [/switched off/, 'actions_off'],
@@ -111,9 +123,11 @@ const REASONS = [
   [/is in front instead of|came to the front|Couldn't bring/, 'wrong_app'],
   [/no text field called|no dropdown called/, 'no_field'],
 ];
+/** The short reason code for an error message, or 'error'. */
 const reasonOf = (msg) => REASONS.find(([re]) => re.test(msg))?.[1] ?? 'error';
 // The tools whose error wording is Jarvis's own, with what came off the screen or from the model always in quotes.
 // Not run_command or the web tools: their errors carry command output and page text.
+/** The tools whose error wording is Jarvis’s own, safe to log with quotes taken out. */
 const SCREEN_TOOLS = new Set([
   'act_in_app',
   'read_window',
@@ -141,7 +155,7 @@ export const errorText = (msg) =>
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 200);
-// Escape (closing a menu or popup that came up) is never what got stuck: a plan of just that, and waits, always runs.
+/** Escape (closing a menu or popup that came up) is never what got stuck: a plan of just that, and waits, always runs. */
 const harmless = (args) =>
   Array.isArray(args?.steps) &&
   args.steps.length > 0 &&

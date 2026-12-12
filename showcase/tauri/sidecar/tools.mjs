@@ -91,7 +91,9 @@ export const SLOW_TOOLS = new Set([
   'list_windows',
 ]);
 
+/** The user's home folder. */
 const HOME = os.homedir();
+/** Expands a leading ~ to the home folder, then resolves the path. */
 export const expand = (p) => path.resolve(String(p).replace(/^~(?=$|\/|\\)/, HOME));
 /** A tool's path → itself when it's full (or starts with ~), else joined to dir. */
 export const resolveAt = (p, dir) => {
@@ -100,9 +102,11 @@ export const resolveAt = (p, dir) => {
     ? s
     : path.join(dir, s);
 };
+/** Text cut to n characters, with a note of how many were left out. */
 const clip = (s, n) => (s.length > n ? s.slice(0, n) + `\n…(${s.length - n} more characters)` : s);
 // windowsHide: no console window flashing up for each command or screenshot on Windows.
 // onLine: called with each line of stderr as it arrives (the hands helper's live progress).
+/** Runs a command and resolves with { err, stdout, stderr }; onLine gets each stderr line as it arrives. */
 export const run = (cmd, args, { onLine, ...opts } = {}) =>
   new Promise((res) => {
     const child = execFile(
@@ -129,21 +133,27 @@ export const run = (cmd, args, { onLine, ...opts } = {}) =>
 // failure says "Unable to find application", as macOS's open does.
 // Start-Process only finds programs on PATH or in App Paths; Store apps and per-user installs (Spotify, Roblox, #81)
 // are found by their Start menu name and started through shell:AppsFolder.
+/** The PowerShell snippet behind Windows "open": starts a target (or the app for it) from environment variables, else by Start menu name. */
 const WIN_OPEN =
   "try { if ($env:JARVIS_OPEN_APP) { Start-Process -FilePath $env:JARVIS_OPEN_APP -ArgumentList ('\"' + $env:JARVIS_OPEN + '\"') -ErrorAction Stop } else { Start-Process -FilePath $env:JARVIS_OPEN -ErrorAction Stop } } catch { $e = $_; $n = $env:JARVIS_OPEN; $a = $null; if (-not $env:JARVIS_OPEN_APP -and $n -notmatch '[\\\\/:]') { $w = [WildcardPattern]::Escape($n); $all = @(Get-StartApps -ErrorAction SilentlyContinue); $a = $all | Where-Object { $_.Name -eq $n } | Select-Object -First 1; if (-not $a) { $a = $all | Where-Object { $_.Name -like ($w + '*') } | Select-Object -First 1 }; if (-not $a) { $a = $all | Where-Object { $_.Name -like ('*' + $w + '*') } | Select-Object -First 1 } }; if ($a) { Start-Process -FilePath ('shell:AppsFolder\\' + $a.AppID) } else { [Console]::Error.WriteLine('Unable to find application: ' + $e.Exception.Message); exit 1 } }";
+/** Opens a target on Windows through Start-Process, saying "Unable to find application" when there is none. */
 export const winOpen = (target, app = '') =>
   run('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_OPEN], {
     env: { ...process.env, JARVIS_OPEN: target, JARVIS_OPEN_APP: app },
   });
 // run_command's shell. Windows: cmd /d /s /c "…" passed as is (what Node's shell: true does); handed over as a plain
 // argument, Node escaped its quotes as \" which cmd doesn't read, so any command with quotes in it broke.
+/** The [cmd, args, options] that run a command string in the platform's shell. */
 export const shellFor = (command, platform = process.platform, env = process.env) =>
   platform === 'win32'
     ? ['cmd.exe', ['/d', '/s', '/c', `"${command}"`], { windowsVerbatimArguments: true }]
     : [env.SHELL || (platform === 'linux' ? '/bin/bash' : '/bin/zsh'), ['-lc', command], {}];
+/** How this computer is named in messages: "this Mac" on macOS, else "this computer". */
 const THIS_COMPUTER = process.platform === 'darwin' ? 'this Mac' : 'this computer';
+/** True when running on Linux. */
 const LINUX = process.platform === 'linux';
 // A Wayland session hides the pointer and clicks in other apps, so a drawing can't wait for them (platform.mjs).
+/** True when pointer clicks and moves reach other apps on this platform's session. */
 const POINTER_OK = seesPointer(process.platform, LINUX ? linuxSession() : '');
 
 // ---------- Linux: apps by name ----------
@@ -290,17 +300,22 @@ async function openLinuxApp(name) {
     };
   return { ...r, app };
 }
+/** What the tools say when file edits and commands are switched off. */
 const actionsOff = `File edits and commands are switched off. Tell the user to turn on "Allow File Edits & Commands" in the ${process.platform === 'darwin' ? 'menu bar' : 'system tray'} menu if they want this.`;
 
 // "hands": the bundled helper that captures one window or area and reads/controls other apps (hands/main.swift on
 // macOS, hands-win on Windows; same commands and JSON). A .mjs one (a test's fake) runs on this Node.
+/** The hands helper's path: JARVIS_HANDS, else empty (no helper). */
 const HANDS = process.env.JARVIS_HANDS || '';
+/** Runs the hands helper with args, through this Node when it's a .mjs script. */
 const runHands = (args, opts) =>
   HANDS.endsWith('.mjs') ? run(process.execPath, [HANDS, ...args], opts) : run(HANDS, args, opts);
+/** What a control id from an older read_window gets when it's used. */
 const STALE_ID =
   'The page changed since read_window, so that id is out of date. Call read_window again and use the new ids.';
 // An app named in read_window or act_in_app that isn't open: open it (with the open tool's safety check) and wait
 // up to 6 s for its window. True when it's there. Only plain app names, never paths or links.
+/** Opens an app named in read_window or act_in_app that isn't open, waiting up to 6 s for its window; true when it's there. */
 async function launchApp(name, hands) {
   const n = String(name).trim();
   if (
@@ -335,6 +350,7 @@ async function launchApp(name, hands) {
   return false;
 }
 // read_window and act_in_app output: visible controls first, then up to 15 scrolled out of view.
+/** read_window and act_in_app output: visible controls first, then up to 15 scrolled out of view, then loose screen text. */
 function controlList(controls, texts = []) {
   const vis = controls.filter((c) => !c.offscreen),
     off = controls.filter((c) => c.offscreen).slice(0, 15);
@@ -351,11 +367,13 @@ function controlList(controls, texts = []) {
   );
 }
 // A safety verdict: blocked throws with the reason, otherwise returns the checked absolute path.
+/** A safety verdict's path, throwing with the reason when it's blocked. */
 const allowed = (v) => {
   if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
   return v.path;
 };
 // Shrinks an image to at most 1568 px on its long side (Claude's own cap), never enlarging small ones. Returns [w, h].
+/** Shrinks an image to at most 1568 px on its long side (never enlarging); its [w, h] after. */
 export async function fitImage(file) {
   const size = async () =>
     parseSipsSize((await run('sips', ['-g', 'pixelWidth', '-g', 'pixelHeight', file])).stdout);
@@ -364,6 +382,7 @@ export async function fitImage(file) {
   await run('sips', ['-Z', '1568', file]);
   return size();
 }
+/** Reads an image file into a base64 image block for the model, deleting the file after. */
 export const imageBlock = async (file, mediaType) => {
   const data = (await fs.readFile(file)).toString('base64');
   fs.unlink(file).catch(() => {});
@@ -371,8 +390,10 @@ export const imageBlock = async (file, mediaType) => {
 };
 
 // deps: what the tools need from the app (settings, overlay, input bubble, menu). State lives per instance.
+/** App names that count as browsers when typing into an address bar. */
 const BROWSERS =
   /^(browser|safari|google chrome|chrome|arc|firefox|microsoft edge|edge|brave browser|brave|opera|vivaldi)$/i;
+/** Text that looks like a web address (a dotted host, optional scheme, port or path). */
 const ADDRESS = /^(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]\S*)?$/i;
 /** The web address an act_in_app call only types into a browser's address bar (then Return, then maybe a wait), or null. */
 export function typedAddress(target, steps) {
@@ -396,6 +417,7 @@ export function typedAddress(target, steps) {
 
 // One line for the live state: which app, window and page is in front right now. Query strings and
 // fragments are dropped (they can hold tokens), and long titles are cut.
+/** One line saying which app, window and page is in front, for the live state; query strings and long titles left out. */
 export function frontLine(f, who = 'The user') {
   if (!f?.app) return '';
   const cut = (t, n) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
@@ -414,6 +436,7 @@ export function frontLine(f, who = 'The user') {
 
 // Git settings a downloaded repo's own config could use to run a program from a "read-only" git status or log:
 // switched off for every command the agent runs (git reads GIT_CONFIG_COUNT/KEY/VALUE over every config file).
+/** GIT_CONFIG_* overrides that keep a repo's own config from running programs during git commands. */
 const GIT_SAFE = {
   GIT_CONFIG_COUNT: '4',
   GIT_CONFIG_KEY_0: 'core.fsmonitor',
@@ -466,6 +489,7 @@ export function sideSearchFor(route) {
   return null;
 }
 // Every request and redirect hop of web_fetch goes through safety.mjs, by name and by the addresses it resolves to.
+/** checkFetch for web_fetch: a "Blocked for safety: ..." string when the URL must not be fetched, else null. */
 export const guardFetch = async (url) => {
   const v = await checkFetch(url);
   return v.level === BLOCK ? `Blocked for safety: ${v.reason}` : null;
@@ -473,6 +497,7 @@ export const guardFetch = async (url) => {
 
 // Tools run in parallel, but the overlay shows one yes/no at a time: a second one replaced the first and answered it
 // no, so the model retried and asked again. Yes/no questions wait their turn; one cancelled while waiting never shows.
+/** Wraps ask so yes/no questions show one at a time; one cancelled while waiting never shows. */
 export function oneYesNoAtATime(ask) {
   let last = Promise.resolve();
   return (opts, signal) => {
@@ -496,6 +521,7 @@ export function oneYesNoAtATime(ask) {
   };
 }
 
+/** The agent's tools and live-state helpers, built per instance from what the app passes in. */
 export function createTools({
   allowActions,
   ui,

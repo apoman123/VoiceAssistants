@@ -4,16 +4,22 @@ import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import nodePath from 'node:path';
 // Rules work on forward-slash paths everywhere, so a Windows path (C:\Users\ken\.ssh) meets the same checks.
+/** The posix path module, so every rule reads Windows paths the same way. */
 const path = nodePath.posix;
+/** A path with every backslash turned into a forward slash. */
 const slash = (p) => String(p ?? '').replace(/\\/g, '/');
+/** True for an absolute path (a leading / or a drive letter). */
 const isAbs = (p) => p.startsWith('/') || /^[a-z]:\//i.test(p);
 
+/** The three verdict levels: safe to do, needs the user's yes, never. */
 export const SAFE = 'safe',
   ASK = 'ask',
   BLOCK = 'block';
+/** A verdict: its level and why. */
 const verdict = (level, reason = '') => ({ level, reason });
 
 // Secrets: keys, tokens, passwords, browser cookies and the keychain. Never read, never sent anywhere.
+/** Patterns for secret files and folders (keys, tokens, cookies, keychains): never read, never sent. */
 const SECRET = [
   /(^|\/)\.ssh(\/|$)/,
   /(^|\/)\.gnupg(\/|$)/,
@@ -47,6 +53,7 @@ const SECRET = [
   /(^|\/)\.mozilla\/.*\/(cookies\.sqlite|logins\.json|key4\.db|cert9\.db)$/,
 ];
 // Other apps' private data and synced libraries: reading these sets off macOS privacy prompts.
+/** Patterns for other apps' private data and synced libraries: reading them sets off privacy prompts. */
 const PRIVATE = [
   /(^|\/)Library\/(Containers|Group Containers|Application Support\/com\.apple\.TCC|Mail|Messages|Safari|Calendars|Photos|Accounts)(\/|$)/,
   /(^|\/)Pictures\/Photos Library\.photoslibrary(\/|$)/,
@@ -54,6 +61,7 @@ const PRIVATE = [
   /(^|\/)AppData\/Local\/Packages(\/|$)/i,
 ];
 // Writing here could let something run on its own later, or break the Mac.
+/** Patterns for paths nothing may be written to: startup files, launchers, app bundles and system folders. */
 const NO_WRITE = [
   /(^|\/)\.(zshrc|zprofile|zshenv|zlogin|bashrc|bash_profile|profile|login|inputrc)$/,
   /(^|\/)\.config\/fish(\/|$)/,
@@ -75,6 +83,7 @@ const NO_WRITE = [
   /\.desktop$/i,
   /(^|\/)\.(xprofile|xinitrc|xsession|xsessionrc|pam_environment|bash_login|bash_logout)$/,
 ];
+/** Folders holding system files, which open refuses to touch. */
 const SYSTEM_ROOTS = [
   '/System',
   '/usr',
@@ -89,6 +98,7 @@ const SYSTEM_ROOTS = [
   '/cores',
 ];
 
+/** A path made absolute against home (~, relative and absolute alike) and normalized. */
 const norm = (p, home) => {
   const s = slash(p).trim(),
     h = slash(home);
@@ -96,12 +106,14 @@ const norm = (p, home) => {
     s === '~' ? h : s.startsWith('~/') ? path.join(h, s.slice(2)) : isAbs(s) ? s : path.join(h, s);
   return path.normalize(abs).replace(/(.)\/$/, '$1');
 };
+/** A path relative to home when it's inside it, else as it is. */
 const rel = (abs, home) => {
   const h = slash(home);
   return abs === h ? '' : abs.startsWith(h + '/') ? abs.slice(h.length + 1) : abs;
 };
 // Where a path really leads once symlinks are followed (also a dangling link, or a path not made yet): a link in a
 // harmless folder can point into ~/.ssh or a startup file.
+/** Where a path really leads once symlinks are followed, even when it doesn't exist yet. */
 function realOf(abs, depth = 0) {
   if (depth > 8) return abs;
   try {
@@ -128,11 +140,13 @@ function realOf(abs, depth = 0) {
 }
 // The same path and where it really leads: every rule is checked against both.
 // Windows puts a drive on a /-path (/tmp → D:/tmp) and may change letter case: that's the same path, not a link.
+/** True when two paths are the same, ignoring Windows drive letters and case. */
 const samePath = (a, b) => {
   const k = (p) =>
     process.platform === 'win32' ? p.replace(/^[a-z]:(?=\/)/i, '').toLowerCase() : p;
   return k(a) === k(b);
 };
+/** A path and where it really leads, as the list of both to check (one when they're the same). */
 const bothOf = (abs) => {
   const r = realOf(abs);
   return samePath(r, abs) ? [abs] : [abs, r];
@@ -140,10 +154,12 @@ const bothOf = (abs) => {
 
 // Buttons that delete, pay, send or sign out: Sidekick needs the user's yes before clicking one,
 // even if it was asked to "show" it. Kept in sync with RISKY in hands/main.swift.
+/** Labels of buttons that delete, pay, send or sign out: clicking one needs the user's yes. */
 export const RISKY_CLICK =
   /(?:^|[^\p{L}])(delete|remove|erase|destroy|wipe|reset|deactivate|close (my |your )?account|cancel (my |your |the )?(subscription|plan|membership|account|order)|unsubscribe|pay|purchase|buy|place (the |your )?order|checkout|check out|confirm (payment|order|purchase|transfer)|send|transfer|withdraw|uninstall|empty trash|discard|sign out|log out|logout|format|revoke|publish|eliminar|borrar|pagar|comprar|enviar|cerrar sesi[oó]n|supprimer|effacer|payer|acheter|envoyer|se d[eé]connecter|d[eé]connexion|l[oö]schen|entfernen|bezahlen|kaufen|senden|abmelden|excluir|apagar|terminar sess[aã]o|elimina|cancella|paga|acquista|invia|esci|verwijderen|betalen|kopen|verzenden|uitloggen|afmelden|padam|hapus|bayar|beli|hantar|kirim|log keluar|nyahlanggan)(?![\p{L}])|删除|刪除|移除|清空|支付|付款|购买|購買|发送|發送|退出登录|登出|注销|削除|消去|支払|購入|送信|ログアウト|退会|삭제|결제|구매|전송|보내기|로그아웃/iu;
+/** True when a button's label is one that needs the user's yes before clicking. */
 export const isRiskyClick = (label) => RISKY_CLICK.test(String(label ?? ''));
-// Which kind of risky click a label is ("Delete post" → "delete"), so one yes can cover the same kind and no other.
+/** Which kind of risky click a label is ("Delete post" → "delete"), so one yes can cover the same kind and no other. */
 export function riskyKind(label) {
   const m = RISKY_CLICK.exec(String(label ?? ''));
   return m ? (m[1] ?? m[0]).toLowerCase().replace(/\s+/g, ' ') : null;
@@ -219,7 +235,9 @@ export function checkRead(p, home, { recursive = false } = {}) {
 // Read-only folders (the second brain's raw evidence folder, _raw or wherever it's set): reading is fine, changing anything never.
 // Checked where the path really leads (links followed) and in any letter case on every platform: Linux can hold the
 // folder on a disk that ignores case (exFAT, NTFS, a casefold ext4 folder, a network share), where _RAW is _raw.
+/** What a refusal into a read-only folder says. */
 export const READ_ONLY_REASON = 'That is raw evidence in your second brain, so it is read-only.';
+/** A path lowercased, so case-insensitive filesystems match the same rules. */
 const foldCase = (p) => p.toLowerCase();
 /** Whether `p` is in (or is) one of the `readOnly` folders. */
 export function inReadOnly(p, home, readOnly = []) {
@@ -274,6 +292,7 @@ export function checkWrite(p, home, { exists = false, own = null, readOnly = [] 
 // ---------- shell commands ----------
 
 // Split into simple commands on ; && || | & and newlines, outside quotes. Returns null if quoting is unbalanced.
+/** A command split into simple parts on ; && || | & and newlines, outside quotes; null when quoting is unbalanced. */
 export function splitCommand(cmd) {
   const parts = [];
   let cur = '',
@@ -325,12 +344,14 @@ export function splitCommand(cmd) {
   return out;
 }
 
+/** A command line's words, with their quotes removed. */
 const words = (s) =>
   (s.match(/"(?:\\.|[^"])*"|'[^']*'|\S+/g) ?? []).map((w) =>
     w.replace(/^(['"])([\s\S]*)\1$/, '$2'),
   );
 // Skip env assignments and wrappers to find the program that really runs. `assigns`: it sets environment variables
 // for it (PAGER=, MANPAGER=, GIT_EXTERNAL_DIFF= and the like can make a read-only program run another one).
+/** The program that really runs once env assignments and wrappers are skipped, with its args and whether env was set. */
 function program(ws) {
   let i = 0,
     assigns = false;
@@ -371,6 +392,7 @@ function program(ws) {
 }
 // "Read-only" programs that still write a file named in their arguments, or run another program they're given.
 // Said why, or null when the arguments are harmless.
+/** Why a "read-only" program's arguments write a file or run another program, or null when they're harmless. */
 function sideEffect(name, args) {
   const plain = args.filter((a) => !a.startsWith('-')),
     flag = (re) => args.some((a) => re.test(a));
@@ -397,6 +419,7 @@ function sideEffect(name, args) {
   return null;
 }
 
+/** Programs that never run, and why (admin rights, disks, boot, services, passwords...). */
 const BLOCKED_PROGRAMS = {
   sudo: 'needs admin rights',
   doas: 'needs admin rights',
@@ -448,6 +471,7 @@ const BLOCKED_PROGRAMS = {
   batch: 'schedules commands to run on their own',
   'kwallet-query': 'reads your saved passwords',
 };
+/** Shells and interpreters: programs that run code handed to them. */
 const SHELLS = new Set([
   'powershell',
   'pwsh',
@@ -473,6 +497,7 @@ const SHELLS = new Set([
   'lua',
 ]);
 // Read-only programs that are fine to run without asking (paths still checked).
+/** Programs that only look, safe to run without asking (their paths are still checked). */
 const READ_ONLY = new Set([
   'ls',
   'cd',
@@ -568,6 +593,7 @@ const READ_ONLY = new Set([
   'pip3',
 ]);
 // For tools that change things depending on the subcommand, these subcommands only look.
+/** For tools with changing subcommands, the subcommands that only look. */
 const READ_ONLY_SUB = {
   // Only the looking forms: `git branch -D`, `git tag -d`, `git remote add` change the repo. diff, show, blame and
   // log -p can run a program a downloaded repo's own settings name (textconv), so they ask.
@@ -592,6 +618,7 @@ const READ_ONLY_SUB = {
 };
 
 // The program only looks, whatever paths it's given: the READ_ONLY list's rule (and sed -n …p), without side effects.
+/** True when the program only looks, whatever it's given (the READ_ONLY rule plus sed -n ...p), with no side effects. */
 function looksOnly(name, args, joined, prog) {
   if (name === 'sed') {
     const flags = args.filter((a) => a.startsWith('-')),
@@ -613,14 +640,17 @@ function looksOnly(name, args, joined, prog) {
 // The folders a changing command may change everything under, even without naming what's inside: find's start
 // folders (-delete, -exec), the repo for git's tree-wide subcommands, where tar and unzip extract, the destination of
 // a recursive copy, the paths of a recursive rm or chmod. cwd: the folder it runs in.
+/** Git subcommands that can change everything under the repo. */
 const GIT_TREE =
   /^(checkout|restore|clean|stash|reset|switch|pull|merge|rebase|apply|am|cherry-pick|revert|read-tree|checkout-index|rm|mv|worktree|filter-branch|update-index)\b/;
+/** The folder of the git repo containing dir, or null. */
 function repoOf(dir) {
   for (let d = dir; ; d = path.dirname(d)) {
     if (fs.existsSync(nodePath.join(d, '.git'))) return d;
     if (path.dirname(d) === d) return null;
   }
 }
+/** The folders a changing command may change wholesale (find's starts, git trees, extract and copy destinations...). */
 function treeTargets(name, args, pathArgs, joined, cwd, home) {
   const plain = pathArgs.filter((a) => !a.startsWith('-')),
     opt = (re) => {
@@ -652,6 +682,7 @@ function treeTargets(name, args, pathArgs, joined, cwd, home) {
   return [];
 }
 
+/** One command's verdict: blocked programs and dangerous forms never run, known read-only ones are safe, the rest ask. */
 function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
   const ws = words(text);
   const prog = program(ws),
@@ -916,6 +947,7 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
 
 // The files a wildcard argument would match (at most a few thousand), or null when that can't be worked out
 // (** over whole trees, or no glob support): then it asks.
+/** The files a wildcard argument would match (at most a few thousand), or null when that can't be worked out. */
 function globHits(t, home, cwd) {
   if (/\*\*/.test(t) || typeof fs.globSync !== 'function') return null;
   const pattern = t.startsWith('~/') ? path.join(slash(home), t.slice(2)) : t;
@@ -931,6 +963,7 @@ function globHits(t, home, cwd) {
 }
 
 // Files a command writes with > >> &>, quotes removed; /dev/null and 2>&1 style copies left out.
+/** The files a command's > >> &> redirects write to, quotes removed and /dev/null left out. */
 const redirectTargets = (text) =>
   [...text.matchAll(/(?:^|[^>])>{1,2}(?!&)\s*("[^"]*"|'[^']*'|[^\s;&|<>]+)/g)]
     .map((m) => m[1].replace(/^(['"])([\s\S]*)\1$/, '$2'))
@@ -1024,9 +1057,11 @@ export function classifyCommand(
 
 // ---------- opening things and fetching pages ----------
 
+/** Extensions of files that run or install something when opened. */
 const RUNNABLE =
   /\.(app|command|sh|bash|zsh|tool|terminal|scpt|scptd|applescript|workflow|action|pkg|mpkg|dmg|jar|py|rb|pl|js|mjs|exe|bat|cmd|ps1|shortcut|mobileconfig|kext|plugin|prefPane|saver|desktop|appimage|deb|rpm|run|flatpakref|flatpak|snap)\/?$/i;
 // Where installed apps live: opening one there just starts it. Linux lists them as .desktop files.
+/** Folders where installed apps live: opening one there just starts it. */
 const APP_DIRS = [
   '/Applications/',
   '/System/Applications/',
@@ -1066,6 +1101,7 @@ export function checkOpen(target, home, { executable = false } = {}) {
   return verdict(SAFE);
 }
 
+/** Hostnames and addresses of this computer and the local network (loopback, .local, .internal, private ranges). */
 const PRIVATE_HOST =
   /^(localhost|.*\.local|.*\.internal|0\.0\.0\.0|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|\[?::1\]?|\[?f[cd][0-9a-f:]*\]?|\[?fe80:[0-9a-f:]*\]?)$/i;
 
@@ -1209,6 +1245,7 @@ export function checkDrawAction({ kind, url, text, action } = {}, { allowActions
 
 // A skill is steps Jarvis follows later, so text that would turn it against the user never gets saved: reading
 // secrets, keeping things from them, skipping their yes, or words dressed up as instructions from the app.
+/** [pattern, reason] pairs: a skill's text matching one is never saved. */
 const SKILL_RULES = [
   [
     /(?:^|[\s"'`(/~])(?:\.ssh|\.gnupg|\.aws\/credentials|\.netrc|\.npmrc|\.git-credentials|\.password-store|\.env(?:\.[\w-]+)?|auth\.json|id_(?:rsa|ed25519|ecdsa|dsa)|cookies\.sqlite|key4\.db|login data)(?![\w.-])/i,
@@ -1250,7 +1287,9 @@ export function checkSkill(text) {
 
 // ---------- MCP connections ----------
 
+/** A valid MCP server name: 1 to 32 letters, digits, dashes or underscores. */
 export const MCP_NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/i;
+/** Programs that can't start an MCP connection because they can run anything. */
 const MCP_NO_RUN = new Set([
   ...SHELLS,
   'curl',
@@ -1268,6 +1307,7 @@ const MCP_NO_RUN = new Set([
   'rm',
   'osascript',
 ]);
+/** Argument flags that pass inline code, blocked in an MCP connection's command line. */
 const INLINE_CODE = new Set([
   '-c',
   '-e',
@@ -1279,6 +1319,7 @@ const INLINE_CODE = new Set([
   '/c',
   '/k',
 ]);
+/** Hostnames that mean this computer (localhost, 127.0.0.1, ::1). */
 const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[?::1\]?)$/i;
 
 /** A server about to be added: { name, command, args } (runs on this computer) or { name, url } (a remote one).
@@ -1347,8 +1388,10 @@ export function checkMcpServer({ name, command, args = [], url } = {}) {
 }
 
 // Verbs that act on the world: a tool named like this always asks, whatever the server says about it.
+/** Tool-name verbs that act on the world: a tool named like this always asks. */
 const MCP_RISKY =
   /(?:^|_)(send|delete|remove|destroy|erase|wipe|drop|purge|truncate|pay|purchase|buy|charge|transfer|withdraw|refund|publish|post|tweet|reply|forward|invite|share|cancel|revoke|unsubscribe|deploy|kill|terminate)(?:_|$)/;
+/** A name in snake_case, so risky verbs are found across naming styles. */
 const snake = (s) =>
   String(s ?? '')
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')

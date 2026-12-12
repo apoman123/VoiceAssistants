@@ -1,12 +1,16 @@
 // Focus mode: a timed block of work. While it runs, Jarvis glances at the window in front (app, title, web address,
 // from the hands helper on macOS and Windows) every so often, and nudges playfully when it stays on a distraction.
+/** How often focus mode looks at the front window. */
 export const CHECK_MS = 20_000; // how often it looks
+/** Glances in a row on a distraction before a nudge. */
 export const DRIFT_CHECKS = 2; // in a row on a distraction before a nudge: a quick glance is fine
+/** The least time between two nudges. */
 export const NUDGE_GAP_MS = 3 * 60_000; // at most one nudge this often
+/** The shortest and longest a focus block may be, in minutes. */
 export const MIN_MINUTES = 5,
   MAX_MINUTES = 240;
 
-// Sites by address; apps and pages by name (in the app's name or the window title).
+/** Sites by address; apps and pages by name (in the app's name or the window title). */
 export const DEFAULT_DISTRACTIONS = [
   'youtube.com',
   'YouTube',
@@ -50,6 +54,7 @@ export function parseDistractions(text) {
   return items.filter((s) => !seen.has(s.toLowerCase()) && seen.add(s.toLowerCase())).slice(0, 60);
 }
 
+/** A URL’s host without www, lower-cased, or '' when it isn’t one. */
 const hostOf = (url) => {
   try {
     return new URL(/^[a-z]+:/i.test(url) ? url : `https://${url}`).hostname
@@ -59,6 +64,7 @@ const hostOf = (url) => {
     return '';
   }
 };
+/** Escapes the characters a RegExp would treat specially. */
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** The entry the front window matches ({ app, title, url }), or null. Jarvis itself never counts. */

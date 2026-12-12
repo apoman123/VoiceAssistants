@@ -4,7 +4,9 @@ import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+/** The most bytes a saved card image may be. */
 export const MAX_BYTES = 12 * 1024 * 1024;
+/** The magic bytes every PNG file starts with. */
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 /** Where it goes: ~/Downloads, or the home folder where there isn't one. */

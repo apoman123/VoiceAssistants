@@ -2,11 +2,13 @@
 // then "Read notes.md" in the recent list. Only names a file, app or site,
 // never a path, a command or what was typed.
 // Either slash, whatever the OS: a Windows path must never show in full on a Mac, or the other way round.
+/** The last segment of a path, whichever slash the OS used. */
 const base = (p) =>
   String(p ?? '')
     .split(/[\\/]+/)
     .filter(Boolean)
     .at(-1) || 'a folder';
+/** A URL’s host without www, or 'a page' when it isn’t one. */
 const host = (u) => {
   try {
     return new URL(String(u)).hostname.replace(/^www\./, '');
@@ -14,18 +16,20 @@ const host = (u) => {
     return 'a page';
   }
 };
+/** Text squeezed to one line and cut to n characters with an ellipsis. */
 const short = (s, n = 28) => {
   s = String(s ?? '')
     .replace(/\s+/g, ' ')
     .trim();
   return s.length > n ? `${s.slice(0, n - 1)}…` : s;
 };
+/** The app name to show for a target, or '' for the screen, the front or a window id. */
 const appOf = (t) => {
   t = String(t ?? '').trim();
   return !t || t === 'screen' || t === 'front' || t.startsWith('window:') ? '' : short(t, 20);
 };
 
-// [while it runs, once it's done] for a tool call; null for the ones that aren't worth a line.
+/** [while it runs, once it's done] for a tool call; null for the ones that aren't worth a line. */
 export function describe(name, args = {}) {
   switch (name) {
     case 'take_screenshot': {
@@ -110,7 +114,7 @@ export function describe(name, args = {}) {
   }
 }
 
-// The recent list: newest first, at most `max` lines. A failed tool says so.
+/** The recent list: newest first, at most `max` lines. A failed tool says so. */
 export function createActivity({ max = 12, now = () => Date.now() } = {}) {
   const recent = [];
   const running = new Map();

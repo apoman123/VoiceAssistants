@@ -4,9 +4,10 @@
 // back when it's free again. Pure pieces here; the turn itself is handled in sidekick.mjs (the failed request is
 // retried on the next model, with a handoff note).
 
+/** Milliseconds in a minute, and in an hour. */
 const MIN = 60_000,
   HOUR = 60 * MIN;
-// How long a platform is left alone when the error doesn't say when it resets.
+/** How long a platform is left alone when the error doesn't say when it resets. */
 export const COOLDOWN = {
   limit: 5 * MIN,
   credit: 60 * MIN,
@@ -16,20 +17,25 @@ export const COOLDOWN = {
   down: 2 * MIN,
 };
 
+/** Error wording for an account out of credit. */
 const CREDIT =
   /insufficient[_ ]quota|credit balance|billing|payment required|\b402\b|out of credits?/i;
+/** Error wording for a usage or rate limit. */
 const LIMIT =
   /usage.?limit|rate.?limit|\b429\b|too many requests|limit (?:has been |was )?(?:reached|exceeded|hit)|hit your (?:usage )?limit|you(?:'ve| have) (?:reached|hit)|exceeded (?:your|the) (?:current )?(?:quota|limit)|quota|resource.?exhausted|tokens? per (?:minute|day)|requests? per (?:minute|day)/i;
+/** Error wording for an overloaded platform. */
 const BUSY = /overloaded|\b529\b|\b503\b|service unavailable|at capacity|capacity/i;
-// Not a limit, but the platform can't be used right now.
+/** Not a limit, but the platform can't be used right now. */
 const AUTH =
   /\b40[13]\b|unauthori[sz]ed|forbidden|invalid[_ ](?:x-)?api[_ -]?key|authentication|not signed in|signed out|token (?:has )?expired|expired token|permission denied/i;
+/** Error wording for a model that isn’t on the account. */
 const MISSING =
   /\b404\b|model[_ ]not[_ ]found|does not exist|no such model|unknown model|unsupported model|not (?:available|supported) (?:on|for|with) (?:your|this)|no longer (?:available|supported)/i;
+/** Error wording for a platform that can’t be reached. */
 const DOWN =
   /ECONNREFUSED|ENOTFOUND|ETIMEDOUT|ECONNRESET|EAI_AGAIN|fetch failed|network error|socket hang up|\b50[024]\b|bad gateway|gateway time-?out|internal server error/i;
 
-// Each error in the chain as text, with the fields that carry the news (status, code…).
+/** Each error in the chain as text, with the fields that carry the news (status, code…). */
 function textOf(err) {
   if (err == null) return '';
   if (typeof err !== 'object') return String(err);
@@ -46,6 +52,7 @@ function textOf(err) {
   return parts.join(' <- ');
 }
 
+/** Milliseconds per unit name (h, m, ms…) in a reset time. */
 const UNIT = (u) =>
   /^h/i.test(u) ? HOUR : /^m(?!s|illi)/i.test(u) ? MIN : /^(ms|milli)/i.test(u) ? 1 : 1000;
 

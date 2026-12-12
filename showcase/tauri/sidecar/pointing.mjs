@@ -1,6 +1,7 @@
 // Screenshots reach the model resized (Retina pixels, then capped), so its x/y are image pixels, not screen points.
 // scale 'norm1000': the model answers on a 0–1000 grid over the image whatever its size (Qwen3-VL, Qwen3.5), so
 // size is that grid and the bounds checks match it.
+/** Maps a screen area to the screenshot’s pixels: origin, per-axis scale, grid size and scale kind. */
 export function shotMap([x, y, w, h], imgW, imgH, scale = 'pixels') {
   const [gw, gh] = scale === 'norm1000' ? [1000, 1000] : [imgW, imgH];
   return { origin: [x, y], sx: w / gw, sy: h / gh, size: [gw, gh], scale };
@@ -42,23 +43,28 @@ export function snapRect(rect, controls) {
   return best ? [...best] : null;
 }
 
+/** Image-pixel (or grid) x, y back to rounded screen points. */
 export function toScreen(map, x, y) {
   return [Math.round(map.origin[0] + x * map.sx), Math.round(map.origin[1] + y * map.sy)];
 }
 
+/** The [w, h] a pixelWidth/pixelHeight output names, or null. */
 export function parseSipsSize(out) {
   const w = +/pixelWidth:\s*(\d+)/.exec(out)?.[1],
     h = +/pixelHeight:\s*(\d+)/.exec(out)?.[1];
   return w > 0 && h > 0 ? [w, h] : null;
 }
 
+/** True when two bounds lists agree within a point. */
 export const sameBounds = (a, b) =>
   !!a && !!b && a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= 1);
 
+/** True when two controls have the same role and trimmed label. */
 const same = (a, b) => a.role === b.role && (a.label ?? '').trim() === (b.label ?? '').trim();
 
 // read_window ids are list positions, so after the page changes the same id can be another control.
 // expected: what read_window listed at that id; fresh: the window's controls now. Returns the live control or null.
+/** The control a read_window id means now: same role and label at that position, else the nearest match by bounds. */
 export function rematch(expected, fresh, id) {
   if (!expected) return null;
   const now = fresh[id - 1];
@@ -74,6 +80,7 @@ export function rematch(expected, fresh, id) {
   return hits[0] ?? null;
 }
 
+/** The words for a look that happened before the user’s latest message. */
 const OLD_LOOK =
   "That's from before the user's latest message, and the screen may have changed since (another page, tab or app). Look again first.";
 
