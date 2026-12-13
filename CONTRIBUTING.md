@@ -4,8 +4,9 @@ Thanks for helping out. Bug reports, ideas and pull requests are all welcome.
 
 ## Setup
 
-With Rust, Node.js 22+, the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) and, on macOS,
-the Xcode Command Line Tools installed. On Linux (WSL included), Tauri's list misses what the voice helper
+With Rust, Node.js 22+, the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/), the Tauri
+CLI for release bundles (`cargo install tauri-cli --version "^2" --locked`) and, on macOS, the Xcode
+Command Line Tools installed. On Linux (WSL included), Tauri's list misses what the voice helper
 needs — ALSA for its audio backend, OpenSSL for model downloads — and the build panics inside `alsa-sys` or
 `openssl-sys` without them:
 

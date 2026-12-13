@@ -61,6 +61,8 @@ cd VoiceAssistants/showcase/tauri
 ```
 
 - Needs Rust, Node.js 22+, [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+- The release bundle (`./build.sh`) also needs the Tauri CLI: `cargo install tauri-cli --version "^2"
+  --locked`. (`./build.sh dev` builds the debug binary without it.)
 - On Linux (WSL included), the voice helper additionally needs `pkg-config`, the ALSA headers (its audio
   backend) and the OpenSSL headers (model downloads) — Tauri's list misses them, and the build panics
   inside `alsa-sys`/`openssl-sys` without them:

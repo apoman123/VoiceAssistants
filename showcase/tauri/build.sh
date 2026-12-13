@@ -56,4 +56,15 @@ if [ "$(uname)" = "Darwin" ] && [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
 fi
 # ./build.sh release --target <triple> builds for one target (used by the release workflow).
 MODE="${1:-}"; [ $# -gt 0 ] && shift
-if [ "$MODE" = "dev" ]; then cargo build; else cargo tauri build ${TAURI_BUNDLES:+--bundles $TAURI_BUNDLES} "$@"; fi
+if [ "$MODE" = "dev" ]; then
+  cargo build
+else
+  # The release bundle needs the tauri-cli cargo subcommand; release.yml installs it the same way.
+  command -v cargo-tauri >/dev/null 2>&1 || {
+    echo 'error: the release bundle needs the Tauri CLI (cargo-tauri) on PATH.' >&2
+    echo '       install it first: cargo install tauri-cli --version "^2" --locked' >&2
+    echo '       (./build.sh dev builds the debug binary without it.)' >&2
+    exit 1
+  }
+  cargo tauri build ${TAURI_BUNDLES:+--bundles $TAURI_BUNDLES} "$@"
+fi
