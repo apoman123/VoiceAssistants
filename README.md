@@ -61,6 +61,16 @@ cd VoiceAssistants/showcase/tauri
 ```
 
 - Needs Rust, Node.js 22+, [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+- On Linux (WSL included), the voice helper's ALSA audio backend additionally needs `pkg-config` and the
+  ALSA headers — Tauri's list misses them, and the build panics inside `alsa-sys` without them:
+
+  ```bash
+  sudo apt update && sudo apt install -y pkg-config libasound2-dev
+  ```
+
+  Building the full app needs Tauri's Linux packages from the link above as well. Note: WSL compiles
+  everything fine, but has no real ALSA capture device by default — the voice helper finds no microphone
+  until you run it on a real Linux desktop.
 - On Windows, run these in **Git Bash**, not PowerShell: `build.sh` is a Bash script.
 - `build.sh` copies `showcase/mobileweb/` into the bundle, so the phone UI ships with the desktop
   app and is served once you enable the LAN toggle.
