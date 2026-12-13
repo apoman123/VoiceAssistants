@@ -61,22 +61,26 @@ cd VoiceAssistants/showcase/tauri
 ```
 
 - Needs Rust, Node.js 22+, [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). On
-  **Linux (WSL included)**, two more things are needed before `./build.sh` — each one matches a build
-  step that fails without it:
+  **WSL**, Node must be installed *inside* Linux (nvm, or the official tarball unpacked into
+  `~/.local`) — the Windows-side Node does not reliably drive the build's `bundle.sh` step.
+- On **Linux (WSL included)**, one apt line and one cargo install are needed before `./build.sh` —
+  each package matches a build step that fails without it: ALSA + OpenSSL headers for the voice
+  helper (`alsa-sys` / `openssl-sys` panics), the webkit/GTK libraries for the app itself, and
+  patchelf + libfuse for the AppImage bundle:
 
   ```bash
-  # Voice helper system libraries: ALSA headers (cpal's audio backend) and OpenSSL headers
-  # (ureq → native-tls, parakeet-rs's model downloads). Without them cargo panics inside
-  # alsa-sys / openssl-sys.
-  sudo apt update && sudo apt install -y pkg-config libasound2-dev libssl-dev
+  sudo apt update && sudo apt install -y \
+    pkg-config libasound2-dev libssl-dev \
+    libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+    libayatana-appindicator3-dev librsvg2-dev libxdo-dev file \
+    patchelf libfuse2t64
 
   # Tauri CLI for the release bundle (`./build.sh dev` builds the debug binary without it).
   cargo install tauri-cli --version "^2" --locked
   ```
 
-  A full app build on Linux also needs Tauri's Linux packages (the webkit2gtk/GTK list behind the
-  link above). Note: WSL compiles everything fine, but has no real ALSA capture device by default —
-  the voice helper finds no microphone until you run it on a real Linux desktop.
+  Note: WSL compiles everything fine, but has no real ALSA capture device by default — the voice
+  helper finds no microphone until you run it on a real Linux desktop.
 - On Windows, run these in **Git Bash**, not PowerShell: `build.sh` is a Bash script.
 - `build.sh` copies `showcase/mobileweb/` into the bundle, so the phone UI ships with the desktop
   app and is served once you enable the LAN toggle.
