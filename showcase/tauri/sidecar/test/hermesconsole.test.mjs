@@ -305,4 +305,93 @@ const ask = async (msg, calls, fail) =>
   await handleHermesConsole({ view: 'chatSend', text: 'hi there' }, { hermes: { env: {}, run } });
   assert.equal(seen[1].input, 'hi there', 'desktop mode sends the text verbatim');
 }
+// ---------- speak / voiceListen: the console's voice bridges ----------
+{
+  const spoken = [];
+  const res = await handleHermesConsole(
+    { view: 'speak', text: 'Hello there.' },
+    { speak: (text) => (spoken.push(text), { ok: true }) },
+  );
+  assert.equal(res.msg.view, 'speak');
+  assert.equal(res.msg.spoken, true);
+  assert.deepEqual(spoken, ['Hello there.']);
+}
+{
+  // Voice off reads as a typed state; a missing bridge or text never throws into the protocol.
+  const off = await handleHermesConsole(
+    { view: 'speak', text: 'Hi' },
+    { speak: () => ({ ok: false, reason: 'voice_off' }) },
+  );
+  assert.equal(off.msg.error.code, 'voice_off');
+  const noText = await handleHermesConsole({ view: 'speak' }, { speak: () => ({ ok: true }) });
+  assert.equal(noText.msg.error.code, 'bad_request');
+  const noBridge = await handleHermesConsole({ view: 'speak', text: 'x' }, {});
+  assert.equal(noBridge.msg.error.code, 'internal');
+}
+{
+  let armed = 0;
+  const res = await handleHermesConsole(
+    { view: 'voiceListen' },
+    { voiceListen: () => (armed++, { listening: true }) },
+  );
+  assert.equal(armed, 1);
+  assert.equal(res.msg.listening, true);
+  const none = await handleHermesConsole({ view: 'voiceListen' }, {});
+  assert.equal(none.msg.error.code, 'internal');
+  // A bridge that reports voice-off maps to the same typed error the speak bridge uses.
+  const off = await handleHermesConsole(
+    { view: 'voiceListen' },
+    { voiceListen: () => ({ ok: false, reason: 'voice_off' }) },
+  );
+  assert.equal(off.msg.error.code, 'voice_off');
+  const bad = await handleHermesConsole(
+    { view: 'voiceListen' },
+    { voiceListen: () => ({ ok: false, reason: 'other' }) },
+  );
+  assert.equal(bad.msg.error.code, 'voice_failed');
+}
+
+// ---------- git views: the workspace rides through as data or typed states ----------
+{
+  const git = {
+    status: async () => ({ configured: true, branch: 'main', dirty: false, files: [] }),
+    diff: async (o) => ({ configured: true, diff: 'd', staged: !!o?.staged }),
+    commit: async (o) =>
+      o.mode === 'auto' && !o.confirm
+        ? { ok: false, code: 'needs_confirm', message: 'confirm?' }
+        : { ok: true, output: 'committed' },
+    push: async () => ({ ok: true, output: 'pushed' }),
+    pr: async () => ({ ok: false, code: 'blocked', message: 'nope' }),
+  };
+  const st = await handleHermesConsole({ view: 'gitStatus' }, { git });
+  assert.equal(st.msg.branch, 'main');
+  const d = await handleHermesConsole({ view: 'gitDiff', staged: true }, { git });
+  assert.equal(d.msg.staged, true);
+  const asked = await handleHermesConsole(
+    { view: 'gitCommit', message: 'm', mode: 'auto' },
+    { git },
+  );
+  assert.equal(
+    asked.msg.error.code,
+    'needs_confirm',
+    'the mode gate rides through as a typed state',
+  );
+  const done = await handleHermesConsole(
+    { view: 'gitCommit', message: 'm', mode: 'full' },
+    { git },
+  );
+  assert.equal(done.msg.output, 'committed');
+  const pushed = await handleHermesConsole(
+    { view: 'gitPush', mode: 'full', confirm: true },
+    { git },
+  );
+  assert.equal(pushed.msg.output, 'pushed');
+  const pr = await handleHermesConsole(
+    { view: 'gitPr', title: 't', mode: 'full', confirm: true },
+    { git },
+  );
+  assert.equal(pr.msg.error.code, 'blocked');
+  const noGit = await handleHermesConsole({ view: 'gitStatus' }, {});
+  assert.equal(noGit.msg.error.code, 'internal');
+}
 console.log('hermesconsole tests: passed');

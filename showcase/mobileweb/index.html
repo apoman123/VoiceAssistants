@@ -15,7 +15,19 @@
     <div class="app">
       <header class="app-header">
         <h1 class="app-title" id="app-title">Hermes</h1>
-        <span class="app-status" id="app-status" role="status" aria-live="polite"></span>
+        <div class="app-header-right">
+          <span class="app-status" id="app-status" role="status" aria-live="polite"></span>
+          <button
+            class="notify-toggle"
+            id="notify-toggle"
+            type="button"
+            aria-pressed="false"
+            aria-label="Notifications"
+            title="Notify me when the agent replies while this tab is hidden"
+          >
+            🔕
+          </button>
+        </div>
       </header>
 
       <main class="app-main" id="app-main" tabindex="-1">

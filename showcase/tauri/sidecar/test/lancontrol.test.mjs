@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import qrcode from 'qrcode-generator';
 import { handleLanControl, lanControl, loadToken, saveToken } from '../lancontrol.mjs';
 
 const TOKEN_RE = /^[0-9a-f]{32}$/;
@@ -99,6 +100,38 @@ assert.ok(
   assert.equal(res.ok, false);
   assert.equal(res.error.code, 'lan_bind_failed');
   await new Promise((resolve) => blocker.close(resolve));
+}
+
+// ---------- pairing QR: the same one-time handoff as the token ----------
+{
+  const qrControl = lanControl({
+    dataDir: tmp,
+    webDir,
+    port: 0,
+    hermes: { env: {}, run: quietRun },
+  });
+  const on = await qrControl.enable();
+  const st = await handleLanControl({ action: 'status' }, qrControl);
+  assert.ok(!('qrSvg' in st.msg), 'status never carries the QR');
+  if (on.url) {
+    assert.match(on.qrSvg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+    const ref = qrcode(0, 'M');
+    ref.addData(`${on.url}#token=${on.token}`);
+    ref.make();
+    // The SVG side is (modules + 2*margin) * cell with cell = margin = 4, so the matrix must
+    // be exactly the one for the pairing URL with its token.
+    const side = Number(on.qrSvg.match(/viewBox="0 0 (\d+) \d+"/)[1]);
+    assert.equal(
+      side / 4 - 8,
+      ref.getModuleCount(),
+      'the QR encodes the pairing URL with its token',
+    );
+    const off = await qrControl.reset();
+    assert.notEqual(off.qrSvg, on.qrSvg, 'a fresh token produces a fresh QR');
+  } else {
+    assert.equal(on.qrSvg, null, 'offline: no URL means no QR');
+  }
+  await qrControl.close();
 }
 
 // ---------- disable ----------

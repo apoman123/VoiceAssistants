@@ -10,8 +10,16 @@ build by `showcase/tauri/build.sh`.
   list; open a transcript to read it.
 - **Chat** — a Hermes-style composer under every open session, plus a `#/chat` view with a
   profile picker for a fresh conversation. Replies are one-shot; the message rides the desktop's
-  stdin transport, never argv. The composer's run-target toggle (🖥 Desktop / 📱 Phone, persisted
-  per tab) chooses where the agent's code runs.
+  stdin transport, never argv. The composer's mode row carries the **permission-mode picker**
+  (Supervised / Auto / Full, persisted per tab) and the run-target toggle (🖥 Desktop / 📱 Phone);
+  the input row carries a **mic** (dictation via the browser's Web Speech APIs, transcripts land in
+  the composer) and the send button. Every assistant bubble has a **🔊 read-aloud** button.
+- **Notifications** — the header toggle asks the browser for notification permission once; from
+  then on a reply that lands while the tab is hidden phones the device (`lib/notify.js`, flag
+  persisted per tab).
+- **Supervised mode** — in Supervised the phone asks (`confirm()`) before running each agent-authored
+  snippet, whether it came from a reply's `phone-run` blocks or from the desktop's exec queue; a
+  declined queued job is reported back as cancelled so the queue moves on.
 - **Phone execution** — in phone mode the app parses the agent's `phone-run` blocks
   (`lib/phoneexec.js`), runs each snippet in a sandboxed Worker (no DOM, fetch disabled, 10 s
   timeout) and sends the results back to the agent; it also polls the desktop's exec queue every
@@ -32,13 +40,16 @@ build by `showcase/tauri/build.sh`.
 
 | File            | Role                                                                  |
 | --------------- | --------------------------------------------------------------------- |
-| `app.js`        | Views, rendering, chat state, the token fragment absorb, exec claim loop |
+| `app.js`        | Views, rendering, chat state, the token fragment absorb, exec claim loop, voice + notify wiring |
 | `lib/api.js`    | Fetch wrapper (Bearer header, typed errors) + the `chat()` and exec-relay calls |
 | `lib/phoneexec.js` | `phone-run` block parser, feedback formatter, sandboxed Worker runner |
+| `lib/perm.js`   | The permission-mode vocabulary mirrored from the sidecar (`permission.mjs`) + the run gate |
+| `lib/voice.js`  | Dictation (Web Speech Recognition) and read-aloud (speechSynthesis) wrappers, injectable for tests |
+| `lib/notify.js` | Notification wrapper with the enable flag persisted in storage        |
 | `lib/state.js`  | Hash router, session filtering, the pure `applyChatReply` reducer     |
 | `lib/format.js` | Time/size/label formatting                                            |
-| `styles.css`    | Tokens from the desktop theme; composer, run-target toggle and chat bubbles |
-| `tests/`        | `node --test` suites (state, api, format, phoneexec)                  |
+| `styles.css`    | Tokens from the desktop theme; composer dock, mode row, mic, bubbles, notify toggle |
+| `tests/`        | `node --test` suites (state, api, format, phoneexec, perm, voice, notify) — CI runs them |
 
 ## Tests
 

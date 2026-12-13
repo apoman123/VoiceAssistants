@@ -1,14 +1,37 @@
-// hermes-console.js — the panel's "Hermes" page: agent profiles, past sessions, cron jobs, gateway status,
-// a Hermes-style text chat with each agent (with a run-target toggle: desktop vs phone execution), plus
-// the "Allow phone connection" toggle that pairs the mobile app. Self-contained on purpose: it builds its
-// own DOM from cached console messages (the panel re-renders call page() again and the data survives),
-// talks to the sidekick through the same invoke bridge as panel.js, and wears the Hermes design tokens
-// from hermes-theme.css. In a plain browser preview (no Tauri bridge) it shows a gentle notice instead of data.
+// hermes-console.js — the panel's "Hermes" page, rebuilt in the t3code shape: a thread sidebar on
+// the left, the open conversation in the middle with a composer dock under it (permission-mode and
+// run-target pickers, dictation and send), and a details column on the right (gateway status, the
+// phone-connection card with its pairing QR, the git workspace, profiles and cron). Self-contained
+// on purpose: it builds its own DOM from cached console messages (the panel re-renders call page()
+// again and the data survives), talks to the sidekick through the same invoke bridge as panel.js,
+// and wears the design tokens from hermes-theme.css. In a plain browser preview (no Tauri bridge)
+// it shows a gentle notice instead of data.
 window.HermesConsole = (() => {
   'use strict';
 
   const TAURI = window.__TAURI__?.core?.invoke;
-  const MAX_TEXT = 600;
+  const MAX_TEXT = 600; // a bubble clamps past this; the transcript keeps the rest on refresh
+  const SPEAK_LIMIT = 4000; // the longest reply handed to the speaker in one read-aloud
+  const VOICE_TIMEOUT_MS = 30_000; // how long the mic waits for a transcript before giving up
+  // The permission-mode vocabulary, mirrored from the sidecar's permission.mjs (same contract):
+  // the picker offers them in this order and every git write rides along with the pick.
+  const PERM_MODES = [
+    {
+      value: 'supervised',
+      label: 'Supervised',
+      hint: 'Approve every code run and every git change.',
+    },
+    {
+      value: 'auto',
+      label: 'Auto',
+      hint: 'Run sandboxed code automatically; confirm every git change.',
+    },
+    {
+      value: 'full',
+      label: 'Full access',
+      hint: 'Commit without asking; pushes and pull requests still confirm.',
+    },
+  ];
 
   /** Sends one message to the sidekick; a no-op without the Tauri bridge (browser preview). */
   const send = (msg) => {
@@ -48,25 +71,22 @@ window.HermesConsole = (() => {
 
   // ----- state -----
   const cache = new Map(); // key -> { loading, fetched, error, data }
-  let sub = 'profiles'; // sub-tab: profiles | sessions | cron
-  let profile = ''; // selected profile for sessions/cron ('' = the CLI's active one)
-  let openSession = null; // session id whose transcript is expanded
-  let openJob = null; // cron job id whose runs are expanded
-  let lan = null; // last lan_control result
-  // Chat send state: the key whose composer is live, the in-flight flag, the last error, the
-  // draft text (kept across re-renders), whether the new-chat card is open, and the last
-  // "sent to phone" note.
-  let chat = {
-    key: null,
-    sending: false,
-    error: null,
-    text: '',
-    pendingText: '',
-    newChat: false,
-    execNote: '',
-  };
+  let profile = ''; // the sessions/cron profile filter ('' = every profile / the CLI's active one)
   let newChatProfile = ''; // profile picked for a new chat ('' = the CLI's active one)
+  let thread = null; // the open conversation: null (welcome) | 'new' | a session id
+  let lan = null; // last lan_control result
+  let permMode = 'auto'; // the permission-mode pick; git writes ride along with it
   let execMode = 'desktop'; // run target chosen in the composer: 'desktop' | 'phone'
+  let threadQuery = ''; // the sidebar search text
+  let draft = ''; // the composer's half-typed message, kept across re-renders
+  let voice = { listening: false, error: null }; // dictation state of the composer's mic
+  let voiceTimer = null; // the mic's give-up timer
+  // The workspace card: the commit message being typed, a pending confirmation, the last note
+  // and error, and whether the review diff is open.
+  let git = { message: '', confirm: null, note: '', error: null, diffOpen: false };
+  // Chat send state: the in-flight flag, the last error, the message being sent (folded into the
+  // transcript when the reply lands), the phone-run note and the read-aloud note.
+  let chat = { sending: false, error: null, pendingText: '', execNote: '', speakNote: '' };
 
   /** The cache entry for a view key, created on first use. */
   const entry = (key) => {
@@ -85,8 +105,6 @@ window.HermesConsole = (() => {
         return `session:${echo.sessionId}`;
       case 'cron':
         return `cron:${echo.profile ?? ''}`;
-      case 'cronJob':
-        return `job:${echo.jobId}:${echo.profile ?? ''}`;
       default:
         return m.view;
     }
@@ -101,11 +119,16 @@ window.HermesConsole = (() => {
     send(msg);
   };
 
-  /** Drops every cached answer so the next page() pass re-asks for everything. */
+  /** Drops every cached answer and resets the open conversation so the next pass starts fresh. */
   const refresh = () => {
     cache.clear();
-    openSession = null;
-    openJob = null;
+    thread = null;
+    git = { message: '', confirm: null, note: '', error: null, diffOpen: false };
+    voice = { listening: false, error: null };
+    if (voiceTimer) {
+      clearTimeout(voiceTimer);
+      voiceTimer = null;
+    }
     renderPane();
   };
 
@@ -117,22 +140,9 @@ window.HermesConsole = (() => {
   };
 
   // ----- small pieces -----
-  /** A pill: state words in Hermes status colors (ok/green, error/red, anything else neutral). */
+  /** A pill: state words in status colors (ok/green, warn/amber, bad/red, anything else neutral). */
   const pill = (text, tone) =>
     el('span', { class: `hz-pill${tone ? ` hz-pill-${tone}` : ''}`, text });
-
-  /** One list row: a clickable button line with a title cell and trailing meta cells. */
-  const row = (title, meta, onClick, open = false) =>
-    el(
-      'button',
-      {
-        type: 'button',
-        class: `hz-row${open ? ' hz-row-open' : ''}`,
-        onclick: onClick,
-      },
-      el('span', { class: 'hz-row-title', text: title }),
-      el('span', { class: 'hz-row-meta' }, ...meta),
-    );
 
   /** The loading / error / empty frame around a list's content. */
   const frame = (key, emptyText, content) => {
@@ -152,100 +162,194 @@ window.HermesConsole = (() => {
     return content(e.data);
   };
 
-  // ----- the three lists -----
-  /** Profiles: name (with the current mark), model, gateway, alias. */
-  const profilesList = () =>
-    frame('profiles', 'No profiles found.', (m) =>
+  // ----- the sidebar: new chat, filters and the thread list -----
+  /** The sidebar's profile filter ('' keeps every profile's threads merged, newest first). */
+  const profilePicker = () => {
+    const names = cache.get('profiles')?.data?.profiles ?? [];
+    if (!names.length) return null;
+    return el(
+      'label',
+      { class: 'hz-picker' },
+      el('span', { class: 'hz-picker-label', text: 'Profile' }),
       el(
-        'div',
-        { class: 'hz-list' },
-        ...m.profiles.map((p) =>
-          row(
+        'select',
+        {
+          onchange: (ev) => {
+            profile = ev.target.value;
+            renderPane();
+          },
+        },
+        el('option', { value: '', selected: profile === '' }, 'All profiles'),
+        ...names.map((p) =>
+          el(
+            'option',
+            { value: p.name, selected: profile === p.name },
             `${p.current ? '◆ ' : ''}${p.name}`,
-            [p.model ?? '—', p.gateway ?? null, p.alias ?? null].filter(Boolean),
-            null,
           ),
         ),
       ),
     );
+  };
 
-  /** One transcript message: a role badge and its text (long messages clamp in CSS). */
-  const messageRow = (msg) =>
+  /** One thread row: the title plus its profile and last-activity meta; clicking opens it. */
+  const threadRow = (s) =>
     el(
-      'div',
-      { class: `hz-msg hz-msg-${msg.role ?? 'x'}` },
-      el('span', { class: 'hz-msg-role', text: msg.role ?? '?' }),
+      'button',
+      {
+        type: 'button',
+        class: `hz-thread${thread === s.id ? ' hz-thread-on' : ''}`,
+        onclick: () => {
+          thread = s.id;
+          chat.error = null;
+          ensure(`session:${s.id}`, {
+            view: 'session',
+            sessionId: s.id,
+            profile: profile || s.profile || undefined,
+          });
+          renderPane();
+        },
+      },
+      el('span', { class: 'hz-thread-title', text: s.title || s.id.slice(0, 14) }),
       el('span', {
-        class: 'hz-msg-text',
-        text: (msg.text ?? '').slice(0, MAX_TEXT) + ((msg.text ?? '').length > MAX_TEXT ? '…' : ''),
+        class: 'hz-thread-meta',
+        text: [s.profile, s.lastActive].filter(Boolean).join(' · '),
       }),
     );
 
-  /**
-   * The Hermes-style composer: the run-target toggle, one text field and a send button; Enter
-   * sends. The draft text lives in `chat` so a re-render mid-typing keeps it. opts.msg builds
-   * the sidekick message; opts.before (optional) sets the send context — which transcript folds
-   * the answer in.
-   */
-  const composer = (opts) => {
-    const submit = () => {
-      const text = (chat.text ?? '').trim();
-      if (!text || chat.sending) return;
-      chat.text = '';
-      chat.pendingText = text;
-      chat.sending = true;
-      chat.error = null;
-      chat.execNote = '';
-      if (opts.before) opts.before(text);
-      send(opts.msg(text));
-      renderPane();
-    };
-    const input = el('input', {
-      type: 'text',
-      class: 'hz-composer-input',
-      placeholder: 'Message the agent…',
-      'aria-label': 'Message',
-      value: chat.text,
-      disabled: chat.sending || undefined,
-      oninput: (ev) => {
-        chat.text = ev.target.value;
-      },
-      onkeydown: (ev) => {
-        if (ev.key === 'Enter' && !ev.isComposing) {
-          ev.preventDefault();
-          submit();
-        }
-      },
-    });
-    const modes = el(
-      'div',
-      { class: 'hz-modes', role: 'group', 'aria-label': 'Run target' },
-      modeButton('desktop', '🖥 Desktop'),
-      modeButton('phone', '📱 Phone'),
-    );
+  /** The sidebar: new-chat button, profile filter, search and the matching threads. */
+  const sidebar = () => {
+    const all = cache.get(`sessions:${profile}`)?.data?.sessions ?? [];
+    const q = threadQuery.trim().toLowerCase();
+    const visible = q
+      ? all.filter(
+          (s) =>
+            String(s.title ?? '')
+              .toLowerCase()
+              .includes(q) ||
+            String(s.id ?? '')
+              .toLowerCase()
+              .includes(q),
+        )
+      : all;
     return el(
-      'div',
-      { class: 'hz-composer-dock' },
-      modes,
+      'nav',
+      { class: 'hz-side', 'aria-label': 'Threads' },
       el(
-        'div',
-        { class: 'hz-composer' },
-        input,
-        el('button', {
+        'button',
+        {
           type: 'button',
-          class: 'px btn ghost mini hz-composer-send',
-          text: chat.sending ? '…' : 'Send',
-          disabled: chat.sending || undefined,
-          onclick: submit,
-        }),
+          class: 'hz-new-btn',
+          onclick: () => {
+            thread = 'new';
+            chat.error = null;
+            renderPane();
+          },
+        },
+        '+ New chat',
+      ),
+      profilePicker(),
+      el('input', {
+        class: 'hz-search',
+        type: 'search',
+        placeholder: 'Search threads…',
+        'aria-label': 'Search threads',
+        value: threadQuery,
+        oninput: (ev) => {
+          threadQuery = ev.target.value;
+          renderPane();
+          // The list was just rebuilt: put the caret back where the user left it.
+          const again = document.querySelector('#pane-hermes .hz-search');
+          if (again) {
+            again.focus();
+            again.setSelectionRange(again.value.length, again.value.length);
+          }
+        },
+      }),
+      frame(`sessions:${profile}`, 'No sessions found.', (m) =>
+        el(
+          'div',
+          { class: 'hz-threads' },
+          ...(m.warnings ?? []).map((w) => el('div', { class: 'hz-warn', text: `Not read: ${w}` })),
+          ...(visible.length
+            ? visible.map(threadRow)
+            : [
+                el('p', {
+                  class: 'hz-note',
+                  text: q ? 'No threads match the search.' : 'Send your first message below.',
+                }),
+              ]),
+        ),
       ),
     );
   };
 
-  /**
-   * One run-target toggle button. Switching redraws the pane; the draft survives because the
-   * input value is bound to chat.text.
-   */
+  // ----- the middle column: the open conversation and its composer -----
+  /** One transcript bubble; assistant bubbles carry a read-aloud button into the app's voice. */
+  const bubble = (msg) =>
+    el(
+      'div',
+      { class: `hz-bubble hz-bubble-${msg.role === 'user' ? 'user' : 'assistant'}` },
+      el('div', {
+        class: 'hz-bubble-text',
+        text: (msg.text ?? '').slice(0, MAX_TEXT) + ((msg.text ?? '').length > MAX_TEXT ? '…' : ''),
+      }),
+      msg.role !== 'user'
+        ? el('button', {
+            type: 'button',
+            class: 'hz-bubble-speak',
+            title: 'Read aloud',
+            'aria-label': 'Read aloud',
+            text: '🔊',
+            onclick: () =>
+              send({
+                type: 'hermes_console',
+                view: 'speak',
+                text: String(msg.text ?? '').slice(0, SPEAK_LIMIT),
+              }),
+          })
+        : null,
+    );
+
+  /** Arms the mic: one listen through the sidekick's voice helper; the transcript rides back as voiceCapture. */
+  const startDictation = () => {
+    if (voice.listening) return;
+    voice.listening = true;
+    voice.error = null;
+    send({ type: 'hermes_console', view: 'voiceListen' });
+    if (voiceTimer) clearTimeout(voiceTimer);
+    voiceTimer = setTimeout(() => {
+      voiceTimer = null;
+      if (!voice.listening) return;
+      voice.listening = false;
+      voice.error = { message: 'No speech heard — the microphone timed out.' };
+      renderPane();
+    }, VOICE_TIMEOUT_MS);
+    renderPane();
+  };
+
+  /** The permission-mode picker: the pick rides along with every git write. */
+  const permPicker = () =>
+    el(
+      'label',
+      { class: 'hz-perm', title: PERM_MODES.find((p) => p.value === permMode)?.hint ?? '' },
+      el('span', { class: 'hz-perm-label', text: 'Mode' }),
+      el(
+        'select',
+        {
+          class: 'hz-perm-select',
+          'aria-label': 'Permission mode',
+          onchange: (ev) => {
+            permMode = ev.target.value;
+            renderPane();
+          },
+        },
+        ...PERM_MODES.map((p) =>
+          el('option', { value: p.value, selected: permMode === p.value }, p.label),
+        ),
+      ),
+    );
+
+  /** One run-target toggle button; switching redraws the pane (the draft survives in `draft`). */
   const modeButton = (mode, label) =>
     el('button', {
       type: 'button',
@@ -259,189 +363,218 @@ window.HermesConsole = (() => {
       },
     });
 
-  /** The profile choice for a new chat ('' keeps the CLI's active profile); hidden with <2 profiles. */
-  const newChatPicker = () => {
-    const names = cache.get('profiles')?.data?.profiles ?? [];
-    if (names.length < 2) return null;
-    return el(
-      'label',
-      { class: 'hz-picker' },
-      el('span', { class: 'hz-picker-label', text: 'Profile' }),
-      el(
-        'select',
-        {
-          onchange: (ev) => {
-            newChatProfile = ev.target.value;
-          },
+  /**
+   * The composer dock: the mode row (permission mode, run target) over the input row (textarea,
+   * mic, send). Enter sends, Shift+Enter adds a line; the draft lives in `draft` so a re-render
+   * mid-typing keeps it. opts.msg builds the sidekick message for one send.
+   */
+  const composerDock = (opts) => {
+    const submit = () => {
+      const text = draft.trim();
+      if (!text || chat.sending) return;
+      draft = '';
+      chat.pendingText = text;
+      chat.sending = true;
+      chat.error = null;
+      chat.execNote = '';
+      chat.speakNote = '';
+      if (opts.before) opts.before(text);
+      send(opts.msg(text));
+      renderPane();
+    };
+    const area = el(
+      'textarea',
+      {
+        class: 'hz-input',
+        rows: '2',
+        placeholder: 'Message the agent…',
+        'aria-label': 'Message',
+        disabled: chat.sending || undefined,
+        oninput: (ev) => {
+          draft = ev.target.value;
         },
-        el('option', { value: '', selected: newChatProfile === '' }, 'CLI default'),
-        ...names.map((p) =>
-          el(
-            'option',
-            { value: p.name, selected: newChatProfile === p.name },
-            `${p.current ? '◆ ' : ''}${p.name}`,
-          ),
+        onkeydown: (ev) => {
+          if (ev.key === 'Enter' && !ev.isComposing) {
+            ev.preventDefault();
+            submit();
+          }
+        },
+      },
+      draft,
+    );
+    return el(
+      'div',
+      { class: 'hz-composer-dock' },
+      el(
+        'div',
+        { class: 'hz-mode-row' },
+        permPicker(),
+        el(
+          'div',
+          { class: 'hz-modes', role: 'group', 'aria-label': 'Run target' },
+          modeButton('desktop', '🖥 Desktop'),
+          modeButton('phone', '📱 Phone'),
         ),
       ),
-    );
-  };
-
-  /** The new-chat card: pick a profile, send the first message; the reply opens the session. */
-  const newChatCard = () => {
-    if (!chat.newChat) return null;
-    return el(
-      'section',
-      { class: 'hz-card' },
-      el('h3', { class: 'hz-card-title', text: 'New chat' }),
-      newChatPicker(),
-      chat.error
-        ? el('p', {
-            class: 'hz-note hz-note-error',
-            text: chat.error.message ?? 'Chat failed.',
-          })
-        : null,
-      chat.execNote ? el('p', { class: 'hz-note', text: chat.execNote }) : null,
-      composer({
-        msg: (text) => ({
-          type: 'hermes_console',
-          view: 'chatSend',
-          text,
-          profile: newChatProfile || undefined,
-          execMode: execMode === 'phone' ? 'phone' : undefined,
-        }),
-        before: () => {
-          chat.newChat = true;
-        },
-      }),
-    );
-  };
-
-  /** Sessions: the recent list; opening one pulls its transcript through sessions export. */
-  const sessionsList = () =>
-    frame(`sessions:${profile}`, 'No sessions found.', (m) =>
       el(
         'div',
-        { class: 'hz-list' },
-        ...(m.warnings ?? []).map((w) => el('div', { class: 'hz-warn', text: `Not read: ${w}` })),
-        ...m.sessions.map((s) => {
-          const open = openSession === s.id;
-          const detail = open
-            ? frame(`session:${s.id}`, 'No transcript.', (d) =>
-                el(
-                  'div',
-                  { class: 'hz-detail' },
-                  el('div', { class: 'hz-msgs' }, ...(d.messages ?? []).map(messageRow)),
-                  chat.error
-                    ? el('p', {
-                        class: 'hz-note hz-note-error',
-                        text: chat.error.message ?? 'Chat failed.',
-                      })
-                    : null,
-                  chat.execNote ? el('p', { class: 'hz-note', text: chat.execNote }) : null,
-                  composer({
-                    msg: (text) => ({
-                      type: 'hermes_console',
-                      view: 'chatSend',
-                      text,
-                      sessionId: s.id,
-                      profile: profile || undefined,
-                      execMode: execMode === 'phone' ? 'phone' : undefined,
-                    }),
-                    before: () => {
-                      chat.key = `session:${s.id}`;
-                      chat.newChat = false;
-                    },
-                  }),
-                ),
-              )
-            : null;
-          return el(
-            'div',
-            { class: 'hz-item' },
-            row(
-              s.title || s.id.slice(0, 14),
-              // Aggregated views tag every row with the profile that holds it.
-              [s.profile, s.lastActive, s.id.slice(0, 14) + '…'].filter(Boolean),
-              () => {
-                openSession = open ? null : s.id;
-                if (openSession)
-                  ensure(`session:${s.id}`, {
-                    view: 'session',
-                    sessionId: s.id,
-                    profile: profile || undefined,
-                  });
-                renderPane();
-              },
-              open,
-            ),
-            detail,
-          );
+        { class: 'hz-composer' },
+        area,
+        el('button', {
+          type: 'button',
+          class: `hz-mic-btn${voice.listening ? ' hz-mic-on' : ''}`,
+          title: voice.listening ? 'Listening…' : 'Dictate into the message',
+          'aria-label': voice.listening ? 'Listening' : 'Dictate',
+          text: voice.listening ? '🎙' : '🎤',
+          disabled: chat.sending || undefined,
+          onclick: startDictation,
+        }),
+        el('button', {
+          type: 'button',
+          class: 'hz-send-btn',
+          text: chat.sending ? '…' : 'Send',
+          disabled: chat.sending || undefined,
+          onclick: submit,
         }),
       ),
+      voice.error
+        ? el('p', { class: 'hz-note hz-note-error', text: voice.error.message ?? '' })
+        : null,
     );
+  };
 
-  /** One cron run: when it fired, its status and the CLI's detail line. */
-  const runRow = (r) =>
+  /** The chat notes shared by the new-chat and open-thread views: error, phone-run and read-aloud. */
+  const chatNotes = () =>
     el(
       'div',
-      { class: 'hz-run' },
-      el('span', { class: 'hz-run-at', text: r.at ?? '—' }),
-      pill(
-        r.status ?? '?',
-        r.status === 'completed' || r.status === 'ok' ? 'ok' : r.status === 'failed' ? 'bad' : null,
-      ),
-      r.detail ? el('span', { class: 'hz-run-detail', text: r.detail }) : null,
+      { class: 'hz-chat-notes' },
+      chat.error
+        ? el('p', { class: 'hz-note hz-note-error', text: chat.error.message ?? 'Chat failed.' })
+        : null,
+      chat.execNote ? el('p', { class: 'hz-note', text: chat.execNote }) : null,
+      chat.speakNote ? el('p', { class: 'hz-note', text: chat.speakNote }) : null,
     );
 
-  /** Cron: jobs of the selected profile; opening one pulls its run history. */
-  const cronList = () =>
-    frame(`cron:${profile}`, 'No scheduled jobs.', (m) =>
+  /** The middle column: the welcome state, the new-chat draft, or the open thread's transcript. */
+  const mainColumn = () => {
+    if (thread === 'new') {
+      const names = cache.get('profiles')?.data?.profiles ?? [];
+      return el(
+        'div',
+        { class: 'hz-main' },
+        el(
+          'div',
+          { class: 'hz-thread-head' },
+          el('h3', { class: 'hz-card-title', text: 'New chat' }),
+          names.length > 1
+            ? el(
+                'label',
+                { class: 'hz-picker' },
+                el('span', { class: 'hz-picker-label', text: 'Profile' }),
+                el(
+                  'select',
+                  {
+                    onchange: (ev) => {
+                      newChatProfile = ev.target.value;
+                    },
+                  },
+                  el('option', { value: '', selected: newChatProfile === '' }, 'CLI default'),
+                  ...names.map((p) =>
+                    el(
+                      'option',
+                      { value: p.name, selected: newChatProfile === p.name },
+                      `${p.current ? '◆ ' : ''}${p.name}`,
+                    ),
+                  ),
+                ),
+              )
+            : null,
+        ),
+        el(
+          'div',
+          { class: 'hz-transcript' },
+          el('p', {
+            class: 'hz-note',
+            text: 'Your first message starts the session — it appears in the sidebar once the agent replies.',
+          }),
+          chatNotes(),
+        ),
+        composerDock({
+          msg: (text) => ({
+            type: 'hermes_console',
+            view: 'chatSend',
+            text,
+            profile: newChatProfile || undefined,
+            execMode: execMode === 'phone' ? 'phone' : undefined,
+          }),
+        }),
+      );
+    }
+    if (thread) {
+      return el(
+        'div',
+        { class: 'hz-main' },
+        frame(`session:${thread}`, 'No transcript.', (d) =>
+          el(
+            'div',
+            { class: 'hz-transcript' },
+            ...(d.messages ?? []).map(bubble),
+            (d.messages ?? []).length === 0
+              ? el('p', {
+                  class: 'hz-note',
+                  text: 'This session has no recorded messages — say hello below.',
+                })
+              : null,
+            chatNotes(),
+          ),
+        ),
+        composerDock({
+          msg: (text) => ({
+            type: 'hermes_console',
+            view: 'chatSend',
+            text,
+            sessionId: thread,
+            profile: profile || undefined,
+            execMode: execMode === 'phone' ? 'phone' : undefined,
+          }),
+        }),
+      );
+    }
+    return el(
+      'div',
+      { class: 'hz-main' },
       el(
         'div',
-        { class: 'hz-list' },
-        ...m.cron.jobs.map((j) => {
-          const open = openJob === j.id;
-          const detail = open
-            ? frame(`job:${j.id}:${profile}`, 'No runs recorded.', (d) =>
-                el('div', { class: 'hz-runs' }, ...(d.runs ?? []).map(runRow)),
-              )
-            : null;
-          const last = j.lastRun;
-          return el(
-            'div',
-            { class: 'hz-item' },
-            row(
-              j.name ?? j.id,
-              [
-                pill(j.state, j.state === 'active' ? 'ok' : null),
-                j.schedule,
-                last ? `last ${last.status ?? ''}`.trim() : null,
-                j.warnings?.length ? `⚠ ${j.warnings.length}` : null,
-              ].filter(Boolean),
-              () => {
-                openJob = open ? null : j.id;
-                if (openJob)
-                  ensure(`job:${j.id}:${profile}`, {
-                    view: 'cronJob',
-                    jobId: j.id,
-                    profile: profile || undefined,
-                  });
-                renderPane();
-              },
-              open,
-            ),
-            detail,
-          );
+        { class: 'hz-welcome' },
+        el('h3', { class: 'hz-card-title', text: 'Hermes console' }),
+        el('p', {
+          class: 'hz-note',
+          text: 'Pick a thread on the left, or start a new conversation with your agent.',
         }),
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'hz-new-btn',
+            onclick: () => {
+              thread = 'new';
+              renderPane();
+            },
+          },
+          '+ New chat',
+        ),
+        chatNotes(),
       ),
     );
+  };
 
-  // ----- status and the phone toggle -----
+  // ----- the details column -----
   /** The gateway/hermes status card: is the scheduler up, and which hermes is this. */
   const statusCard = () =>
     el(
       'section',
       { class: 'hz-card' },
+      el('h3', { class: 'hz-card-title', text: 'Status' }),
       frame('status', '', (m) => {
         const p = m.presence ?? {};
         const s = m.status ?? {};
@@ -456,7 +589,6 @@ window.HermesConsole = (() => {
           ),
           s.pid ? el('span', { class: 'hz-status-item', text: `PID ${s.pid}` }) : null,
           s.heartbeat ? el('span', { class: 'hz-status-item', text: s.heartbeat }) : null,
-          s.hosts ? el('span', { class: 'hz-status-item', text: s.hosts }) : null,
           el(
             'span',
             { class: 'hz-status-item' },
@@ -467,7 +599,7 @@ window.HermesConsole = (() => {
       }),
     );
 
-  /** The "Allow phone connection" card: toggle, the one-time token, and the reset affordance. */
+  /** The "Phone connection" card: toggle, the one-time token, its pairing QR, and the reset. */
   const lanCard = () => {
     const running = !!lan?.running;
     const copy = (text) => async () => {
@@ -528,6 +660,21 @@ window.HermesConsole = (() => {
             el('span', { class: 'hz-note-sub', text: 'Shown once — enter it in the app.' }),
           )
         : null,
+      lan?.qrSvg
+        ? el(
+            'div',
+            { class: 'hz-qr-row' },
+            el('img', {
+              class: 'hz-qr',
+              alt: 'QR code of the pairing URL — scan it with the phone camera',
+              src: `data:image/svg+xml;utf8,${encodeURIComponent(lan.qrSvg)}`,
+            }),
+            el('span', {
+              class: 'hz-note-sub',
+              text: 'Or scan this with the phone camera to open the app paired.',
+            }),
+          )
+        : null,
       running
         ? el(
             'button',
@@ -542,64 +689,227 @@ window.HermesConsole = (() => {
     );
   };
 
-  // ----- the page -----
-  /** The sub-tab button row: Profiles / Sessions / Cron. */
-  const tabs = () =>
-    el(
+  /** Sends one git write with the current permission mode; the confirm bar re-asks with confirm. */
+  const sendGitWrite = (view, payload = {}, confirm = false) => {
+    git.error = null;
+    git.note = '';
+    send({
+      type: 'hermes_console',
+      view,
+      mode: permMode,
+      ...(confirm ? { confirm: true } : {}),
+      ...payload,
+    });
+  };
+
+  /** One workspace write button (Commit / Push / Open PR); each rides the current permission mode. */
+  const gitWriteBtn = (label, view, payload) =>
+    el('button', {
+      type: 'button',
+      class: 'px btn ghost mini',
+      text: label,
+      onclick: () => sendGitWrite(view, payload),
+    });
+
+  /** The confirmation bar a needs_confirm answer raises: the reason plus Confirm/Cancel. */
+  const gitConfirmBar = () => {
+    if (!git.confirm) return null;
+    const { view, payload, reason } = git.confirm;
+    return el(
       'div',
-      { class: 'hz-tabs', role: 'tablist', 'aria-label': 'Hermes console' },
-      ...['profiles', 'sessions', 'cron'].map((t) =>
-        el(
-          'button',
-          {
-            type: 'button',
-            role: 'tab',
-            class: `hz-tab${sub === t ? ' hz-tab-on' : ''}`,
-            'aria-selected': sub === t ? 'true' : 'false',
-            onclick: () => {
-              sub = t;
-              renderPane();
-            },
-          },
-          t[0].toUpperCase() + t.slice(1),
-        ),
-      ),
+      { class: 'hz-git-confirm' },
+      el('p', {
+        class: 'hz-note',
+        text: reason
+          ? `${reason} Run it anyway in ${permMode} mode?`
+          : `Run this ${view.replace('git', '').toLowerCase()} in ${permMode} mode?`,
+      }),
+      el('button', {
+        type: 'button',
+        class: 'px btn ghost mini hz-btn-primary',
+        text: 'Confirm',
+        onclick: () => {
+          git.confirm = null;
+          sendGitWrite(view, payload, true);
+        },
+      }),
+      el('button', {
+        type: 'button',
+        class: 'px btn ghost mini',
+        text: 'Cancel',
+        onclick: () => {
+          git.confirm = null;
+          renderPane();
+        },
+      }),
+    );
+  };
+
+  /** The git workspace card: branch state, the review diff, and the commit/push/PR writes. */
+  const gitCard = () =>
+    el(
+      'section',
+      { class: 'hz-card' },
+      el('h3', { class: 'hz-card-title', text: 'Workspace' }),
+      frame('gitStatus', '', (m) => {
+        if (m.configured === false)
+          return el('p', {
+            class: 'hz-note',
+            text: 'No repository configured — set JARVIS_GIT_REPO on the desktop to point the workspace at one.',
+          });
+        if (m.error)
+          return el('p', {
+            class: 'hz-note hz-note-error',
+            text: m.error.message ?? 'The workspace could not be read.',
+          });
+        const files = m.files ?? [];
+        return el(
+          'div',
+          { class: 'hz-git' },
+          el(
+            'div',
+            { class: 'hz-git-branch' },
+            el('code', { class: 'hz-token', text: m.branch ?? '(detached)' }),
+            m.upstream ? el('span', { class: 'hz-note-sub', text: `→ ${m.upstream}` }) : null,
+            m.ahead ? pill(`↑${m.ahead}`, 'ok') : null,
+            m.behind ? pill(`↓${m.behind}`, null) : null,
+            m.dirty ? pill(`${files.length} changed`, 'warn') : pill('clean', 'ok'),
+          ),
+          files.length
+            ? el(
+                'ul',
+                { class: 'hz-git-files' },
+                ...files.slice(0, 8).map((f) => el('li', { text: `${f.status} ${f.path}` })),
+                files.length > 8
+                  ? el('li', { class: 'hz-note-sub', text: `…and ${files.length - 8} more` })
+                  : null,
+              )
+            : null,
+          el(
+            'div',
+            { class: 'hz-git-actions' },
+            el('button', {
+              type: 'button',
+              class: 'px btn ghost mini',
+              text: git.diffOpen ? 'Hide diff' : 'Review diff',
+              onclick: () => {
+                git.diffOpen = !git.diffOpen;
+                if (git.diffOpen) send({ type: 'hermes_console', view: 'gitDiff' });
+                renderPane();
+              },
+            }),
+          ),
+          git.diffOpen
+            ? frame('gitDiff', 'No diff.', (d) =>
+                d.error
+                  ? el('p', { class: 'hz-note hz-note-error', text: d.error.message })
+                  : el(
+                      'pre',
+                      { class: 'hz-diff' },
+                      d.diff || '(no changes against HEAD)',
+                      d.truncated
+                        ? el('span', { class: 'hz-note-sub', text: ' — truncated' })
+                        : null,
+                    ),
+              )
+            : null,
+          el(
+            'div',
+            { class: 'hz-git-commit' },
+            el('input', {
+              class: 'hz-input',
+              type: 'text',
+              placeholder: 'Commit message…',
+              'aria-label': 'Commit message',
+              value: git.message,
+              oninput: (ev) => {
+                git.message = ev.target.value;
+              },
+              onkeydown: (ev) => {
+                if (ev.key === 'Enter' && !ev.isComposing) {
+                  ev.preventDefault();
+                  sendGitWrite('gitCommit', { message: git.message });
+                }
+              },
+            }),
+            gitWriteBtn('Commit', 'gitCommit', {}),
+            gitWriteBtn('Push', 'gitPush', {}),
+            gitWriteBtn('Open PR', 'gitPr', {}),
+          ),
+          gitConfirmBar(),
+          git.note ? el('p', { class: 'hz-note', text: git.note }) : null,
+          git.error
+            ? el('p', { class: 'hz-note hz-note-error', text: git.error.message ?? '' })
+            : null,
+        );
+      }),
     );
 
-  /** The profile picker for the sessions and cron lists ('' keeps the CLI's active profile). */
-  const profilePicker = () => {
-    const e = cache.get('profiles');
-    const names = e?.data?.profiles ?? [];
-    if (!names.length) return null;
-    return el(
-      'label',
-      { class: 'hz-picker' },
-      el('span', { class: 'hz-picker-label', text: 'Profile' }),
-      el(
-        'select',
-        {
-          onchange: (ev) => {
-            profile = ev.target.value;
-            openSession = null;
-            openJob = null;
-            renderPane();
-          },
-        },
+  /** The profiles card: every profile with its model — the sidebar picker's source of truth. */
+  const profilesCard = () =>
+    el(
+      'details',
+      { class: 'hz-card' },
+      el('summary', { text: 'Profiles' }),
+      frame('profiles', 'No profiles found.', (m) =>
         el(
-          'option',
-          { value: '', selected: profile === '' },
-          sub === 'sessions' ? 'All profiles' : 'CLI default',
-        ),
-        ...names.map((p) =>
-          el(
-            'option',
-            { value: p.name, selected: profile === p.name },
-            `${p.current ? '◆ ' : ''}${p.name}`,
+          'div',
+          { class: 'hz-list' },
+          ...m.profiles.map((p) =>
+            el(
+              'div',
+              { class: 'hz-run' },
+              el('span', { class: 'hz-run-at', text: `${p.current ? '◆ ' : ''}${p.name}` }),
+              el('span', {
+                class: 'hz-run-detail',
+                text: [p.model, p.alias].filter(Boolean).join(' · ') || '—',
+              }),
+            ),
           ),
         ),
       ),
     );
-  };
+
+  /** The cron card: the filtered profile's jobs with state, schedule and last run. */
+  const cronCard = () =>
+    el(
+      'details',
+      { class: 'hz-card' },
+      el('summary', { text: 'Cron' }),
+      frame(`cron:${profile}`, 'No scheduled jobs.', (m) =>
+        el(
+          'div',
+          { class: 'hz-list' },
+          ...m.cron.jobs.map((j) =>
+            el(
+              'div',
+              { class: 'hz-run' },
+              el('span', { class: 'hz-run-at', text: j.name ?? j.id }),
+              pill(j.state, j.state === 'active' ? 'ok' : null),
+              el('span', { class: 'hz-run-detail', text: j.schedule ?? '' }),
+              j.lastRun
+                ? el('span', {
+                    class: 'hz-run-detail',
+                    text: `last ${j.lastRun.status ?? ''}`.trim(),
+                  })
+                : null,
+            ),
+          ),
+        ),
+      ),
+    );
+
+  /** The right-hand column: status, phone pairing, workspace, profiles and cron. */
+  const detailsColumn = () =>
+    el(
+      'aside',
+      { class: 'hz-details', 'aria-label': 'Details' },
+      statusCard(),
+      lanCard(),
+      gitCard(),
+      profilesCard(),
+      cronCard(),
+    );
 
   /**
    * Builds the whole Hermes page. The panel calls this from its PANES registry on every render; the
@@ -619,9 +929,15 @@ window.HermesConsole = (() => {
     }
     ensure('status', { view: 'status' });
     ensure('profiles', { view: 'profiles' });
-    if (sub === 'sessions')
-      ensure(`sessions:${profile}`, { view: 'sessions', profile: profile || undefined });
-    if (sub === 'cron') ensure(`cron:${profile}`, { view: 'cron', profile: profile || undefined });
+    ensure(`sessions:${profile}`, { view: 'sessions', profile: profile || undefined });
+    ensure(`cron:${profile}`, { view: 'cron', profile: profile || undefined });
+    ensure('gitStatus', { view: 'gitStatus' });
+    if (thread && thread !== 'new')
+      ensure(`session:${thread}`, {
+        view: 'session',
+        sessionId: thread,
+        profile: profile || undefined,
+      });
     return [
       el(
         'div',
@@ -629,39 +945,11 @@ window.HermesConsole = (() => {
         el('h2', { class: 'hz-title', text: 'Hermes' }),
         el('span', {
           class: 'hz-sub',
-          text: 'Agent profiles, sessions, cron — and a text chat with each agent',
+          text: 'Threads, voice and a git workspace — modelled on t3code',
         }),
         el('button', { type: 'button', class: 'px btn ghost mini', onclick: refresh }, 'Refresh'),
       ),
-      statusCard(),
-      tabs(),
-      sub === 'profiles' ? profilesList() : null,
-      sub !== 'profiles'
-        ? el(
-            'div',
-            { class: 'hz-picker-row' },
-            profilePicker(),
-            sub === 'sessions'
-              ? el(
-                  'button',
-                  {
-                    type: 'button',
-                    class: 'px btn ghost mini',
-                    onclick: () => {
-                      chat.newChat = !chat.newChat;
-                      chat.error = null;
-                      renderPane();
-                    },
-                  },
-                  chat.newChat ? 'Close new chat' : 'New chat',
-                )
-              : null,
-          )
-        : null,
-      sub === 'sessions' ? newChatCard() : null,
-      sub === 'sessions' ? sessionsList() : null,
-      sub === 'cron' ? cronList() : null,
-      lanCard(),
+      el('div', { class: 'hz-shell' }, sidebar(), mainColumn(), detailsColumn()),
     ];
   };
 
@@ -675,7 +963,7 @@ window.HermesConsole = (() => {
   const onMessage = (m) => {
     if (m.kind === 'lan') {
       // A status answer refreshes the running/port facts; action results replace the whole state
-      // (only those carry the one-time token).
+      // (only those carry the one-time token and its QR).
       lan = m.action === 'status' ? { ...(lan ?? {}), ...m } : m;
       renderPane();
       return;
@@ -689,9 +977,8 @@ window.HermesConsole = (() => {
       chat.pendingText = '';
       if (m.error) {
         chat.error = m.error;
-      } else if (chat.newChat && m.sessionId) {
-        chat.newChat = false;
-        openSession = m.sessionId;
+      } else if (thread === 'new' && m.sessionId) {
+        thread = m.sessionId;
         ensure(`session:${m.sessionId}`, {
           view: 'session',
           sessionId: m.sessionId,
@@ -699,7 +986,7 @@ window.HermesConsole = (() => {
         });
       } else {
         chat.error = null;
-        const e = cache.get(chat.key);
+        const e = cache.get(`session:${thread}`);
         if (e?.data && Array.isArray(e.data.messages))
           e.data = {
             ...e.data,
@@ -721,11 +1008,77 @@ window.HermesConsole = (() => {
               type: 'hermes_console',
               view: 'execJobEnqueue',
               code,
-              sessionId: m.sessionId ?? undefined,
+              sessionId: m.sessionId ?? (thread && thread !== 'new' ? thread : undefined),
               profile: profile || newChatProfile || undefined,
             });
           }
         }
+      }
+      renderPane();
+      return;
+    }
+    if (m.view === 'voiceCapture') {
+      // The mic's transcript: it lands in the composer's draft, ready to edit or send.
+      voice.listening = false;
+      if (voiceTimer) {
+        clearTimeout(voiceTimer);
+        voiceTimer = null;
+      }
+      if (m.error) voice.error = m.error;
+      else {
+        voice.error = null;
+        draft = draft ? `${draft} ${m.text}` : String(m.text ?? '');
+      }
+      renderPane();
+      return;
+    }
+    if (m.view === 'speak') {
+      chat.speakNote = m.error ? (m.error.message ?? 'The reply could not be spoken.') : '';
+      renderPane();
+      return;
+    }
+    if (m.view === 'voiceListen') {
+      // The listen was armed (or refused): the transcript itself arrives as voiceCapture.
+      if (m.error) {
+        voice.listening = false;
+        voice.error = m.error;
+      }
+      renderPane();
+      return;
+    }
+    if (m.view === 'gitCommit' || m.view === 'gitPush' || m.view === 'gitPr') {
+      // A git write: needs_confirm raises the confirmation bar, success notes and re-reads the
+      // status, anything else is an error note. The payload rides in git state.
+      if (m.error?.code === 'needs_confirm') {
+        git.confirm = {
+          view: m.view,
+          reason: m.error.message ?? '',
+          payload:
+            m.view === 'gitCommit'
+              ? { message: git.message }
+              : m.view === 'gitPr'
+                ? { title: git.message }
+                : {},
+        };
+        git.note = '';
+        git.error = null;
+      } else if (m.error) {
+        git.confirm = null;
+        git.error = m.error;
+        git.note = '';
+      } else {
+        git.confirm = null;
+        git.error = null;
+        git.note =
+          m.view === 'gitCommit'
+            ? 'Committed.'
+            : m.view === 'gitPush'
+              ? 'Pushed.'
+              : 'Pull request opened.';
+        if (m.view === 'gitCommit') git.message = '';
+        const e = entry('gitStatus');
+        e.fetched = false;
+        ensure('gitStatus', { view: 'gitStatus' });
       }
       renderPane();
       return;

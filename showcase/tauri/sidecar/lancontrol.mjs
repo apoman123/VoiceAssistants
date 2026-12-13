@@ -2,10 +2,12 @@
 // persists the pairing token in the data dir (atomic write, the store.mjs pattern), and reports status
 // without ever putting the token into a log line or a status payload. The token is handed out exactly
 // once, in the enable()/reset() result, so the user can pair their phone; after that only a reset shows
-// it again. Tests in test/lancontrol.test.mjs.
+// it again. That result also carries a scannable QR of the pairing URL (the same one-time handoff). Tests
+// in test/lancontrol.test.mjs.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import qrcode from 'qrcode-generator';
 import { generateToken, startLanServer } from './lan.mjs';
 
 const TOKEN_FILE = 'lan-token.json';
@@ -39,6 +41,31 @@ export function lanAddress() {
     }
   }
   return null;
+}
+
+/**
+ * Renders a pairing URL as an SVG QR code the phone's camera can scan instead of typing the token.
+ *
+ * Args: url — the full pairing URL including its #token= fragment; null or empty encodes nothing.
+ * Returns: a self-contained SVG string, or null when there is no URL to encode.
+ */
+function pairingQr(url) {
+  if (!url) return null;
+  const qr = qrcode(0, 'M');
+  qr.addData(url);
+  qr.make();
+  const count = qr.getModuleCount(),
+    cell = 4,
+    margin = 4,
+    size = (count + margin * 2) * cell;
+  let d = '';
+  for (let r = 0; r < count; r++) {
+    for (let c = 0; c < count; c++) {
+      if (qr.isDark(r, c))
+        d += `M${(c + margin) * cell} ${(r + margin) * cell}h${cell}v${cell}h-${cell}z`;
+    }
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges"><rect width="${size}" height="${size}" fill="#ffffff"/><path d="${d}" fill="#111111"/></svg>`;
 }
 
 /** Wraps a LAN control result in the panel envelope Rust forwards to window.__panel. */
@@ -82,7 +109,7 @@ export function lanControl(opts = {}) {
     return { ok: true, ...status() };
   };
 
-  /** Starts the server on all interfaces with the stored or a fresh token; returns the token once. */
+  /** Starts the server on all interfaces with the stored or a fresh token; returns the token and a pairing QR once. */
   const enable = async () => {
     await disable();
     if (!dataDir)
@@ -115,12 +142,14 @@ export function lanControl(opts = {}) {
     server = lan;
     boundPort = lan.address().port;
     const addr = lanAddress();
+    const url = addr ? `http://${addr}:${boundPort}/m/` : null;
     log(`lan: serving on port ${boundPort}`);
     return {
       ok: true,
       token,
       port: boundPort,
-      url: addr ? `http://${addr}:${boundPort}/m/` : null,
+      url,
+      qrSvg: pairingQr(url ? `${url}#token=${token}` : null),
       ...status(),
     };
   };
@@ -148,8 +177,8 @@ export function lanControl(opts = {}) {
  *   msg: { action: 'status' | 'enable' | 'disable' | 'reset' }; an unknown action reads as 'status'.
  *   control: the lanControl() instance to act on.
  *
- * Returns: { type: 'panel', msg: { kind: 'lan', action, ... } }; the token appears only in an
- * enable/reset result, never in a status payload.
+ * Returns: { type: 'panel', msg: { kind: 'lan', action, ... } }; the token and its QR appear only in
+ * an enable/reset result, never in a status payload.
  */
 export async function handleLanControl(msg = {}, control) {
   const action = ['status', 'enable', 'disable', 'reset'].includes(msg.action)

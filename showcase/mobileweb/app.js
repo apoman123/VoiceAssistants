@@ -5,6 +5,14 @@
 import { createApi, extractTokenFromHash } from './lib/api.js';
 import { relativeTime, formatSchedule, truncate } from './lib/format.js';
 import { extractPhoneRunBlocks, formatExecFeedback, runPhoneSandbox } from './lib/phoneexec.js';
+import { createNotifier } from './lib/notify.js';
+import {
+  DEFAULT_PERMISSION_MODE,
+  PERMISSION_MODE_OPTIONS,
+  execNeedsApproval,
+  normalizeMode,
+} from './lib/perm.js';
+import { createDictation, hasDictation, speakText } from './lib/voice.js';
 import {
   applyChatReply,
   buildHash,
@@ -58,6 +66,27 @@ function saveExecMode(mode) {
   }
 }
 
+/** sessionStorage key for the permission-mode pick. */
+const PERM_MODE_KEY = 'hermes.perm.mode';
+
+/** Reads the persisted permission mode (auto when absent or storage is unavailable). */
+function loadPermMode() {
+  try {
+    return normalizeMode(window.sessionStorage.getItem(PERM_MODE_KEY));
+  } catch {
+    return DEFAULT_PERMISSION_MODE;
+  }
+}
+
+/** Persists the permission-mode pick; best effort when storage is unavailable. */
+function savePermMode(mode) {
+  try {
+    window.sessionStorage.setItem(PERM_MODE_KEY, mode);
+  } catch {
+    // Storage unavailable: the choice simply won't persist.
+  }
+}
+
 /** Mutable app state: current route, per-view state machines, filters and caches. */
 const state = {
   route: parseHash(window.location.hash),
@@ -84,12 +113,74 @@ const state = {
   profilesCache: null,
   // Run target chosen in the composer ('desktop' | 'phone'), persisted per tab.
   execMode: loadExecMode(),
+  // Permission mode picked in the composer ('supervised' | 'auto' | 'full'), persisted per tab.
+  permMode: loadPermMode(),
+  // Dictation state of the composer's mic ({ listening, error }).
+  voice: { listening: false, error: null },
   // Transient note while the phone runs the agent's snippets ({ key, text } | null).
   execNote: null,
 };
 
 /** Monotonic render counter: a render commits only while its sequence is still the newest. */
 let renderSeq = 0;
+
+// ── Voice & notifications (lib/voice.js, lib/notify.js) ───────────────
+
+/** The header's notification toggle (null when the page predates it). */
+const $notify = document.getElementById('notify-toggle');
+
+/** The phone notifier: enabled flag persisted in sessionStorage, permission asked on demand. */
+const notifier = createNotifier({
+  Notification: window.Notification,
+  storage: window.sessionStorage,
+});
+
+/** The composer input currently on screen, so dictation can append its transcript. */
+let composerInput = null;
+
+/** The one dictation session; its transcript lands in the composer draft. */
+const dictation = createDictation({
+  Recognition: window.SpeechRecognition ?? window.webkitSpeechRecognition,
+  lang: window.navigator?.language || 'en-US',
+  onResult: (text) => {
+    state.voice.listening = false;
+    if (composerInput) {
+      composerInput.value = composerInput.value ? `${composerInput.value} ${text}` : text;
+    }
+    render();
+  },
+  onError: (reason) => {
+    state.voice.listening = false;
+    state.voice.error = reason;
+    render();
+  },
+  onEnd: () => {
+    state.voice.listening = false;
+    render();
+  },
+});
+
+/** Refreshes the header toggle's glyph and aria state from the notifier. */
+function refreshNotifyToggle() {
+  if (!$notify) return;
+  const on = notifier.enabled();
+  $notify.textContent = on ? '🔔' : '🔕';
+  $notify.setAttribute('aria-pressed', String(on));
+  $notify.classList.toggle('on', on);
+}
+
+/** The toggle click: turn off when on, otherwise ask permission once and turn on when granted. */
+$notify?.addEventListener('click', async () => {
+  if (notifier.enabled()) {
+    notifier.setEnabled(false);
+    refreshNotifyToggle();
+    return;
+  }
+  const perm = await notifier.requestPermission();
+  if (perm === 'granted') notifier.setEnabled(true);
+  refreshNotifyToggle();
+});
+refreshNotifyToggle();
 
 /** Reset a view's phase and re-render so its fetch runs again. */
 function retryView(view) {
@@ -386,6 +477,16 @@ async function renderSessionDetail(id) {
       { class: 'bubble', 'data-role': m.role ?? 'assistant' },
       el('span', { class: 'bubble-role', text: m.role ?? 'message' }),
       el('div', { class: 'bubble-body', text: m.text ?? '' }),
+      m.role !== 'user' && String(m.text ?? '').trim() !== ''
+        ? el('button', {
+            class: 'bubble-speak',
+            type: 'button',
+            'aria-label': 'Read aloud',
+            title: 'Read aloud',
+            text: '🔊',
+            onclick: () => speakText(m.text, { synth: window.speechSynthesis }),
+          })
+        : null,
       m.at ? el('span', { class: 'bubble-time', text: relativeTime(m.at) }) : null,
     ),
   );
@@ -436,8 +537,8 @@ function chatErrorNote(key) {
 }
 
 /**
- * The Hermes-style composer: the run-target toggle, one text field and a send button. Enter
- * sends; while a message is in flight both controls are disabled.
+ * The composer dock (t3code shape): the mode row (permission picker + run-target toggle) over the
+ * input row (field, mic, send). Enter sends; while a message is in flight the controls disable.
  */
 function chatBar({ key, placeholder, onSend }) {
   const sending = state.chat.key === key && state.chat.sending;
@@ -454,6 +555,7 @@ function chatBar({ key, placeholder, onSend }) {
       }
     },
   });
+  composerInput = input;
   const button = el('button', {
     class: 'composer-send',
     type: 'button',
@@ -467,18 +569,91 @@ function chatBar({ key, placeholder, onSend }) {
     if (text === '' || (state.chat.key === key && state.chat.sending)) return;
     onSend(text);
   }
+  const mic = el('button', {
+    class: `composer-mic${state.voice.listening ? ' listening' : ''}`,
+    type: 'button',
+    disabled: sending || !hasDictation(window) || undefined,
+    'aria-label': state.voice.listening ? 'Listening — tap to stop' : 'Dictate into the message',
+    title: hasDictation(window) ? 'Dictate into the message' : 'This browser cannot dictate',
+    text: state.voice.listening ? '🎙' : '🎤',
+    onclick: () => {
+      if (state.voice.listening) {
+        dictation.stop();
+        state.voice.listening = false;
+        render();
+        return;
+      }
+      state.voice.error = null;
+      if (!dictation.start()) {
+        state.voice.error = 'dictation_unavailable';
+        render();
+        return;
+      }
+      state.voice.listening = true;
+      render();
+    },
+  });
+  const perm = el(
+    'label',
+    {
+      class: 'composer-perm',
+      title: PERMISSION_MODE_OPTIONS.find((p) => p.value === state.permMode)?.hint ?? '',
+    },
+    el('span', { class: 'composer-perm-label', text: 'Mode' }),
+    el(
+      'select',
+      {
+        class: 'composer-perm-select',
+        'aria-label': 'Permission mode',
+        onchange: (e) => {
+          state.permMode = normalizeMode(e.target.value);
+          savePermMode(state.permMode);
+        },
+      },
+      ...PERMISSION_MODE_OPTIONS.map((p) =>
+        el('option', { value: p.value, text: p.label, selected: p.value === state.permMode }),
+      ),
+    ),
+  );
   const modes = el(
     'div',
-    { class: 'composer-modes', role: 'group', 'aria-label': 'Run target' },
-    modeButton('desktop', '🖥 Desktop'),
-    modeButton('phone', '📱 Phone'),
+    { class: 'composer-mode-row' },
+    perm,
+    el(
+      'div',
+      { class: 'composer-modes', role: 'group', 'aria-label': 'Run target' },
+      modeButton('desktop', '🖥 Desktop'),
+      modeButton('phone', '📱 Phone'),
+    ),
   );
   return el(
     'div',
     { class: 'composer-dock' },
     modes,
-    el('div', { class: 'composer' }, input, button),
+    el('div', { class: 'composer' }, input, mic, button),
+    state.voice.error
+      ? el('div', { class: 'chat-error', text: voiceErrorText(state.voice.error) })
+      : null,
   );
+}
+
+/** Human text for a dictation failure reason. */
+function voiceErrorText(reason) {
+  switch (reason) {
+    case 'not-allowed':
+    case 'service-not-allowed':
+      return 'Microphone access was denied — allow it in the browser settings.';
+    case 'no-speech':
+      return 'No speech heard — try again.';
+    case 'audio-capture':
+      return 'No microphone found on this device.';
+    case 'dictation_unavailable':
+      return 'This browser cannot dictate — type the message instead.';
+    case 'dictation_start_failed':
+      return 'Dictation could not start — try again.';
+    default:
+      return 'Dictation failed — try again.';
+  }
 }
 
 /** One run-target toggle button; switching updates state in place (a re-render would drop a half-typed message). */
@@ -530,6 +705,8 @@ async function sendChat({ key, sessionId, profile, text, round = 0 }) {
     body: applyChatReply(seeded, { userText: text, reply: body.reply, sessionId: body.sessionId }),
   };
   state.chat = { key: null, sending: false, error: null };
+  // A reply that lands while the tab is hidden deserves a phone notification (when enabled).
+  if (document.hidden) notifyReply(body.reply);
   // Phone mode: run the agent's snippets here and send the results back to the agent.
   if (execMode === 'phone' && round < MAX_EXEC_ROUNDS) {
     await handlePhoneRunBlocks({
@@ -552,6 +729,28 @@ async function sendChat({ key, sessionId, profile, text, round = 0 }) {
 const MAX_EXEC_ROUNDS = 2;
 
 /**
+ * Phones a short excerpt of the agent's reply (only when the tab is hidden and the toggle is on).
+ */
+function notifyReply(reply) {
+  const text = typeof reply === 'string' ? reply.trim() : '';
+  if (text === '') return;
+  notifier.notify('Hermes', truncate(text, 160), { tag: 'hermes-reply' });
+}
+
+/**
+ * The supervised-mode gate: in Supervised the user approves each snippet before it runs on this
+ * phone; every other mode runs it straight. confirm() is the browser's own dialog.
+ */
+async function approveRun(code) {
+  if (!execNeedsApproval(state.permMode)) return true;
+  try {
+    return window.confirm(`Run this code on your phone?\n\n${truncate(String(code ?? ''), 400)}`);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The phone side of a phone-mode reply: run each phone-run snippet in the on-device sandbox,
  * show a progress note while running, then send the results back to the agent as one follow-up
  * message (the round counter bounds the automatic follow-ups).
@@ -566,6 +765,7 @@ async function handlePhoneRunBlocks({ key, sessionId, profile, reply, round }) {
   render();
   const results = [];
   for (const block of blocks) {
+    if (!(await approveRun(block.code))) continue; // declined: the snippet simply does not run
     results.push({ ...(await runPhoneSandbox(block.code)), code: block.code });
   }
   state.execNote = null;
@@ -647,6 +847,16 @@ async function renderChat() {
       { class: 'bubble', 'data-role': m.role ?? 'assistant' },
       el('span', { class: 'bubble-role', text: m.role ?? 'message' }),
       el('div', { class: 'bubble-body', text: m.text ?? '' }),
+      m.role !== 'user' && String(m.text ?? '').trim() !== ''
+        ? el('button', {
+            class: 'bubble-speak',
+            type: 'button',
+            'aria-label': 'Read aloud',
+            title: 'Read aloud',
+            text: '🔊',
+            onclick: () => speakText(m.text, { synth: window.speechSynthesis }),
+          })
+        : null,
     ),
   );
   return el(
@@ -1107,6 +1317,21 @@ async function pollExecJobs() {
     const body = await api.execClaim();
     const jobs = Array.isArray(body?.jobs) ? body.jobs : [];
     for (const job of jobs) {
+      if (!(await approveRun(job?.code ?? ''))) {
+        // Declined in Supervised mode: report the job as cancelled so the queue moves on.
+        try {
+          await api.execResult(job.jobId, {
+            ok: false,
+            stdout: '',
+            stderr: '',
+            error: 'Cancelled by the user (supervised mode).',
+            durationMs: 0,
+          });
+        } catch {
+          // The job may have expired while deciding; the queue owns the outcome.
+        }
+        continue;
+      }
       const result = await runPhoneSandbox(job?.code ?? '');
       try {
         await api.execResult(job.jobId, result);

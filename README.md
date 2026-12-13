@@ -27,18 +27,22 @@ assistant. This fork keeps all of that and adds a second half of the app: a cons
 and in your pocket.
 
 - **Hermes console (desktop pane)** — every Hermes profile, its sessions and cron jobs, browsed
-  from the desktop app. Sessions across all profiles are merged newest-first, transcripts open in
-  the pane, and cross-profile search works.
+  from the desktop app in a t3code-style layout: thread sidebar, conversation with a composer
+  dock, and a details column with a git workspace (branch state, diff, commit / push / PR —
+  safety-gated). Sessions across all profiles are merged newest-first, transcripts open in the
+  pane, and cross-profile search works.
 - **Text chat with your agents** — a Hermes-style text input under every open session, plus a
   "New chat" card for a fresh conversation with any profile. Your message rides the CLI's stdin
   (never argv), replies fold into the transcript, and conversations continue with `--resume`.
-  Hard guardrails: 300 s run budget, 20 turns per reply. The composer's run-target toggle
-  (🖥 Desktop / 📱 Phone) lets the agent hand code to the phone, which runs it in an on-device
-  sandbox and feeds the results back.
+  Hard guardrails: 300 s run budget, 20 turns per reply. The composer carries a permission-mode
+  picker (Supervised / Auto / Full), a mic for dictation, read-aloud on every reply, and a
+  run-target toggle (🖥 Desktop / 📱 Phone) that lets the agent hand code to the phone, which runs
+  it in an on-device sandbox and feeds the results back.
 - **Phone companion over your LAN** — the panel's "Allow phone connection" toggle serves the same
-  console at `http://<desktop-ip>:8742/m/`. Open it in any phone browser, or install the Expo app
-  (iOS via Sidestore, Android APK). Bearer pairing token; the LAN API exposes exactly one write
-  route to the agent — the chat.
+  console at `http://<desktop-ip>:8742/m/` — pair by scanning the QR it shows once. Open it in any
+  phone browser, or install the Expo app (iOS via Sidestore, Android APK). The phone UI adds
+  dictation, read-aloud and notifications when the agent replies. Bearer pairing token; the LAN
+  API exposes exactly one write route to the agent — the chat.
 - **A dependency-free mobile web app** (`showcase/mobileweb/`) bundled into the desktop build, and
   an Expo shell (`mobile/`) that embeds it in a WebView.
 
@@ -86,10 +90,14 @@ Open the **Hermes** page in the desktop panel:
 
 - **Sessions** — merged across every profile, newest first; pick one profile or keep "All
   profiles"; open a transcript to read it or keep talking in it.
-- **Chat** — type into any session, or start a new chat from the profile picker. Replies are
-  one-shot (a "Thinking…" bubble, no token streaming); the answer lands when the agent finishes.
+- **Chat** — type into any session (or dictate with the mic), or start a new chat from the
+  profile picker. Replies are one-shot (a "Thinking…" bubble, no token streaming); each has a
+  read-aloud button, and the answer lands when the agent finishes.
+- **Workspace** — the repository's branch state, diff and the safety-gated commit / push / PR
+  writes.
 - **Cron** — scheduled jobs and their recent runs, per profile.
-- **Phone connection** — the toggle that serves the console on your LAN (below).
+- **Phone connection** — the toggle that serves the console on your LAN, with a QR to pair by
+  scanning (below).
 
 Everything goes through the `hermes` CLI installed on your machine — no database access, no extra
 services. Full walkthrough: [docs/HERMES_CONSOLE.md](docs/HERMES_CONSOLE.md).
@@ -99,10 +107,11 @@ services. Full walkthrough: [docs/HERMES_CONSOLE.md](docs/HERMES_CONSOLE.md).
 ### Quickest: your phone's browser (no install)
 
 1. Desktop panel → Hermes page → toggle **Allow phone connection**. The pane shows the pairing
-   token **once** (with a Copy button) and the address to open: `http://<desktop-lan-ip>:8742/m/`.
-2. On the phone, open that address with the token appended as a URL fragment:
-   `http://<desktop-lan-ip>:8742/m/#token=<paste>`. The page absorbs it into session storage —
-   fragments are never sent to the server, so the token never appears in desktop logs.
+   token **once** (with a Copy button), a scannable QR of the same URL, and the address to open:
+   `http://<desktop-lan-ip>:8742/m/`.
+2. On the phone, scan the QR with your camera, or open the address with the token appended as a
+   URL fragment: `http://<desktop-lan-ip>:8742/m/#token=<paste>`. The page absorbs it into session
+   storage — fragments are never sent to the server, so the token never appears in desktop logs.
 3. Loopback connections on the desktop itself never need the token. Turning the toggle off stops
    the server; **Reset token** issues a fresh one.
 

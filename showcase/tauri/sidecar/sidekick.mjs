@@ -9,6 +9,7 @@ import { Agent } from '@kenkaiiii/gg-agent';
 import { ClaudeCodeAgent, claudeCodeInstaller, closeSpare } from './claudecode.mjs';
 import { codexModels, probeCodex, resolveCodex } from './codex.mjs';
 import { handleHermesConsole } from './hermesconsole.mjs';
+import { createGitWorkspace } from './gitworkspace.mjs';
 import { handleLanControl, lanControl } from './lancontrol.mjs';
 import { DEFAULT_LOOK, LOOKS, LOOK_GREETINGS, LOOK_BODY, LOOK_STYLE } from './looks.mjs';
 import { createPhoneExecQueue } from './phoneexec.mjs';
@@ -175,6 +176,7 @@ import {
   LISTEN_SECS,
   listenWait,
   listensAfter,
+  speakable,
 } from './speech.mjs';
 import { createSpeaker, voiceProblemText, voiceWhy } from './speaker.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
@@ -4991,8 +4993,55 @@ const PRIVACY = { microphone: 'Privacy_Microphone', speech: 'Privacy_SpeechRecog
 let mics = { list: [], auto: '' };
 /** Sends the chosen microphone (or automatic) to the voice helper. */
 const micPick = () => send({ type: 'voice_mic', id: config.mic ?? '' });
+// The Hermes console's voice bridges: dictation arms the voice helper once and its transcript is
+// routed to the pane instead of the agent loop; speak reads a console text through the app's voice.
+/** When set (and unexpired), the voice helper's next transcript feeds the Hermes composer. */
+let hermesVoiceUntil = 0;
+
+/** Reads one console text aloud through the app's voice; a clean false-state when voice is off. */
+const speakForConsole = (text) => {
+  if (!VOICE_ON()) return { ok: false, reason: 'voice_off' };
+  const v = speech.start();
+  if (!v) return { ok: false, reason: 'voice_off' };
+  v.say(speakable(text));
+  v.end();
+  return { ok: true };
+};
+
+/** Asks the voice helper to listen once for the Hermes composer; the report arrives as voiceCapture. */
+const listenForConsole = () => {
+  // No voice helper on this machine: fail fast instead of arming a listen nobody answers.
+  if (!speech.on) return { ok: false, reason: 'voice_off' };
+  hermesVoiceUntil = Date.now() + 30_000;
+  send({ type: 'listen' });
+  return { listening: true };
+};
+
 /** Handles the voice helper's reports: listening state, spoken words, mics, language and errors. */
 function onVoice(m) {
+  // A pending Hermes dictation takes the next transcript: it goes to the pane, not the agent loop.
+  if (hermesVoiceUntil) {
+    if (Date.now() > hermesVoiceUntil) hermesVoiceUntil = 0;
+    else if (m.type === 'voice' && m.text?.trim()) {
+      hermesVoiceUntil = 0;
+      send({ type: 'panel', msg: { kind: 'hermes', view: 'voiceCapture', text: m.text.trim() } });
+      return;
+    } else if (m.type === 'voice_error') {
+      hermesVoiceUntil = 0;
+      send({
+        type: 'panel',
+        msg: {
+          kind: 'hermes',
+          view: 'voiceCapture',
+          error: {
+            code: m.code ?? 'voice_failed',
+            message: m.message ?? 'The microphone heard nothing.',
+          },
+        },
+      });
+      return;
+    }
+  }
   if (m.type === 'voice_state') {
     voiceBusy = m.state === 'listening' || m.state === 'processing';
     stir();
@@ -6092,6 +6141,28 @@ const mobileWebDir =
 /** The LAN server behind the panel's phone-connection toggle. */
 /** The phone-exec job queue: one instance shared by the LAN routes and the pane's protocol views. */
 const phoneExec = createPhoneExecQueue();
+/** The Hermes console's git workspace: JARVIS_GIT_REPO when set, else this process's own folder. */
+const gitWorkspace = createGitWorkspace({
+  repo: process.env.JARVIS_GIT_REPO || process.cwd(),
+  run: (bin, args, opts) =>
+    new Promise((resolve, reject) =>
+      execFile(
+        bin,
+        args,
+        { cwd: opts?.cwd, encoding: 'utf8', timeout: 60_000 },
+        (error, stdout, stderr) => {
+          if (!error) resolve({ code: 0, stdout: stdout ?? '', stderr: stderr ?? '' });
+          else if (typeof error.code === 'number')
+            resolve({
+              code: error.code,
+              stdout: error.stdout ?? stdout ?? '',
+              stderr: error.stderr ?? stderr ?? '',
+            });
+          else reject(error); // a spawn failure (a missing binary): the workspace reads it as git_failed
+        },
+      ),
+    ),
+});
 const lanCtl = lanControl({
   dataDir: DATA_DIR,
   webDir: mobileWebDir,
@@ -6133,7 +6204,12 @@ createInterface({ input: process.stdin })
       panelOpen = false;
       logLine('panel_closed', { why: String(m.why ?? ''), ms: Date.now() - panelAt });
     } else if (m.type === 'hermes_console') {
-      handleHermesConsole(m, { phoneExec })
+      handleHermesConsole(m, {
+        phoneExec,
+        git: gitWorkspace,
+        speak: speakForConsole,
+        voiceListen: listenForConsole,
+      })
         .then(send)
         .catch((e) => console.error('hermes console', e));
     } else if (m.type === 'lan_control') {
