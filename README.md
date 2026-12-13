@@ -60,20 +60,23 @@ cd VoiceAssistants/showcase/tauri
 ./build.sh
 ```
 
-- Needs Rust, Node.js 22+, [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
-- The release bundle (`./build.sh`) also needs the Tauri CLI: `cargo install tauri-cli --version "^2"
-  --locked`. (`./build.sh dev` builds the debug binary without it.)
-- On Linux (WSL included), the voice helper additionally needs `pkg-config`, the ALSA headers (its audio
-  backend) and the OpenSSL headers (model downloads) — Tauri's list misses them, and the build panics
-  inside `alsa-sys`/`openssl-sys` without them:
+- Needs Rust, Node.js 22+, [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). On
+  **Linux (WSL included)**, two more things are needed before `./build.sh` — each one matches a build
+  step that fails without it:
 
   ```bash
+  # Voice helper system libraries: ALSA headers (cpal's audio backend) and OpenSSL headers
+  # (ureq → native-tls, parakeet-rs's model downloads). Without them cargo panics inside
+  # alsa-sys / openssl-sys.
   sudo apt update && sudo apt install -y pkg-config libasound2-dev libssl-dev
+
+  # Tauri CLI for the release bundle (`./build.sh dev` builds the debug binary without it).
+  cargo install tauri-cli --version "^2" --locked
   ```
 
-  Building the full app needs Tauri's Linux packages from the link above as well. Note: WSL compiles
-  everything fine, but has no real ALSA capture device by default — the voice helper finds no microphone
-  until you run it on a real Linux desktop.
+  A full app build on Linux also needs Tauri's Linux packages (the webkit2gtk/GTK list behind the
+  link above). Note: WSL compiles everything fine, but has no real ALSA capture device by default —
+  the voice helper finds no microphone until you run it on a real Linux desktop.
 - On Windows, run these in **Git Bash**, not PowerShell: `build.sh` is a Bash script.
 - `build.sh` copies `showcase/mobileweb/` into the bundle, so the phone UI ships with the desktop
   app and is served once you enable the LAN toggle.
