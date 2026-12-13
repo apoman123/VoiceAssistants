@@ -1,0 +1,5 @@
+# Line endings: the repo stores LF and every checkout gets LF. Prettier enforces
+# endOfLine:lf, so a Windows checkout with core.autocrlf=true flipping text files
+# to CRLF would fail the CI format gate on every file. text=auto still lets git
+# detect and pass binary files through untouched.
+* text=auto eol=lf
