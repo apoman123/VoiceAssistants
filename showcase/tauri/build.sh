@@ -30,6 +30,14 @@ case "$TRIPLE" in
       cp "src-tauri/$h-win/target/$TRIPLE/release/jarvis-$h.exe" "src-tauri/binaries/jarvis-$h-$TRIPLE.exe"
     done ;;
   *-linux-*)
+    # The voice helper's ALSA audio backend needs pkg-config and the ALSA headers; a bare Ubuntu/WSL lacks both and
+    # cargo then dies inside alsa-sys with a cryptic panic. CI installs them (ci.yml, release.yml); check here so
+    # local builds get the actionable message instead.
+    if ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists alsa; then
+      echo "error: the Linux voice helper needs pkg-config and the ALSA development headers." >&2
+      echo "       install them first: sudo apt update && sudo apt install -y pkg-config libasound2-dev" >&2
+      exit 1
+    fi
     mkdir -p src-tauri/binaries
     cargo build --release --locked --manifest-path src-tauri/voice-win/Cargo.toml --target "$TRIPLE"
     cp "src-tauri/voice-win/target/$TRIPLE/release/jarvis-voice" "src-tauri/binaries/jarvis-voice-$TRIPLE" ;;

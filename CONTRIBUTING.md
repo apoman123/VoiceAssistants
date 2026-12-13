@@ -5,7 +5,12 @@ Thanks for helping out. Bug reports, ideas and pull requests are all welcome.
 ## Setup
 
 With Rust, Node.js 22+, the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) and, on macOS,
-the Xcode Command Line Tools installed:
+the Xcode Command Line Tools installed. On Linux (WSL included), Tauri's list misses what the voice helper's
+ALSA audio backend needs — without them the build panics inside `alsa-sys`:
+
+```bash
+sudo apt update && sudo apt install -y pkg-config libasound2-dev
+```
 
 ```bash
 git clone https://github.com/apoman123/VoiceAssistants.git
