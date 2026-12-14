@@ -5797,7 +5797,6 @@ async function onMenu(id, via) {
       .catch(() => {});
   else if (id === 'diagnostics') saveDiagnostics();
   else if (id === 'setup') send({ type: 'onboarding' });
-  else if (id === 'intro') send({ type: 'onboarding', mode: 'chat' });
   else if (id === 'snap') areaSnap();
   else if (id === 'list') showList({ seconds: 20 });
   else if (id.startsWith('mic:') && VOICE_OK) {

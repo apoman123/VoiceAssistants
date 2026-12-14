@@ -1131,8 +1131,7 @@
   }
 
   // ---------------------------------------------------------------- Memory
-  // Three tabs — What I remember, Commitments and the agent's own memory — each a page at a time;
-  // Get to know me at the end of the tab row.
+  // Three tabs — What I remember, Commitments and the agent's own memory — each a page at a time.
   /** The Memory page: What I remember, Commitments and Agent memory tabs. */
   function memory() {
     const on = ['commits', 'hermes'].includes(ui.mtab) ? ui.mtab : 'facts';
@@ -1154,7 +1153,6 @@
             if (id === 'hermes') ensureHermesMem();
           },
         ),
-        link('Get to know me', () => act('intro', true), { k: 'intro', disabled: state.intro }),
       ),
       ...(on === 'commits' ? commitList() : on === 'hermes' ? [hermesMemTab()] : factList()),
     ];
