@@ -58,16 +58,39 @@ jobs:
       - name: Init the iOS project
         run: tauri ios init --ci
 
-      # Signing is not configured yet (Phase 9), so a codesign failure is expected; keep the
-      # step non-blocking and surface the logs instead of failing the pipeline.
-      - name: Build the IPA
+      # No Apple certificates on the runner, so build UNSIGNED: SideStore re-signs the .ipa with
+      # the user's own Apple ID. CODE_SIGNING_ALLOWED=NO drops the development-team requirement
+      # that otherwise fails the device build (exit 65). Kept non-blocking while this is tuned.
+      - name: Build (unsigned, for sideloading)
         continue-on-error: true
+        env:
+          CODE_SIGNING_ALLOWED: 'NO'
+          CODE_SIGNING_REQUIRED: 'NO'
+          CODE_SIGN_IDENTITY: ''
         run: tauri ios build --ci
 
-      - name: Upload the IPA (if one was produced)
+      # Tauri 2.13 generates the Xcode project under gen/apple (not gen/ios). Locate the built
+      # .app and package a sideloadable .ipa (Payload/ + zip). The find output is logged so a
+      # miss is debuggable from the run log.
+      - name: Package the .ipa
+        if: always()
+        run: |
+          cd showcase/mobile-tauri/src-tauri
+          echo "--- tauri-produced .ipa? ---"; find gen -name '*.ipa' 2>/dev/null
+          echo "--- .app candidates ---"
+          find gen "$HOME/Library/Developer/Xcode/DerivedData" -name '*.app' -type d 2>/dev/null | head
+          APP=$(find gen "$HOME/Library/Developer/Xcode/DerivedData" -name '*.app' -type d 2>/dev/null | grep -i 'Release-iphoneos' | head -1)
+          [ -z "$APP" ] && APP=$(find gen "$HOME/Library/Developer/Xcode/DerivedData" -name '*.app' -type d 2>/dev/null | grep -iv simulator | head -1)
+          echo "packaging: $APP"
+          if [ -n "$APP" ]; then
+            rm -rf ipa-pack && mkdir -p ipa-pack/Payload && cp -r "$APP" ipa-pack/Payload/
+            (cd ipa-pack && zip -qry "$RUNNER_TEMP/hermes-mobile.ipa" Payload)
+          fi
+
+      - name: Upload the IPA
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: hermes-mobile-ios
-          path: showcase/mobile-tauri/src-tauri/gen/ios/**/*.ipa
+          path: ${{ runner.temp }}/hermes-mobile.ipa
           if-no-files-found: warn
