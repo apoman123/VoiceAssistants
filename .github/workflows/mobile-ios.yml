@@ -1,0 +1,73 @@
+# Builds the Hermes mobile app (Tauri 2, showcase/mobile-tauri) for iOS as an .ipa on a
+# macOS runner — the only place the iOS toolchain (Xcode, `cargo tauri ios`) exists. This
+# is the Phase 0 toolchain check: it proves `tauri ios init` generates the Xcode project and
+# the Rust shell cross-compiles for iOS. Code signing for sideloading (SideStore re-signs with
+# the user's Apple ID) is Phase 9 (docs/MOBILE_APP_PLAN.md §9), so the build step is
+# continue-on-error here: a signing failure is expected and informative, not a red pipeline.
+#
+# The frontend is showcase/mobileweb (frontendDist in tauri.conf.json points at it).
+
+name: Mobile iOS
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'showcase/mobile-tauri/**'
+      - 'showcase/mobileweb/**'
+      - '.github/workflows/mobile-ios.yml'
+  pull_request:
+    paths:
+      - 'showcase/mobile-tauri/**'
+      - 'showcase/mobileweb/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: showcase/mobile-tauri
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: showcase/mobile-tauri/src-tauri -> target
+
+      - name: Install the Tauri CLI
+        run: npm i -g @tauri-apps/cli@^2
+
+      - name: Show versions
+        run: tauri -V; rustc -V; xcodebuild -version
+
+      # Generates src-tauri/gen/ios (the Xcode project). --ci keeps it non-interactive.
+      - name: Init the iOS project
+        run: tauri ios init --ci
+
+      # Signing is not configured yet (Phase 9), so a codesign failure is expected; keep the
+      # step non-blocking and surface the logs instead of failing the pipeline.
+      - name: Build the IPA
+        continue-on-error: true
+        run: tauri ios build --ci
+
+      - name: Upload the IPA (if one was produced)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hermes-mobile-ios
+          path: showcase/mobile-tauri/src-tauri/gen/ios/**/*.ipa
+          if-no-files-found: warn

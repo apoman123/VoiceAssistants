@@ -1,0 +1,73 @@
+# Builds the Hermes mobile app (Tauri 2, showcase/mobile-tauri) for Android as a debug
+# APK. The Android project (gen/android) is generated here — `cargo tauri android init`
+# needs the Android SDK, which the ubuntu runner provides but a dev Windows/macOS machine
+# may not. Release signing is a later phase (see docs/MOBILE_APP_PLAN.md §9); a debug APK
+# installs on any device with "unknown sources" allowed, which is enough to validate the
+# toolchain and try the app on a phone.
+#
+# The frontend is showcase/mobileweb (frontendDist in tauri.conf.json points at it), so a
+# change there also rebuilds the app.
+
+name: Mobile Android
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'showcase/mobile-tauri/**'
+      - 'showcase/mobileweb/**'
+      - '.github/workflows/mobile-android.yml'
+  pull_request:
+    paths:
+      - 'showcase/mobile-tauri/**'
+      - 'showcase/mobileweb/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: showcase/mobile-tauri
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: showcase/mobile-tauri/src-tauri -> target
+
+      # The npm CLI ships a prebuilt binary (fast); `cargo install tauri-cli` would compile
+      # from source on every run. Same tool, same `tauri` subcommands.
+      - name: Install the Tauri CLI
+        run: npm i -g @tauri-apps/cli@^2
+
+      - name: Show versions
+        run: tauri -V; rustc -V; java -version
+
+      # Generates src-tauri/gen/android (the Gradle project). --ci keeps it non-interactive.
+      - name: Init the Android project
+        run: tauri android init --ci
+
+      # Debug APK: signed with the auto-generated debug keystore, no secrets needed.
+      - name: Build the debug APK
+        run: tauri android build --apk --debug
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: hermes-mobile-android-debug
+          path: showcase/mobile-tauri/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
