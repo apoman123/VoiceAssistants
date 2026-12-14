@@ -62,6 +62,20 @@ read-aloud use the browser's Web Speech APIs, notifications fire when a reply la
 tab is hidden. The legacy Hermes screens (Sessions / Profiles / Cron / Status) keep working
 unchanged.
 
+## The chat's backend (Model page)
+
+The **Model** page gained an **Agents** tab: the agents installed on this computer, each with
+the models it can answer on. The list follows the account — Codex's models are its account's
+catalog (`codex debug models`) and show **only while Codex is signed in**; a signed-out agent
+says so instead of hiding its models silently. Hermes lists its own model catalog (fetched by
+`hermes model` once).
+
+Picking a model switches the **chat's backend**: from the next turn on, the conversation runs
+through that agent — the Hermes engine (`hermes chat --format stream-json`, the session resumed
+across turns, its own tools and skills) or the Codex agent (headless, its own sign-in). The
+active agent carries a lit dot; **Back to app models** returns the chat to the app's own
+provider models (the Default tab), which keep working exactly as before.
+
 ## How it is wired
 
 ```
@@ -75,6 +89,8 @@ phone (LAN /m)      ──/api/agents/*──▶ lan.mjs   ──┘        (her
   provider; a missing binary is a typed `provider_missing` with the install hint.
 - `agentconsole.mjs` — the panel protocol (`agent_console` in, `{kind:'agents'}` out); the
   legacy `hermes_console` route keeps answering untouched.
+- `agentbackends.mjs` / `hermesengine.mjs` — the Model page's backend snapshot (detection plus
+  each account's models) and the Hermes chat engine (stream-json turns, session resume).
 - `lan.mjs` — `/api/agents/providers`, `/api/agents/<id>/<view>` and the serialized
   `POST /api/agents/<id>/chat`; `/api/hermes/*` stays as the legacy alias.
 
