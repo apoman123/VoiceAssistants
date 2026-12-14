@@ -17,7 +17,7 @@ import {
   listAgentBackends,
 } from './agentbackends.mjs';
 import { handleHermesConsole } from './hermesconsole.mjs';
-import { cronStatus, hermesPresence, listAllSessions, profileInfo } from './hermes.mjs';
+import { cronStatus, hermesPresence, listAllSessions, profileInfo, runHermes } from './hermes.mjs';
 import {
   connectors as hermesConnectors,
   cron as hermesCron,
@@ -4613,6 +4613,10 @@ let homeHermes = null, // { at, data } — the Home page's Hermes card snapshot,
 const HOME_HERMES_TTL_MS = 5 * 60_000;
 /** Whether the Home page's Hermes card is missing or older than the TTL. */
 const homeStale = () => !homeHermes || Date.now() - homeHermes.at > HOME_HERMES_TTL_MS;
+/** Home card status probes are read-only and quick; cap them well under the 20s default so the card never lingers. */
+const HOME_PROBE_TIMEOUT_MS = 12_000;
+const homeProbeRun = (args, opts = {}) =>
+  runHermes(args, { ...opts, timeout: HOME_PROBE_TIMEOUT_MS });
 /**
  * Refreshes the Home page's Hermes card in the background: presence, the gateway's state and
  * the recent sessions across every profile. The state push lands when it does.
@@ -4621,9 +4625,11 @@ function refreshHomeHermes() {
   if (homeRefreshing) return;
   homeRefreshing = true;
   Promise.all([
-    hermesPresence({ env: process.env }).catch(() => null),
-    cronStatus({ env: process.env }).catch(() => null),
-    listAllSessions({ limit: 6, env: process.env }).catch(() => ({ sessions: [] })),
+    hermesPresence({ env: process.env, run: homeProbeRun }).catch(() => null),
+    cronStatus({ env: process.env, run: homeProbeRun }).catch(() => null),
+    listAllSessions({ limit: 6, env: process.env, run: homeProbeRun }).catch(() => ({
+      sessions: [],
+    })),
   ])
     .then(([presence, gateway, recent]) => {
       homeHermes = {

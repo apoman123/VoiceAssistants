@@ -906,18 +906,20 @@
     const status = !b
       ? 'Detecting the agents on this computer…'
       : !h
-        ? 'Checking the gateway…'
+        ? [b.version ? `v${b.version}` : 'Hermes', 'checking the gateway…'].join(' · ')
         : !h.found
           ? 'Hermes is not installed.'
-          : h.gateway?.running
-            ? [
-                h.version ? `v${h.version}` : null,
-                `Gateway running${h.gateway.pid ? ` (pid ${h.gateway.pid})` : ''}`,
-                h.gateway.heartbeat,
-              ]
-                .filter(Boolean)
-                .join(' · ')
-            : 'Gateway stopped — turns still work; scheduled jobs wait for it.';
+          : h.gateway
+            ? h.gateway.running
+              ? [
+                  h.version ? `v${h.version}` : null,
+                  `Gateway running${h.gateway.pid ? ` (pid ${h.gateway.pid})` : ''}`,
+                  h.gateway.heartbeat,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              : 'Gateway stopped — turns still work; scheduled jobs wait for it.'
+            : 'Gateway status unavailable — turns still work.';
     return el(
       'div',
       { className: 'group' },

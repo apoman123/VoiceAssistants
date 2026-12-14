@@ -476,11 +476,13 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
 }
 .tabs {
   display: flex;
   gap: 16px;
   min-width: 0;
+  flex-wrap: wrap;
 }
 .mhead .link {
   flex: none;
