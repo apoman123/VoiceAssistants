@@ -26,6 +26,12 @@ cd .. && ./build.sh dev                 # web files + sidecar + debug `cargo bui
 ./build.sh                              # release bundle for this OS (signs on macOS if a Developer ID is in the keychain)
 ```
 
+Iterating without a full release: the app runs the *bundled* sidecar (`sidecar/dist/sidekick.mjs`,
+copied to `target/debug/sidecar/` at build time), not the source, and serves the panel from
+`showcase/tauri/dist/`. So after editing sidecar modules run `npm run build`, after editing
+`showcase/panel/` copy it over with `cp -r showcase/panel/. showcase/tauri/dist/panel/`, then restart
+`cargo tauri dev` — it watches neither, and a stale `dist/` is exactly how a change fails to show up.
+
 There is no ESLint ruleset yet. Formatting is enforced with Prettier (config in the
 repo-root `.prettierrc.json`, ignores in `.prettierignore`): from `showcase/tauri/sidecar`,
 `npm run format` rewrites first-party JS (sidecar modules, tests, `showcase/jarvis`,
