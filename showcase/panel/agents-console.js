@@ -1,0 +1,1499 @@
+// agents-console.js — the panel's "Agents" page: the middleware console. A provider rail on top
+// picks which agent backend the page talks to (Hermes, Codex, Claude Code, Antigravity — whatever
+// is installed), the thread sidebar and conversation below belong to that provider, and the
+// details column carries the app-level pieces (phone pairing, git workspace, the project's own
+// jobs and skills) plus the per-provider cron / skills / artifacts sections. It grew out of the
+// Hermes console and keeps every one of its use cases: threads with search, transcripts, new
+// chat, resume, permission modes, the run-target toggle with the phone-exec relay, dictation,
+// read-aloud, a voice-conversation loop, git writes with confirm bars, QR pairing and refresh.
+// Every request has a timeout and a Retry: a lost answer becomes a typed error state, never an
+// endless "Loading…" (the 2026-12-14 stall). In a plain browser preview (no Tauri bridge) it
+// shows a gentle notice instead of data.
+window.AgentsConsole = (() => {
+  'use strict';
+
+  const TAURI = window.__TAURI__?.core?.invoke;
+  const MAX_TEXT = 600; // a bubble clamps past this; the transcript keeps the rest on refresh
+  const SPEAK_LIMIT = 4000; // the longest reply handed to the speaker in one read-aloud
+  const VOICE_TIMEOUT_MS = 30_000; // how long the mic waits for a transcript before giving up
+  const REQUEST_TIMEOUT_MS = 25_000; // how long a console view waits for its answer before a typed timeout
+  // The permission-mode vocabulary, mirrored from the sidecar's permission.mjs (same contract):
+  // the picker offers them in this order and every git write rides along with the pick.
+  const PERM_MODES = [
+    {
+      value: 'supervised',
+      label: 'Supervised',
+      hint: 'Approve every code run and every git change.',
+    },
+    {
+      value: 'auto',
+      label: 'Auto',
+      hint: 'Run sandboxed code automatically; confirm every git change.',
+    },
+    {
+      value: 'full',
+      label: 'Full access',
+      hint: 'Commit without asking; pushes and pull requests still confirm.',
+    },
+  ];
+
+  /**
+   * Sends one message to the sidekick.
+   *
+   * Args:
+   *   msg: the protocol message ({type, view, …}).
+   *   onReject: called with a typed error state when the bridge itself refuses the message.
+   */
+  const send = (msg, onReject) => {
+    if (!TAURI) return;
+    const p = TAURI('sidecar_send', { msg });
+    if (p?.catch && onReject)
+      p.catch((e) =>
+        onReject({
+          code: 'bridge_failed',
+          message: `The app could not deliver the message: ${e?.message ?? e}`,
+        }),
+      );
+  };
+
+  /**
+   * Extracts the ```phone-run fenced blocks from an agent reply — the same contract the phone app's
+   * lib/phoneexec.js parses, so both consoles agree on what the agent may hand over.
+   */
+  const extractPhoneRunBlocks = (text) => {
+    if (typeof text !== 'string' || text === '') return [];
+    const re = /```phone-run[^\S\n]*\n([\s\S]*?)```/g;
+    const blocks = [];
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      const code = m[1].trim();
+      if (code !== '') blocks.push(code);
+    }
+    return blocks;
+  };
+
+  /** Makes an element: text/class/listeners go through props, everything else is an attribute. */
+  const el = (tag, props = {}, ...children) => {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(props)) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k === 'text') n.textContent = v;
+      else if (k === 'class') n.className = v;
+      else if (k.startsWith('on')) n.addEventListener(k.slice(2).toLowerCase(), v);
+      else n.setAttribute(k, v === true ? '' : String(v));
+    }
+    for (const c of children.flat()) if (c) n.append(c);
+    return n;
+  };
+
+  // ----- state -----
+  const cache = new Map(); // key -> { loading, fetched, error, data, msg }
+  let provider = 'hermes'; // the active provider the page talks to
+  let profile = ''; // hermes' profile filter ('' = every profile / the CLI's active one)
+  let newChatProfile = ''; // profile picked for a new hermes chat ('' = the CLI's active one)
+  let thread = null; // the open conversation: null (welcome) | 'new' | 'local' | a session id
+  let localConv = []; // a single-shot provider's conversation (no session id to fold into)
+  let lan = null; // last lan_control result
+  let permMode = 'auto'; // the permission-mode pick; git writes ride along with it
+  let execMode = 'desktop'; // run target chosen in the composer: 'desktop' | 'phone'
+  let voiceMode = false; // the voice-conversation loop: reply spoken, mic re-armed
+  let threadQuery = ''; // the sidebar search text
+  let draft = ''; // the composer's half-typed message, kept across re-renders
+  let voice = { listening: false, error: null }; // dictation state of the composer's mic
+  let voiceTimer = null; // the mic's give-up timer
+  let composerSubmit = null; // the open composer's submit, for the voice loop's auto-send
+  // The workspace card: the commit message being typed, a pending confirmation, the last note
+  // and error, and whether the review diff is open.
+  let git = { message: '', confirm: null, note: '', error: null, diffOpen: false };
+  // Chat send state: the in-flight flag, the last error, the message being sent (folded into the
+  // transcript when the reply lands), the phone-run note and the read-aloud note.
+  let chat = { sending: false, error: null, pendingText: '', execNote: '', speakNote: '' };
+
+  /** The cache entry for a view key, created on first use. */
+  const entry = (key) => {
+    if (!cache.has(key))
+      cache.set(key, { loading: false, fetched: false, error: null, data: null, msg: null });
+    return cache.get(key);
+  };
+
+  /** The capabilities the cached providers answer declare for a provider id. */
+  const capabilitiesOf = (id) =>
+    cache.get('providers')?.data?.providers?.find((p) => p.id === id)?.capabilities ?? null;
+
+  /** The provider descriptor for the active pick, from the cached detection answer. */
+  const activeProvider = () =>
+    cache.get('providers')?.data?.providers?.find((p) => p.id === provider) ?? null;
+
+  /** The cache key a console response belongs to (view + the echoed request fields). */
+  const keyOf = (m) => {
+    const echo = m.echo ?? {};
+    const who = echo.provider ?? provider;
+    switch (m.view) {
+      case 'sessions':
+        return `sessions:${who}:${echo.profile ?? ''}`;
+      case 'session':
+        return `session:${who}:${echo.sessionId}`;
+      case 'cron':
+        return `cron:${who}`;
+      case 'skills':
+        return `skills:${who}`;
+      case 'artifacts':
+        return `artifacts:${who}`;
+      case 'status':
+        return `status:${who}`;
+      default:
+        return m.view;
+    }
+  };
+
+  /** Marks one cache entry failed and redraws (the timeout's and the bridge's typed answer). */
+  const failEntry = (key, error) => {
+    const e = cache.get(key);
+    if (!e) return;
+    e.loading = false;
+    e.error = error;
+    renderPane();
+  };
+
+  /**
+   * Asks the sidekick for a view once (loading or cached answers are not repeated).
+   *
+   * The request message is kept on the entry so Retry can re-send the exact same ask; a request
+   * that neither answers nor fails within REQUEST_TIMEOUT_MS becomes a console_timeout error
+   * state — the pane can never sit on "Loading…" forever.
+   */
+  const ensure = (key, msg) => {
+    const e = entry(key);
+    if (e.loading || e.fetched) return;
+    e.fetched = true;
+    e.loading = true;
+    e.error = null;
+    e.msg = msg;
+    const timer = setTimeout(() => {
+      const cur = cache.get(key);
+      if (cur && cur.loading && !cur.data && cur.msg === msg)
+        failEntry(key, {
+          code: 'console_timeout',
+          message: `The console did not answer "${msg.view}" within ${Math.round(REQUEST_TIMEOUT_MS / 1000)} s.`,
+        });
+    }, REQUEST_TIMEOUT_MS);
+    e.timer = timer;
+    send(msg, (error) => {
+      clearTimeout(timer);
+      failEntry(key, error);
+    });
+  };
+
+  /** Re-sends one entry's exact request (the Retry button on a typed error state). */
+  const retry = (key) => {
+    const e = cache.get(key);
+    if (!e?.msg) return;
+    clearTimeout(e.timer);
+    e.fetched = false;
+    e.loading = false;
+    e.error = null;
+    ensure(key, e.msg);
+    renderPane();
+  };
+
+  /** Drops every cached answer and resets the open conversation so the next pass starts fresh. */
+  const refresh = () => {
+    for (const e of cache.values()) clearTimeout(e.timer);
+    cache.clear();
+    thread = null;
+    localConv = [];
+    git = { message: '', confirm: null, note: '', error: null, diffOpen: false };
+    voice = { listening: false, error: null };
+    if (voiceTimer) {
+      clearTimeout(voiceTimer);
+      voiceTimer = null;
+    }
+    renderPane();
+  };
+
+  /** Redraws the pane directly when it is the visible one (panel re-renders go through page()). */
+  const renderPane = () => {
+    const pane = document.getElementById('pane-agents');
+    if (!pane || pane.hidden) return;
+    pane.replaceChildren(...page());
+  };
+
+  // ----- small pieces -----
+  /** A pill: state words in status colors (ok/green, warn/amber, bad/red, anything else neutral). */
+  const pill = (text, tone) =>
+    el('span', { class: `hz-pill${tone ? ` hz-pill-${tone}` : ''}`, text });
+
+  /** The loading / error / empty frame around a list's content, with the Retry on any error. */
+  const frame = (key, emptyText, content) => {
+    const e = cache.get(key);
+    if (!e) return el('p', { class: 'hz-note', text: 'Loading…' });
+    if (e.loading && !e.data) return el('p', { class: 'hz-note', text: 'Loading…' });
+    if (e.error)
+      return el(
+        'div',
+        { class: 'hz-frame-error' },
+        el(
+          'p',
+          { class: 'hz-note hz-note-error' },
+          e.error.message ?? 'Something went wrong.',
+          e.error.hint ? el('span', { class: 'hz-note-sub', text: ` ${e.error.hint}` }) : null,
+          e.error.code === 'hermes_missing'
+            ? el('span', { class: 'hz-note-sub', text: ' Install the Hermes agent, then refresh.' })
+            : null,
+        ),
+        el('button', {
+          type: 'button',
+          class: 'px btn ghost mini',
+          text: 'Retry',
+          onclick: () => retry(key),
+        }),
+      );
+    if (!e.data) return el('p', { class: 'hz-note', text: emptyText });
+    return content(e.data);
+  };
+
+  /** A capability-hint card: what the provider does not have, and where to get it. */
+  const hintCard = (title, text, hint) =>
+    el(
+      'details',
+      { class: 'hz-card' },
+      el('summary', { text: title }),
+      el('p', { class: 'hz-note', text }),
+      hint ? el('p', { class: 'hz-note-sub', text: hint }) : null,
+    );
+
+  // ----- the provider rail -----
+  /** The rail: one pill per provider with its presence dot; the picked one is the page's voice. */
+  const providerRail = () => {
+    const list = cache.get('providers')?.data?.providers;
+    if (!list)
+      return el(
+        'div',
+        { class: 'hz-rail' },
+        el('p', { class: 'hz-note', text: 'Detecting agents…' }),
+      );
+    return el(
+      'div',
+      { class: 'hz-rail', role: 'group', 'aria-label': 'Agent providers' },
+      ...list.map((p) =>
+        el(
+          'button',
+          {
+            type: 'button',
+            class: `hz-rail-pill${provider === p.id ? ' hz-rail-on' : ''}`,
+            'aria-pressed': provider === p.id ? 'true' : 'false',
+            title: p.found ? (p.version ?? p.label) : (p.hint ?? 'Not installed'),
+            onclick: () => {
+              if (provider === p.id) return;
+              provider = p.id;
+              thread = null;
+              localConv = [];
+              renderPane();
+            },
+          },
+          el('span', { class: `hz-dot${p.found ? ' hz-dot-on' : ''}` }),
+          p.label,
+          p.found && p.version ? el('span', { class: 'hz-rail-ver', text: p.version }) : null,
+        ),
+      ),
+    );
+  };
+
+  // ----- the sidebar: new chat, filters and the thread list -----
+  /** The sidebar's profile filter (hermes only; '' keeps every profile's threads merged). */
+  const profilePicker = () => {
+    if (!capabilitiesOf(provider)?.profiles) return null;
+    const names = cache.get('profiles')?.data?.profiles ?? [];
+    if (!names.length) return null;
+    return el(
+      'label',
+      { class: 'hz-picker' },
+      el('span', { class: 'hz-picker-label', text: 'Profile' }),
+      el(
+        'select',
+        {
+          'aria-label': 'Profile',
+          onchange: (ev) => {
+            profile = ev.target.value;
+            renderPane();
+          },
+        },
+        el('option', { value: '', selected: profile === '' }, 'All profiles'),
+        ...names.map((p) =>
+          el(
+            'option',
+            { value: p.name, selected: profile === p.name },
+            `${p.current ? '◆ ' : ''}${p.name}`,
+          ),
+        ),
+      ),
+    );
+  };
+
+  /** One thread row: the title plus its profile and last-activity meta; clicking opens it. */
+  const threadRow = (s) =>
+    el(
+      'button',
+      {
+        type: 'button',
+        class: `hz-thread${thread === s.id ? ' hz-thread-on' : ''}`,
+        onclick: () => {
+          thread = s.id;
+          chat.error = null;
+          ensure(`session:${provider}:${s.id}`, {
+            view: 'session',
+            sessionId: s.id,
+            provider,
+            profile: profile || undefined,
+          });
+          renderPane();
+        },
+      },
+      el('span', { class: 'hz-thread-title', text: s.title || s.id.slice(0, 14) }),
+      el('span', {
+        class: 'hz-thread-meta',
+        text: [s.profile, s.lastActive].filter(Boolean).join(' · '),
+      }),
+    );
+
+  /** The sessions list key for the active provider and profile filter. */
+  const sessionsKey = () => `sessions:${provider}:${profile}`;
+
+  /** The sidebar: new-chat button, profile filter (hermes), search and the matching threads. */
+  const sidebar = () => {
+    const all = cache.get(sessionsKey())?.data?.sessions ?? [];
+    const q = threadQuery.trim().toLowerCase();
+    const visible = q
+      ? all.filter(
+          (s) =>
+            String(s.title ?? '')
+              .toLowerCase()
+              .includes(q) ||
+            String(s.id ?? '')
+              .toLowerCase()
+              .includes(q),
+        )
+      : all;
+    return el(
+      'nav',
+      { class: 'hz-side', 'aria-label': 'Threads' },
+      el(
+        'button',
+        {
+          type: 'button',
+          class: 'hz-new-btn',
+          onclick: () => {
+            thread = 'new';
+            localConv = [];
+            chat.error = null;
+            renderPane();
+          },
+        },
+        '+ New chat',
+      ),
+      profilePicker(),
+      el('input', {
+        class: 'hz-search',
+        type: 'search',
+        placeholder: 'Search threads…',
+        'aria-label': 'Search threads',
+        value: threadQuery,
+        oninput: (ev) => {
+          threadQuery = ev.target.value;
+          renderPane();
+          // The list was just rebuilt: put the caret back where the user left it.
+          const again = document.querySelector('#pane-agents .hz-search');
+          if (again) {
+            again.focus();
+            again.setSelectionRange(again.value.length, again.value.length);
+          }
+        },
+      }),
+      frame(sessionsKey(), 'No sessions found.', (m) =>
+        el(
+          'div',
+          { class: 'hz-threads' },
+          ...(m.warnings ?? []).map((w) => el('div', { class: 'hz-warn', text: `Not read: ${w}` })),
+          ...(visible.length
+            ? visible.map(threadRow)
+            : [
+                el('p', {
+                  class: 'hz-note',
+                  text: q ? 'No threads match the search.' : 'Send your first message below.',
+                }),
+              ]),
+        ),
+      ),
+    );
+  };
+
+  // ----- the middle column: the open conversation and its composer -----
+  /** One transcript bubble; assistant bubbles carry a read-aloud button into the app's voice. */
+  const bubble = (msg) =>
+    el(
+      'div',
+      { class: `hz-bubble hz-bubble-${msg.role === 'user' ? 'user' : 'assistant'}` },
+      el('div', {
+        class: 'hz-bubble-text',
+        text: (msg.text ?? '').slice(0, MAX_TEXT) + ((msg.text ?? '').length > MAX_TEXT ? '…' : ''),
+      }),
+      msg.role !== 'user'
+        ? el('button', {
+            type: 'button',
+            class: 'hz-bubble-speak',
+            title: 'Read aloud',
+            'aria-label': 'Read aloud',
+            text: '🔊',
+            onclick: () =>
+              send({
+                type: 'agent_console',
+                view: 'speak',
+                text: String(msg.text ?? '').slice(0, SPEAK_LIMIT),
+              }),
+          })
+        : null,
+    );
+
+  /** Arms the mic: one listen through the sidekick's voice helper; the transcript rides back as voiceCapture. */
+  const startDictation = () => {
+    if (voice.listening) return;
+    voice.listening = true;
+    voice.error = null;
+    send({ type: 'agent_console', view: 'voiceListen' });
+    if (voiceTimer) clearTimeout(voiceTimer);
+    voiceTimer = setTimeout(() => {
+      voiceTimer = null;
+      if (!voice.listening) return;
+      voice.listening = false;
+      voice.error = { message: 'No speech heard — the microphone timed out.' };
+      renderPane();
+    }, VOICE_TIMEOUT_MS);
+    renderPane();
+  };
+
+  /** The voice-conversation toggle: on, every reply is spoken and the mic re-arms itself. */
+  const voiceToggle = () =>
+    el('button', {
+      type: 'button',
+      class: `hz-mode-btn${voiceMode ? ' hz-mode-btn-on' : ''}`,
+      'aria-pressed': voiceMode ? 'true' : 'false',
+      title: 'Voice conversation: speak your message, hear the reply, and the mic re-arms',
+      text: voiceMode ? '🔊 Voice on' : '🔊 Voice',
+      onclick: () => {
+        voiceMode = !voiceMode;
+        renderPane();
+      },
+    });
+
+  /** The permission-mode picker: the pick rides along with every git write. */
+  const permPicker = () =>
+    el(
+      'label',
+      { class: 'hz-perm', title: PERM_MODES.find((p) => p.value === permMode)?.hint ?? '' },
+      el('span', { class: 'hz-perm-label', text: 'Mode' }),
+      el(
+        'select',
+        {
+          class: 'hz-perm-select',
+          'aria-label': 'Permission mode',
+          onchange: (ev) => {
+            permMode = ev.target.value;
+            renderPane();
+          },
+        },
+        ...PERM_MODES.map((p) =>
+          el('option', { value: p.value, selected: permMode === p.value }, p.label),
+        ),
+      ),
+    );
+
+  /** One run-target toggle button; switching redraws the pane (the draft survives in `draft`). */
+  const modeButton = (mode, label) =>
+    el('button', {
+      type: 'button',
+      class: `hz-mode-btn${execMode === mode ? ' hz-mode-btn-on' : ''}`,
+      'aria-pressed': execMode === mode ? 'true' : 'false',
+      text: label,
+      onclick: () => {
+        if (execMode === mode) return;
+        execMode = mode;
+        renderPane();
+      },
+    });
+
+  /**
+   * The composer dock: the mode row (permission mode, run target, voice loop) over the input row
+   * (textarea, mic, send). Enter sends, Shift+Enter adds a line; the draft lives in `draft` so a
+   * re-render mid-typing keeps it. opts.msg builds the sidekick message for one send.
+   */
+  const composerDock = (opts) => {
+    /** Sends the draft; the voice loop re-enters through submitDraft(). */
+    const submit = () => {
+      const text = draft.trim();
+      if (!text || chat.sending) return;
+      draft = '';
+      chat.pendingText = text;
+      chat.sending = true;
+      chat.error = null;
+      chat.execNote = '';
+      chat.speakNote = '';
+      if (opts.before) opts.before(text);
+      send(opts.msg(text));
+      renderPane();
+    };
+    composerSubmit = submit;
+    const area = el(
+      'textarea',
+      {
+        class: 'hz-input',
+        rows: '2',
+        placeholder: 'Message the agent…',
+        'aria-label': 'Message',
+        disabled: chat.sending || undefined,
+        oninput: (ev) => {
+          draft = ev.target.value;
+        },
+        onkeydown: (ev) => {
+          if (ev.key === 'Enter' && !ev.isComposing) {
+            ev.preventDefault();
+            submit();
+          }
+        },
+      },
+      draft,
+    );
+    return el(
+      'div',
+      { class: 'hz-composer-dock' },
+      el(
+        'div',
+        { class: 'hz-mode-row' },
+        permPicker(),
+        el(
+          'div',
+          { class: 'hz-modes', role: 'group', 'aria-label': 'Run target' },
+          modeButton('desktop', '🖥 Desktop'),
+          modeButton('phone', '📱 Phone'),
+          voiceToggle(),
+        ),
+      ),
+      el(
+        'div',
+        { class: 'hz-composer' },
+        area,
+        el('button', {
+          type: 'button',
+          class: `hz-mic-btn${voice.listening ? ' hz-mic-on' : ''}`,
+          title: voice.listening ? 'Listening…' : 'Dictate into the message',
+          'aria-label': voice.listening ? 'Listening' : 'Dictate',
+          text: voice.listening ? '🎙' : '🎤',
+          disabled: chat.sending || undefined,
+          onclick: startDictation,
+        }),
+        el('button', {
+          type: 'button',
+          class: 'hz-send-btn',
+          text: chat.sending ? '…' : 'Send',
+          disabled: chat.sending || undefined,
+          onclick: submit,
+        }),
+      ),
+      voice.error
+        ? el('p', { class: 'hz-note hz-note-error', text: voice.error.message ?? '' })
+        : null,
+    );
+  };
+
+  /** The chat notes shared by the new-chat and open-thread views: error, phone-run and read-aloud. */
+  const chatNotes = () =>
+    el(
+      'div',
+      { class: 'hz-chat-notes' },
+      chat.error
+        ? el('p', { class: 'hz-note hz-note-error', text: chat.error.message ?? 'Chat failed.' })
+        : null,
+      chat.execNote ? el('p', { class: 'hz-note', text: chat.execNote }) : null,
+      chat.speakNote ? el('p', { class: 'hz-note', text: chat.speakNote }) : null,
+    );
+
+  /** The message builder for one send in the open conversation (new chat, local or a session). */
+  const chatMsg = (text) => ({
+    type: 'agent_console',
+    view: 'chatSend',
+    provider,
+    text,
+    ...(thread && thread !== 'new' && thread !== 'local' ? { sessionId: thread } : {}),
+    ...(provider === 'hermes' && thread === 'new' ? { profile: newChatProfile || undefined } : {}),
+    ...(execMode === 'phone' ? { execMode: 'phone' } : {}),
+  });
+
+  /** The middle column: the welcome state, the new-chat draft, a local conversation or a thread. */
+  const mainColumn = () => {
+    const caps = capabilitiesOf(provider);
+    if (thread === 'new') {
+      const names = capabilitiesOf(provider)?.profiles
+        ? (cache.get('profiles')?.data?.profiles ?? [])
+        : [];
+      return el(
+        'div',
+        { class: 'hz-main' },
+        el(
+          'div',
+          { class: 'hz-thread-head' },
+          el('h3', {
+            class: 'hz-card-title',
+            text: `New chat — ${activeProvider()?.label ?? provider}`,
+          }),
+          names.length > 1
+            ? el(
+                'label',
+                { class: 'hz-picker' },
+                el('span', { class: 'hz-picker-label', text: 'Profile' }),
+                el(
+                  'select',
+                  {
+                    'aria-label': 'Profile',
+                    onchange: (ev) => {
+                      newChatProfile = ev.target.value;
+                    },
+                  },
+                  el('option', { value: '', selected: newChatProfile === '' }, 'CLI default'),
+                  ...names.map((p) =>
+                    el(
+                      'option',
+                      { value: p.name, selected: newChatProfile === p.name },
+                      `${p.current ? '◆ ' : ''}${p.name}`,
+                    ),
+                  ),
+                ),
+              )
+            : null,
+        ),
+        el(
+          'div',
+          { class: 'hz-transcript' },
+          el('p', {
+            class: 'hz-note',
+            text:
+              thread2Note(provider) ??
+              'Your first message starts the session — it appears in the sidebar once the agent replies.',
+          }),
+          chatNotes(),
+        ),
+        composerDock({ msg: chatMsg }),
+      );
+    }
+    if (thread === 'local') {
+      return el(
+        'div',
+        { class: 'hz-main' },
+        el(
+          'div',
+          { class: 'hz-thread-head' },
+          el('h3', { class: 'hz-card-title', text: 'Conversation' }),
+        ),
+        el('div', { class: 'hz-transcript' }, ...localConv.map(bubble), chatNotes()),
+        composerDock({ msg: chatMsg }),
+      );
+    }
+    if (thread) {
+      return el(
+        'div',
+        { class: 'hz-main' },
+        frame(`session:${provider}:${thread}`, 'No transcript.', (d) =>
+          el(
+            'div',
+            { class: 'hz-transcript' },
+            ...(d.messages ?? []).map(bubble),
+            (d.messages ?? []).length === 0
+              ? el('p', {
+                  class: 'hz-note',
+                  text: 'This session has no recorded messages — say hello below.',
+                })
+              : null,
+            chatNotes(),
+          ),
+        ),
+        composerDock({ msg: chatMsg }),
+      );
+    }
+    return el(
+      'div',
+      { class: 'hz-main' },
+      el(
+        'div',
+        { class: 'hz-welcome' },
+        el('h3', { class: 'hz-card-title', text: 'Agents console' }),
+        el('p', {
+          class: 'hz-note',
+          text: caps
+            ? `Pick an agent above, pick a thread on the left, or start a new conversation with ${
+                activeProvider()?.label ?? provider
+              }.`
+            : 'Detecting the agents installed on this machine…',
+        }),
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'hz-new-btn',
+            onclick: () => {
+              thread = 'new';
+              localConv = [];
+              renderPane();
+            },
+          },
+          '+ New chat',
+        ),
+        chatNotes(),
+      ),
+    );
+  };
+
+  /** The new-chat note: single-shot providers keep the conversation in the pane, not a session. */
+  const thread2Note = (id) =>
+    capabilitiesOf(id)?.chat
+      ? id === 'hermes'
+        ? null
+        : 'One-shot provider: the conversation stays in this pane until you reload.'
+      : null;
+
+  // ----- the details column -----
+  /** The active provider's status card: presence plus whatever its status view reports. */
+  const statusCard = () =>
+    el(
+      'section',
+      { class: 'hz-card' },
+      el('h3', { class: 'hz-card-title', text: 'Status' }),
+      frame(`status:${provider}`, '', (m) => {
+        const p = m.presence ?? {};
+        const s = m.status ?? {};
+        const items = [];
+        if (p.found)
+          items.push(
+            el(
+              'span',
+              { class: 'hz-status-item' },
+              'Installed: ',
+              pill(p.version ? `v${p.version}` : 'yes', 'ok'),
+            ),
+          );
+        else
+          items.push(
+            el(
+              'span',
+              { class: 'hz-status-item' },
+              'Installed: ',
+              pill('not found', 'bad'),
+              m.hint ? el('span', { class: 'hz-note-sub', text: ` ${m.hint}` }) : null,
+            ),
+          );
+        if (s.gatewayRunning !== undefined)
+          items.push(
+            el(
+              'span',
+              { class: 'hz-status-item' },
+              'Gateway: ',
+              pill(s.gatewayRunning ? 'running' : 'stopped', s.gatewayRunning ? 'ok' : 'bad'),
+            ),
+          );
+        if (s.pid) items.push(el('span', { class: 'hz-status-item', text: `PID ${s.pid}` }));
+        if (s.heartbeat) items.push(el('span', { class: 'hz-status-item', text: s.heartbeat }));
+        if (s.sessionsOnDisk !== undefined)
+          items.push(
+            el('span', { class: 'hz-status-item', text: `${s.sessionsOnDisk} sessions on disk` }),
+          );
+        if (s.sessionFiles !== undefined)
+          items.push(
+            el('span', { class: 'hz-status-item', text: `${s.sessionFiles} session files` }),
+          );
+        if (s.skills !== undefined)
+          items.push(el('span', { class: 'hz-status-item', text: `${s.skills} skills` }));
+        return el('div', { class: 'hz-status' }, ...items);
+      }),
+    );
+
+  /** The "Phone connection" card: toggle, the one-time token, its pairing QR, and the reset. */
+  const lanCard = () => {
+    const running = !!lan?.running;
+    const copy = (text) => async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        /* the token stays selectable on screen */
+      }
+    };
+    return el(
+      'section',
+      { class: 'hz-card' },
+      el(
+        'div',
+        { class: 'hz-lan-head' },
+        el('h3', { class: 'hz-card-title', text: 'Phone connection' }),
+        el(
+          'button',
+          {
+            type: 'button',
+            class: `px btn ghost mini${running ? '' : ' hz-btn-primary'}`,
+            onclick: () => send({ type: 'lan_control', action: running ? 'disable' : 'enable' }),
+          },
+          running ? 'Disconnect' : 'Allow phone connection',
+        ),
+      ),
+      lan?.error
+        ? el('p', {
+            class: 'hz-note hz-note-error',
+            text: lan.error.message ?? 'LAN control failed.',
+          })
+        : null,
+      running
+        ? el(
+            'p',
+            { class: 'hz-note' },
+            lan.url
+              ? el('span', { text: 'On your phone: ' })
+              : el('span', { text: `Serving on port ${lan.port}.` }),
+            lan.url ? el('code', { class: 'hz-token', text: lan.url }) : null,
+          )
+        : el('p', {
+            class: 'hz-note',
+            text: lan?.hasToken
+              ? 'A pairing token is stored.'
+              : 'Off — the desktop is only reachable from this machine.',
+          }),
+      lan?.token
+        ? el(
+            'div',
+            { class: 'hz-token-row' },
+            el('code', { class: 'hz-token', text: lan.token }),
+            el(
+              'button',
+              { type: 'button', class: 'px btn ghost mini', onclick: copy(lan.token) },
+              'Copy',
+            ),
+            el('span', { class: 'hz-note-sub', text: 'Shown once — enter it in the app.' }),
+          )
+        : null,
+      lan?.qrSvg
+        ? el(
+            'div',
+            { class: 'hz-qr-row' },
+            el('img', {
+              class: 'hz-qr',
+              alt: 'QR code of the pairing URL — scan it with the phone camera',
+              src: `data:image/svg+xml;utf8,${encodeURIComponent(lan.qrSvg)}`,
+            }),
+            el('span', {
+              class: 'hz-note-sub',
+              text: 'Or scan this with the phone camera to open the app paired.',
+            }),
+          )
+        : null,
+      running
+        ? el(
+            'button',
+            {
+              type: 'button',
+              class: 'px btn ghost mini',
+              onclick: () => send({ type: 'lan_control', action: 'reset' }),
+            },
+            'Reset token',
+          )
+        : null,
+    );
+  };
+
+  /** Sends one git write with the current permission mode; the confirm bar re-asks with confirm. */
+  const sendGitWrite = (view, payload = {}, confirm = false) => {
+    git.error = null;
+    git.note = '';
+    send({
+      type: 'agent_console',
+      view,
+      mode: permMode,
+      ...(confirm ? { confirm: true } : {}),
+      ...payload,
+    });
+  };
+
+  /** One workspace write button (Commit / Push / Open PR); each rides the current permission mode. */
+  const gitWriteBtn = (label, view, payload) =>
+    el('button', {
+      type: 'button',
+      class: 'px btn ghost mini',
+      text: label,
+      onclick: () => sendGitWrite(view, payload),
+    });
+
+  /** The confirmation bar a needs_confirm answer raises: the reason plus Confirm/Cancel. */
+  const gitConfirmBar = () => {
+    if (!git.confirm) return null;
+    const { view, payload, reason } = git.confirm;
+    return el(
+      'div',
+      { class: 'hz-git-confirm' },
+      el('p', {
+        class: 'hz-note',
+        text: reason
+          ? `${reason} Run it anyway in ${permMode} mode?`
+          : `Run this ${view.replace('git', '').toLowerCase()} in ${permMode} mode?`,
+      }),
+      el('button', {
+        type: 'button',
+        class: 'px btn ghost mini hz-btn-primary',
+        text: 'Confirm',
+        onclick: () => {
+          git.confirm = null;
+          sendGitWrite(view, payload, true);
+        },
+      }),
+      el('button', {
+        type: 'button',
+        class: 'px btn ghost mini',
+        text: 'Cancel',
+        onclick: () => {
+          git.confirm = null;
+          renderPane();
+        },
+      }),
+    );
+  };
+
+  /** The git workspace card: branch state, the review diff, and the commit/push/PR writes. */
+  const gitCard = () =>
+    el(
+      'section',
+      { class: 'hz-card' },
+      el('h3', { class: 'hz-card-title', text: 'Workspace' }),
+      frame('gitStatus', '', (m) => {
+        if (m.configured === false)
+          return el('p', {
+            class: 'hz-note',
+            text: 'No repository configured — set JARVIS_GIT_REPO on the desktop to point the workspace at one.',
+          });
+        if (m.error)
+          return el('p', {
+            class: 'hz-note hz-note-error',
+            text: m.error.message ?? 'The workspace could not be read.',
+          });
+        const files = m.files ?? [];
+        return el(
+          'div',
+          { class: 'hz-git' },
+          el(
+            'div',
+            { class: 'hz-git-branch' },
+            el('code', { class: 'hz-token', text: m.branch ?? '(detached)' }),
+            m.upstream ? el('span', { class: 'hz-note-sub', text: `→ ${m.upstream}` }) : null,
+            m.ahead ? pill(`↑${m.ahead}`, 'ok') : null,
+            m.behind ? pill(`↓${m.behind}`, null) : null,
+            m.dirty ? pill(`${files.length} changed`, 'warn') : pill('clean', 'ok'),
+          ),
+          files.length
+            ? el(
+                'ul',
+                { class: 'hz-git-files' },
+                ...files.slice(0, 8).map((f) => el('li', { text: `${f.status} ${f.path}` })),
+                files.length > 8
+                  ? el('li', { class: 'hz-note-sub', text: `…and ${files.length - 8} more` })
+                  : null,
+              )
+            : null,
+          el(
+            'div',
+            { class: 'hz-git-actions' },
+            el('button', {
+              type: 'button',
+              class: 'px btn ghost mini',
+              text: git.diffOpen ? 'Hide diff' : 'Review diff',
+              onclick: () => {
+                git.diffOpen = !git.diffOpen;
+                if (git.diffOpen) send({ type: 'agent_console', view: 'gitDiff' });
+                renderPane();
+              },
+            }),
+          ),
+          git.diffOpen
+            ? frame('gitDiff', 'No diff.', (d) =>
+                d.error
+                  ? el('p', { class: 'hz-note hz-note-error', text: d.error.message })
+                  : el(
+                      'pre',
+                      { class: 'hz-diff' },
+                      d.diff || '(no changes against HEAD)',
+                      d.truncated
+                        ? el('span', { class: 'hz-note-sub', text: ' — truncated' })
+                        : null,
+                    ),
+              )
+            : null,
+          el(
+            'div',
+            { class: 'hz-git-commit' },
+            el('input', {
+              class: 'hz-input',
+              type: 'text',
+              placeholder: 'Commit message…',
+              'aria-label': 'Commit message',
+              value: git.message,
+              oninput: (ev) => {
+                git.message = ev.target.value;
+              },
+              onkeydown: (ev) => {
+                if (ev.key === 'Enter' && !ev.isComposing) {
+                  ev.preventDefault();
+                  sendGitWrite('gitCommit', { message: git.message });
+                }
+              },
+            }),
+            gitWriteBtn('Commit', 'gitCommit', {}),
+            gitWriteBtn('Push', 'gitPush', {}),
+            gitWriteBtn('Open PR', 'gitPr', {}),
+          ),
+          gitConfirmBar(),
+          git.note ? el('p', { class: 'hz-note', text: git.note }) : null,
+          git.error
+            ? el('p', { class: 'hz-note hz-note-error', text: git.error.message ?? '' })
+            : null,
+        );
+      }),
+    );
+
+  /** The profiles card (hermes only): every profile with its model — the sidebar picker's source. */
+  const profilesCard = () => {
+    if (!capabilitiesOf(provider)?.profiles) return null;
+    return el(
+      'details',
+      { class: 'hz-card' },
+      el('summary', { text: 'Profiles' }),
+      frame('profiles', 'No profiles found.', (m) =>
+        el(
+          'div',
+          { class: 'hz-list' },
+          ...m.profiles.map((p) =>
+            el(
+              'div',
+              { class: 'hz-run' },
+              el('span', { class: 'hz-run-at', text: `${p.current ? '◆ ' : ''}${p.name}` }),
+              el('span', {
+                class: 'hz-run-detail',
+                text: [p.model, p.alias].filter(Boolean).join(' · ') || '—',
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+  };
+
+  /** The cron card: the active provider's scheduled jobs, or its honest "none" with the hint. */
+  const cronCard = () => {
+    const caps = capabilitiesOf(provider);
+    if (!caps) return null;
+    if (!caps.cron)
+      return hintCard(
+        'Cron',
+        `${activeProvider()?.label ?? provider} has no cron jobs of its own.`,
+        'The project’s scheduled jobs are in the Jobs card below.',
+      );
+    return el(
+      'details',
+      { class: 'hz-card', open: true },
+      el('summary', { text: 'Cron' }),
+      frame(`cron:${provider}`, 'No scheduled jobs.', (m) =>
+        el(
+          'div',
+          { class: 'hz-list' },
+          ...(m.cron?.jobs ?? []).map((j) =>
+            el(
+              'div',
+              { class: 'hz-run' },
+              el('span', { class: 'hz-run-at', text: j.name ?? j.id }),
+              pill(j.state, j.state === 'active' ? 'ok' : null),
+              el('span', { class: 'hz-run-detail', text: j.schedule ?? '' }),
+              j.lastRun
+                ? el('span', {
+                    class: 'hz-run-detail',
+                    text: `last ${j.lastRun.status ?? ''}`.trim(),
+                  })
+                : null,
+            ),
+          ),
+        ),
+      ),
+    );
+  };
+
+  /** The skills card: the active provider's installed skills, or its honest "none". */
+  const skillsCard = () => {
+    const caps = capabilitiesOf(provider);
+    if (!caps) return null;
+    if (!caps.skills)
+      return hintCard(
+        'Skills',
+        `${activeProvider()?.label ?? provider} does not report skills.`,
+        activeProvider()?.hint ?? null,
+      );
+    return el(
+      'details',
+      { class: 'hz-card', open: true },
+      el('summary', { text: 'Skills' }),
+      frame(`skills:${provider}`, 'No skills installed.', (m) =>
+        el(
+          'div',
+          { class: 'hz-list' },
+          ...m.skills.map((s) =>
+            el(
+              'div',
+              { class: 'hz-run' },
+              el('span', { class: 'hz-run-at', text: s.name }),
+              el('span', {
+                class: 'hz-run-detail',
+                text: [s.category, s.status].filter(Boolean).join(' · ') || s.description || '',
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+  };
+
+  /** The artifacts card: the folders the agent's recent sessions worked in. */
+  const artifactsCard = () => {
+    const caps = capabilitiesOf(provider);
+    if (!caps) return null;
+    if (!caps.artifacts)
+      return hintCard(
+        'Artifacts',
+        `${activeProvider()?.label ?? provider} does not report artifacts.`,
+        activeProvider()?.hint ?? null,
+      );
+    return el(
+      'details',
+      { class: 'hz-card', open: true },
+      el('summary', { text: 'Artifacts' }),
+      frame(`artifacts:${provider}`, 'No workspaces seen yet.', (m) =>
+        el(
+          'div',
+          { class: 'hz-list' },
+          ...(m.warnings ?? []).map((w) => el('div', { class: 'hz-warn', text: `Not read: ${w}` })),
+          ...m.artifacts.map((a) =>
+            el(
+              'div',
+              { class: 'hz-run' },
+              el('span', { class: 'hz-run-at' }, el('code', { text: a.path })),
+              el('span', {
+                class: 'hz-run-detail',
+                text: `${a.sessions} session${a.sessions === 1 ? '' : 's'}`,
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+  };
+
+  /** The project's own scheduled jobs (jobs.mjs) — the middleware's cron, provider-independent. */
+  const appJobsCard = () =>
+    el(
+      'details',
+      { class: 'hz-card' },
+      el('summary', { text: 'Jobs (this app)' }),
+      frame('appJobs', 'No scheduled jobs.', (m) =>
+        el(
+          'div',
+          { class: 'hz-list' },
+          ...m.jobs.map((j) =>
+            el(
+              'div',
+              { class: 'hz-run' },
+              el('span', { class: 'hz-run-at', text: j.title ?? j.id }),
+              j.paused ? pill('paused', 'warn') : null,
+              el('span', {
+                class: 'hz-run-detail',
+                text: j.due ? `next ${new Date(j.due).toLocaleString()}` : '',
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+
+  /** The project's own skills (skills.mjs) — what the assistant itself learned or installed. */
+  const appSkillsCard = () =>
+    el(
+      'details',
+      { class: 'hz-card' },
+      el('summary', { text: 'Skills (this app)' }),
+      frame('appSkills', 'No skills yet.', (m) =>
+        el(
+          'div',
+          { class: 'hz-list' },
+          ...m.skills.map((s) =>
+            el(
+              'div',
+              { class: 'hz-run' },
+              el('span', { class: 'hz-run-at', text: s.name }),
+              el('span', { class: 'hz-run-detail', text: s.description ?? '' }),
+            ),
+          ),
+        ),
+      ),
+    );
+
+  /** The right-hand column: provider status, app connection, workspace, per-provider sections. */
+  const detailsColumn = () =>
+    el(
+      'aside',
+      { class: 'hz-details', 'aria-label': 'Details' },
+      statusCard(),
+      lanCard(),
+      gitCard(),
+      cronCard(),
+      skillsCard(),
+      artifactsCard(),
+      profilesCard(),
+      appJobsCard(),
+      appSkillsCard(),
+    );
+
+  /**
+   * Builds the whole Agents page. The panel calls this from its PANES registry on every render;
+   * the module's own cache is what makes the data survive those re-renders.
+   *
+   * Returns: an array of top-level elements for #pane-agents.
+   */
+  const page = () => {
+    if (!TAURI) {
+      return [
+        el('h2', { class: 'hz-title', text: 'Agents' }),
+        el('p', {
+          class: 'hz-note',
+          text: 'Open the VoiceAssistants app to see your agents — the browser preview has no sidecar.',
+        }),
+      ];
+    }
+    ensure('providers', { view: 'providers' });
+    const caps = capabilitiesOf(provider);
+    if (caps) {
+      ensure(sessionsKey(), { view: 'sessions', provider, profile: profile || undefined });
+      ensure(`status:${provider}`, { view: 'status', provider });
+      if (caps.cron)
+        ensure(`cron:${provider}`, { view: 'cron', provider, profile: profile || undefined });
+      if (caps.skills) ensure(`skills:${provider}`, { view: 'skills', provider });
+      if (caps.artifacts) ensure(`artifacts:${provider}`, { view: 'artifacts', provider });
+      if (caps.profiles) ensure('profiles', { view: 'profiles' });
+      if (thread && thread !== 'new' && thread !== 'local')
+        ensure(`session:${provider}:${thread}`, {
+          view: 'session',
+          sessionId: thread,
+          provider,
+          profile: profile || undefined,
+        });
+    }
+    ensure('appJobs', { view: 'appJobs' });
+    ensure('appSkills', { view: 'appSkills' });
+    ensure('gitStatus', { view: 'gitStatus' });
+    return [
+      el(
+        'div',
+        { class: 'hz-head' },
+        el('h2', { class: 'hz-title', text: 'Agents' }),
+        el('span', {
+          class: 'hz-sub',
+          text: 'Your agents behind one console — pick one, talk by voice or text',
+        }),
+        el('button', { type: 'button', class: 'px btn ghost mini', onclick: refresh }, 'Refresh'),
+      ),
+      providerRail(),
+      el('div', { class: 'hz-shell' }, sidebar(), mainColumn(), detailsColumn()),
+    ];
+  };
+
+  /**
+   * Handles one panel message (kind agents, hermes or lan): updates the cache and redraws when the
+   * pane is the visible one. panel.js routes m.kind 'agents'/'hermes'/'lan' here.
+   *
+   * Args:
+   *   m: the message Rust forwarded; { kind, view, echo, ... } or { kind: 'lan', action, ... }.
+   */
+  const onMessage = (m) => {
+    if (m.kind === 'lan') {
+      // A status answer refreshes the running/port facts; action results replace the whole state
+      // (only those carry the one-time token and its QR).
+      lan = m.action === 'status' ? { ...(lan ?? {}), ...m } : m;
+      renderPane();
+      return;
+    }
+    if (m.kind !== 'agents' && m.kind !== 'hermes') return;
+    // Clear the timeout of the entry this answer lands in: it answered, however late.
+    const clearing = cache.get(keyOf(m));
+    if (clearing?.timer) {
+      clearTimeout(clearing.timer);
+      clearing.timer = null;
+    }
+    if (m.view === 'chatSend') {
+      // A chat answer is an event, not a cached view: fold it into the open transcript, open the
+      // session a brand-new chat just created, or keep a single-shot provider's conversation local.
+      const sent = chat.pendingText;
+      chat.sending = false;
+      chat.pendingText = '';
+      if (m.error) {
+        chat.error = m.error;
+        if (voiceMode) voiceMode = false; // a failed turn ends the voice loop instead of spinning
+      } else {
+        chat.error = null;
+        if (thread === 'new' && m.sessionId) {
+          thread = m.sessionId;
+          ensure(`session:${provider}:${m.sessionId}`, {
+            view: 'session',
+            sessionId: m.sessionId,
+            provider,
+            profile: profile || undefined,
+          });
+        } else if (!m.sessionId) {
+          // A one-shot provider (codex/claude v1): the conversation lives in the pane.
+          if (!thread || thread === 'new') {
+            thread = 'local';
+            localConv = [];
+          }
+          localConv.push({ role: 'user', text: sent }, { role: 'assistant', text: m.reply ?? '' });
+        } else {
+          const e = cache.get(`session:${provider}:${thread}`);
+          if (e?.data && Array.isArray(e.data.messages))
+            e.data = {
+              ...e.data,
+              messages: [
+                ...e.data.messages,
+                { role: 'user', text: sent },
+                { role: 'assistant', text: m.reply ?? '' },
+              ],
+            };
+        }
+        // The voice loop: speak the reply, then re-arm the mic so the conversation continues.
+        if (voiceMode && m.reply) {
+          send({
+            type: 'agent_console',
+            view: 'speak',
+            text: String(m.reply).slice(0, SPEAK_LIMIT),
+          });
+          startDictation();
+        }
+      }
+      // Phone run target: hand the agent's phone-run snippets to the paired phone through the
+      // shared exec queue, carrying the conversation so the phone can route the results back.
+      if (!m.error && execMode === 'phone') {
+        const blocks = extractPhoneRunBlocks(m.reply ?? '');
+        if (blocks.length > 0) {
+          chat.execNote = `Sent ${blocks.length} snippet${blocks.length === 1 ? '' : 's'} to the phone…`;
+          for (const code of blocks) {
+            send({
+              type: 'agent_console',
+              view: 'execJobEnqueue',
+              code,
+              sessionId:
+                m.sessionId ??
+                (thread && thread !== 'new' && thread !== 'local' ? thread : undefined),
+              profile: profile || newChatProfile || undefined,
+            });
+          }
+        }
+      }
+      renderPane();
+      return;
+    }
+    if (m.view === 'voiceCapture') {
+      // The mic's transcript: in the voice loop it is sent as the next message; otherwise it lands
+      // in the composer's draft, ready to edit or send.
+      voice.listening = false;
+      if (voiceTimer) {
+        clearTimeout(voiceTimer);
+        voiceTimer = null;
+      }
+      if (m.error) {
+        voice.error = m.error;
+        if (voiceMode) voiceMode = false;
+      } else {
+        voice.error = null;
+        const text = String(m.text ?? '');
+        if (voiceMode && text.trim() && composerSubmit) {
+          draft = text;
+          composerSubmit();
+        } else draft = draft ? `${draft} ${text}` : text;
+      }
+      renderPane();
+      return;
+    }
+    if (m.view === 'speak') {
+      chat.speakNote = m.error ? (m.error.message ?? 'The reply could not be spoken.') : '';
+      renderPane();
+      return;
+    }
+    if (m.view === 'voiceListen') {
+      // The listen was armed (or refused): the transcript itself arrives as voiceCapture.
+      if (m.error) {
+        voice.listening = false;
+        voice.error = m.error;
+        if (voiceMode) voiceMode = false;
+      }
+      renderPane();
+      return;
+    }
+    if (m.view === 'gitCommit' || m.view === 'gitPush' || m.view === 'gitPr') {
+      // A git write: needs_confirm raises the confirmation bar, success notes and re-reads the
+      // status, anything else is an error note. The payload rides in git state.
+      if (m.error?.code === 'needs_confirm') {
+        git.confirm = {
+          view: m.view,
+          reason: m.error.message ?? '',
+          payload:
+            m.view === 'gitCommit'
+              ? { message: git.message }
+              : m.view === 'gitPr'
+                ? { title: git.message }
+                : {},
+        };
+        git.note = '';
+        git.error = null;
+      } else if (m.error) {
+        git.confirm = null;
+        git.error = m.error;
+        git.note = '';
+      } else {
+        git.confirm = null;
+        git.error = null;
+        git.note =
+          m.view === 'gitCommit'
+            ? 'Committed.'
+            : m.view === 'gitPush'
+              ? 'Pushed.'
+              : 'Pull request opened.';
+        if (m.view === 'gitCommit') git.message = '';
+        const e = entry('gitStatus');
+        e.fetched = false;
+        clearTimeout(e.timer);
+        ensure('gitStatus', { view: 'gitStatus' });
+      }
+      renderPane();
+      return;
+    }
+    const e = entry(keyOf(m));
+    e.loading = false;
+    e.fetched = true;
+    e.error = m.error ?? null;
+    e.data = m.error ? null : m;
+    if (m.view === 'providers' && m.providers && !m.providers.some((p) => p.id === provider)) {
+      // The picked provider vanished from the rail (its detection changed): fall back to the
+      // first one that is installed, or stay put when none is.
+      const first = m.providers.find((p) => p.found);
+      if (first) provider = first.id;
+    }
+    if (m.view === 'profiles' && m.profiles && !profile) {
+      const cur = m.profiles.find((p) => p.current);
+      if (cur) profile = cur.name;
+    }
+    renderPane();
+  };
+
+  return { page, onMessage };
+})();

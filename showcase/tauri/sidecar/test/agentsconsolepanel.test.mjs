@@ -1,0 +1,480 @@
+// The panel's Agents console (showcase/panel/agents-console.js) under a fake DOM and a fake Tauri
+// bridge: the carrier-over checklist (rail, threads, transcripts, chat folds, voice loop, git and
+// LAN cards, refresh), the never-stuck contract (timeout → typed error → Retry) and the browser
+// preview notice. Run: npm test
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+const code = fs.readFileSync(new URL('../../../panel/agents-console.js', import.meta.url), 'utf8');
+
+// --- the fake DOM: just enough of it for the module's el()/renderPane()/oninput paths ----------
+/** One fake element: props, listeners, children and the text walk the assertions use. */
+const fakeNode = (tag) => {
+  const node = {
+    tagName: String(tag).toUpperCase(),
+    children: [],
+    listeners: {},
+    attributes: {},
+    hidden: false,
+    value: '',
+    style: {},
+    _text: '',
+    set className(v) {
+      node.attributes.class = v;
+    },
+    get className() {
+      return node.attributes.class ?? '';
+    },
+    set textContent(v) {
+      node._text = String(v);
+      node.children = [];
+    },
+    get textContent() {
+      // Aggregate like the DOM does: own text plus every child's text (string children included).
+      return (
+        node._text +
+        node.children.map((c) => (typeof c === 'string' ? c : (c?.textContent ?? ''))).join('')
+      );
+    },
+    setAttribute(k, v) {
+      node.attributes[k] = v;
+    },
+    addEventListener(type, fn) {
+      node.listeners[type] = fn;
+    },
+    append(...kids) {
+      for (const k of kids) if (k) node.children.push(k);
+    },
+    replaceChildren(...kids) {
+      node.children = [];
+      node.append(...kids);
+    },
+    setSelectionRange() {},
+    focus() {},
+    /** Every descendant, in order. */
+    walk(out = []) {
+      for (const c of node.children) {
+        if (c?.walk) (out.push(c), c.walk(out));
+        else if (c) out.push(c);
+      }
+      return out;
+    },
+  };
+  return node;
+};
+
+/** A sandbox: pane + document + bridge capture + controllable timers. */
+const setup = ({ tauri = true } = {}) => {
+  const sent = [];
+  const timers = new Map();
+  let nextTimer = 1;
+  const pane = fakeNode('section');
+  pane.hidden = false;
+  const search = fakeNode('input');
+  const sandbox = {
+    console,
+    navigator: { clipboard: { writeText: async () => {} } },
+    setTimeout: (fn, ms) => {
+      const id = nextTimer++;
+      timers.set(id, { fn, ms });
+      return id;
+    },
+    clearTimeout: (id) => timers.delete(id),
+    document: {
+      createElement: (tag) => fakeNode(tag),
+      getElementById: (id) => (id === 'pane-agents' ? pane : null),
+      querySelector: (sel) => (sel.includes('hz-search') ? search : null),
+    },
+  };
+  if (tauri)
+    sandbox.window = {
+      __TAURI__: { core: { invoke: (cmd, { msg }) => (sent.push(msg), Promise.resolve()) } },
+    };
+  else sandbox.window = {};
+  vm.runInNewContext(code, sandbox);
+  return {
+    sandbox,
+    pane,
+    search,
+    sent,
+    timers,
+    console2: sandbox.window.AgentsConsole,
+    /** Fires every pending timer whose delay is at most `ms`. */
+    fireTimers(ms = Infinity) {
+      for (const [id, t] of [...timers]) {
+        if (t.ms <= ms) {
+          timers.delete(id);
+          t.fn();
+        }
+      }
+    },
+  };
+};
+
+// --- the browser preview: no bridge, a gentle notice ------------------------------------------
+{
+  const s = setup({ tauri: false });
+  const out = s.console2.page();
+  const text = out.map((n) => n.textContent || '').join(' ');
+  assert.match(text, /browser preview has no sidecar/);
+  assert.equal(s.sent.length, 0, 'no bridge, no messages');
+}
+
+// --- detection first: the rail says "Detecting…"; app-level views go out, provider ones wait ---
+{
+  const s = setup();
+  const out = s.console2.page();
+  assert.deepEqual(
+    s.sent.map((m) => m.view),
+    ['providers', 'appJobs', 'appSkills', 'gitStatus'],
+    'detection plus the app-level views go out before the rail knows the providers',
+  );
+  const rail = out.find((n) => n.className === 'hz-rail');
+  assert.ok(rail, 'the rail renders');
+  assert.ok(
+    rail.walk().some((n) => /Detecting agents/.test(n.textContent)),
+    'the rail says it is detecting',
+  );
+}
+
+// --- the providers answer: four pills, hermes picked, its views go out -------------------------
+const PROVIDERS_ANSWER = {
+  kind: 'agents',
+  view: 'providers',
+  echo: {},
+  providers: [
+    {
+      id: 'hermes',
+      label: 'Hermes Agent',
+      found: true,
+      version: '0.23.0',
+      capabilities: {
+        sessions: true,
+        transcripts: true,
+        cron: true,
+        skills: true,
+        artifacts: true,
+        chat: true,
+        status: true,
+        profiles: true,
+      },
+    },
+    {
+      id: 'codex',
+      label: 'Codex',
+      found: true,
+      version: '0.172.0',
+      capabilities: {
+        sessions: true,
+        transcripts: true,
+        cron: false,
+        skills: false,
+        artifacts: true,
+        chat: true,
+        status: true,
+        profiles: false,
+      },
+    },
+    {
+      id: 'claude',
+      label: 'Claude Code',
+      found: true,
+      capabilities: {
+        sessions: true,
+        transcripts: true,
+        cron: false,
+        skills: true,
+        artifacts: true,
+        chat: true,
+        status: true,
+        profiles: false,
+      },
+    },
+    {
+      id: 'agy',
+      label: 'Antigravity (agy)',
+      found: false,
+      hint: 'Install the Antigravity CLI (agy), then refresh.',
+      capabilities: {
+        sessions: false,
+        transcripts: false,
+        cron: false,
+        skills: false,
+        artifacts: false,
+        chat: false,
+        status: true,
+        profiles: false,
+      },
+    },
+  ],
+};
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  const out = s.pane.children;
+  const rail = out.find((n) => n.className === 'hz-rail');
+  const pills = rail.children.filter((n) => n.className?.startsWith('hz-rail-pill'));
+  assert.equal(pills.length, 4, 'one pill per provider');
+  assert.equal(pills[0].attributes['aria-pressed'], 'true', 'hermes is the picked provider');
+  const asked = s.sent.map((m) => m.view);
+  for (const v of [
+    'sessions',
+    'status',
+    'cron',
+    'skills',
+    'artifacts',
+    'profiles',
+    'appJobs',
+    'appSkills',
+    'gitStatus',
+  ])
+    assert.ok(asked.includes(v), `hermes asked for ${v}`);
+  // Switching to codex re-asks for codex' scope: no cron/skills/profiles asks (capabilities false).
+  pills[1].listeners.click();
+  const codexAsks = s.sent.filter((m) => m.provider === 'codex').map((m) => m.view);
+  assert.ok(codexAsks.includes('sessions') && codexAsks.includes('status'));
+  assert.ok(!codexAsks.includes('cron') && !codexAsks.includes('skills'));
+  // The hint cards stand in for what codex does not have.
+  const texts = s.pane.walk().map((n) => n.textContent);
+  assert.ok(
+    texts.some((t) => /Codex has no cron jobs/.test(t)),
+    'the cron hint card',
+  );
+  assert.ok(
+    texts.some((t) => /Codex does not report skills/.test(t)),
+    'the skills hint card',
+  );
+}
+
+// --- the never-stuck contract: a silent view times out, says so, and Retry re-sends ------------
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  // Drop the sessions answer on the floor: fire the 25 s timer, the frame must turn into an error.
+  const before = s.sent.length;
+  s.fireTimers(25_000);
+  const errTexts = s.pane.walk().map((n) => n.textContent);
+  assert.ok(
+    errTexts.some((t) => /did not answer "sessions" within 25 s/.test(t)),
+    `the timeout became a typed error: ${errTexts.filter(Boolean).join(' | ')}`,
+  );
+  const retryBtn = s.pane.walk().find((n) => n.textContent === 'Retry');
+  assert.ok(retryBtn, 'the error frame offers Retry');
+  retryBtn.listeners.click();
+  assert.equal(s.sent.length, before + 1, 'Retry re-sent exactly the one request');
+  assert.equal(s.sent.at(-1).view, 'sessions');
+  // The re-sent request answers now: the frame shows its data again.
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'sessions',
+    echo: { provider: 'hermes' },
+    sessions: [{ id: 's1', title: 'Hello', workspace: '/w', lastActive: '2m ago' }],
+  });
+  assert.ok(
+    s.pane.walk().some((n) => n.textContent === 'Hello'),
+    'the answered session renders',
+  );
+}
+
+// --- the bridge itself failing is a typed state, not a swallowed one ----------------------------
+{
+  const sent = [];
+  const timers = new Map();
+  const pane = fakeNode('section');
+  pane.hidden = false;
+  const sandbox = {
+    console,
+    navigator: { clipboard: { writeText: async () => {} } },
+    setTimeout: (fn, ms) => timers.set(nextId(), { fn, ms }),
+    clearTimeout: (id) => timers.delete(id),
+    document: {
+      createElement: (tag) => fakeNode(tag),
+      getElementById: () => pane,
+      querySelector: () => null,
+    },
+    window: {
+      __TAURI__: {
+        core: {
+          invoke: (cmd, { msg }) => (sent.push(msg), Promise.reject(new Error('bridge down'))),
+        },
+      },
+    },
+  };
+  let n = 0;
+  function nextId() {
+    return ++n;
+  }
+  vm.runInNewContext(code, sandbox);
+  const api = sandbox.window.AgentsConsole;
+  api.page();
+  await new Promise((r) => setTimeout(r, 0)); // the rejection lands
+  assert.ok(
+    pane.walk().some((t) => /bridge down/.test(t.textContent)),
+    'the bridge rejection surfaced in the pane',
+  );
+}
+
+// --- chat folds: a new chat opens the session it created; a one-shot folds locally --------------
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  const newBtn = s.pane.walk().find((n) => n.textContent === '+ New chat');
+  newBtn.listeners.click();
+  // Type a draft through the textarea's oninput, then send through the Send button.
+  const area = s.pane.walk().find((n) => n.tagName === 'TEXTAREA');
+  area.listeners.input({ target: { value: 'hello agent' } });
+  const sendBtn = s.pane.walk().find((n) => n.className === 'hz-send-btn');
+  sendBtn.listeners.click();
+  const chatMsg = s.sent.find((m) => m.view === 'chatSend');
+  assert.equal(chatMsg.text, 'hello agent');
+  assert.equal(chatMsg.provider, 'hermes');
+  // The reply carries a session id: the pane opens that session.
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'chatSend',
+    echo: {},
+    reply: 'hi there',
+    sessionId: 'sess-9',
+  });
+  assert.ok(
+    s.sent.some((m) => m.view === 'session' && m.sessionId === 'sess-9'),
+    'the created session is fetched',
+  );
+  // A one-shot provider (codex) answers without a session id: the conversation stays in the pane.
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  const codexPill = s.pane
+    .walk()
+    .find((n) => n.className?.startsWith('hz-rail-pill') && /Codex/.test(n.textContent));
+  codexPill.listeners.click();
+  const codexNew = s.pane.walk().find((n) => n.textContent === '+ New chat');
+  codexNew.listeners.click();
+  const codexArea = s.pane.walk().find((n) => n.tagName === 'TEXTAREA');
+  codexArea.listeners.input({ target: { value: 'one shot' } });
+  s.pane
+    .walk()
+    .find((n) => n.className === 'hz-send-btn')
+    .listeners.click();
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'chatSend',
+    echo: {},
+    reply: 'done',
+    sessionId: null,
+  });
+  const texts = s.pane.walk().map((n) => n.textContent);
+  assert.ok(texts.includes('one shot') && texts.includes('done'), 'both turns render locally');
+}
+
+// --- the voice loop: a transcript is sent as the next message, the reply is spoken ---------------
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  // Open a new chat so a composer exists, then arm the voice toggle in its mode row.
+  s.pane
+    .walk()
+    .find((n) => n.textContent === '+ New chat')
+    .listeners.click();
+  const voiceBtn = s.pane
+    .walk()
+    .find((n) => n.className?.startsWith('hz-mode-btn') && /Voice/.test(n.textContent));
+  assert.ok(voiceBtn, 'the composer carries the voice toggle');
+  voiceBtn.listeners.click();
+  // The mic transcript arrives: with the loop on it is sent, not just drafted.
+  s.console2.onMessage({ kind: 'agents', view: 'voiceCapture', echo: {}, text: 'speak now' });
+  const sent = s.sent.find((m) => m.view === 'chatSend' && m.text === 'speak now');
+  assert.ok(sent, 'the transcript was sent as the next message');
+  // The reply lands: the loop speaks it and re-arms the mic.
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'chatSend',
+    echo: {},
+    reply: 'spoken reply',
+    sessionId: 'v1',
+  });
+  assert.ok(
+    s.sent.some((m) => m.view === 'speak' && m.text === 'spoken reply'),
+    'the reply was handed to the speaker',
+  );
+  assert.ok(
+    s.sent.some((m) => m.view === 'voiceListen'),
+    'the mic re-armed for the next turn',
+  );
+  // A voice error ends the loop instead of spinning.
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'voiceListen',
+    echo: {},
+    error: { code: 'voice_off', message: 'Voice input is off.' },
+  });
+  assert.ok(
+    s.pane.walk().some((n) => /Voice input is off/.test(n.textContent)),
+    'the voice error shows',
+  );
+}
+
+// --- the carried-over cards: lan status, git writes, refresh ------------------------------------
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  // The LAN card folds a status answer.
+  s.console2.onMessage({ kind: 'lan', action: 'status', running: true, port: 8742 });
+  assert.ok(
+    s.pane.walk().some((n) => /Serving on port 8742/.test(n.textContent)),
+    'the lan card shows the port',
+  );
+  // A git commit success notes and re-reads the status (the note rides inside the git card, so
+  // answer gitStatus with a workspace first).
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'gitStatus',
+    echo: {},
+    branch: 'main',
+    ahead: 0,
+    behind: 0,
+    dirty: false,
+    files: [],
+  });
+  const before = s.sent.length;
+  s.console2.onMessage({ kind: 'agents', view: 'gitCommit', echo: {}, output: 'ok' });
+  assert.ok(
+    s.pane.walk().some((n) => n.textContent === 'Committed.'),
+    'the commit note shows',
+  );
+  assert.ok(s.sent.length > before && s.sent.at(-1).view === 'gitStatus', 'gitStatus re-read');
+  // needs_confirm raises the bar; Confirm re-sends with confirm.
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'gitPush',
+    echo: {},
+    error: { code: 'needs_confirm', message: 'Pushing is a write.' },
+  });
+  assert.ok(
+    s.pane.walk().some((n) => n.textContent === 'Confirm'),
+    'the confirmation bar raised',
+  );
+  const pushBefore = s.sent.length;
+  s.pane
+    .walk()
+    .find((n) => n.textContent === 'Confirm')
+    .listeners.click();
+  assert.equal(s.sent.at(-1).view, 'gitPush');
+  assert.equal(s.sent.at(-1).confirm, true);
+  assert.ok(s.sent.length > pushBefore);
+  // Refresh drops the cache and re-detects.
+  s.pane
+    .walk()
+    .find((n) => n.textContent === 'Refresh')
+    .listeners.click();
+  assert.ok(
+    s.sent.some((m) => m.view === 'providers'),
+    'refresh re-asked for detection',
+  );
+}
+
+console.log('agentsconsolepanel tests: passed');
