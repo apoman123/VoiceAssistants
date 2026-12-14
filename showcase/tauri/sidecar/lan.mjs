@@ -23,6 +23,8 @@ import {
   profileInfo,
 } from './hermes.mjs';
 import { PhoneExecError, createPhoneExecQueue } from './phoneexec.mjs';
+import { ProviderError } from './agenterror.mjs';
+import { agentView, listProviders } from './agentregistry.mjs';
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 /** Hard cap on a request body (chat text or exec-job code, plus a little JSON overhead). */
@@ -39,6 +41,18 @@ const EXEC_ERROR_STATUS = {
 const EXEC_RESULT_RE = /^\/api\/hermes\/exec-jobs\/([^/]+)\/result$/;
 /** The exec-job status route: /api/hermes/exec-jobs/<id> (checked after the fixed paths). */
 const EXEC_STATUS_RE = /^\/api\/hermes\/exec-jobs\/([^/]+)$/;
+/** The provider-scoped agent routes: /api/agents/<id>/<view>[/<arg>]. */
+const AGENT_ROUTE_RE =
+  /^\/api\/agents\/([^/]+)(?:\/(sessions|cron|skills|artifacts|status|profiles|chat))(?:\/([^/]+))?$/;
+/** The provider chat write route: /api/agents/<id>/chat (the agents API's only write path). */
+const AGENT_CHAT_RE = /^\/api\/agents\/([^/]+)\/chat$/;
+/** ProviderError code → HTTP status at the LAN edge. */
+const PROVIDER_ERROR_STATUS = {
+  bad_request: 400,
+  unsupported: 400,
+  provider_missing: 404,
+  provider_failed: 502,
+};
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -99,6 +113,7 @@ export function startLanServer(opts = {}) {
     token = null,
     webDir = null,
     hermes = {},
+    agents = {},
     phoneExec: phoneExecQueue = null,
     version = null,
     isLoopback = isLoopbackRequest,
@@ -106,6 +121,8 @@ export function startLanServer(opts = {}) {
   } = opts;
   const webRoot = webDir ? path.resolve(webDir) : null;
   const phoneExec = phoneExecQueue ?? createPhoneExecQueue();
+  /** The options every provider view rides with: the environment plus injected adapters (tests). */
+  const agentsOpts = () => ({ env: process.env, ...agents });
   /** Tail of the serialized chat queue: each agent run is appended to this chain. */
   let chatChain = Promise.resolve();
 
@@ -171,6 +188,58 @@ export function startLanServer(opts = {}) {
           log(`lan: chat internal: ${error?.message ?? error}`);
           sendError(req, res, 500, 'internal');
         }
+      }
+    });
+    return chatChain;
+  };
+
+  /**
+   * POST /api/agents/<id>/chat: one user message to one provider's agent, one reply back. The run
+   * joins the same serialized queue as the hermes chat (the agent is a single process); provider
+   * failures map to their typed status, hermes CLI failures to 502 like every other route.
+   */
+  const handleAgentChat = async (req, res, id) => {
+    let raw;
+    try {
+      raw = await readBody(req, REQUEST_BODY_LIMIT);
+    } catch {
+      return sendError(req, res, 400, 'bad_request');
+    }
+    if (raw === null) return sendError(req, res, 413, 'payload_too_large');
+    let body;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      return sendError(req, res, 400, 'bad_request', 'Chat body must be JSON.');
+    }
+    const text = typeof body?.text === 'string' ? body.text.trim() : '';
+    if (!text) return sendError(req, res, 400, 'bad_request', 'Missing chat text.');
+    const msg = { view: 'chatSend', provider: id, text };
+    if (typeof body.profile === 'string' && body.profile) msg.profile = body.profile;
+    if (typeof body.sessionId === 'string' && body.sessionId) msg.sessionId = body.sessionId;
+    if (body.execMode === 'phone') msg.execMode = 'phone';
+    chatChain = chatChain.then(async () => {
+      try {
+        const r = await agentView(id, 'chatSend', msg, agentsOpts());
+        if (r?.error) return sendError(req, res, 400, r.error.code, r.error.message);
+        sendJson(req, res, 200, { reply: r.reply, sessionId: r.sessionId ?? null });
+      } catch (error) {
+        if (error instanceof ProviderError) {
+          log(`lan: agent ${id} ${error.code}: ${error.message}`);
+          return sendError(
+            req,
+            res,
+            PROVIDER_ERROR_STATUS[error.code] ?? 500,
+            error.code,
+            error.hint ? `${error.message} ${error.hint}` : error.message,
+          );
+        }
+        if (error instanceof HermesCliError) {
+          log(`lan: hermes ${error.code}: ${error.message}`);
+          return sendError(req, res, 502, error.code, error.message);
+        }
+        log(`lan: agent chat internal: ${error?.message ?? error}`);
+        return sendError(req, res, 500, 'internal');
       }
     });
     return chatChain;
@@ -325,8 +394,39 @@ export function startLanServer(opts = {}) {
         if (profile) cronOpts.profile = profile;
         return sendJson(req, res, 200, await cronStatus(cronOpts));
       }
+      // The provider-scoped agent API: /api/agents/providers and /api/agents/<id>/<view>[/<arg>].
+      if (pathname === '/api/agents/providers')
+        return sendJson(req, res, 200, { providers: await listProviders(agentsOpts()) });
+      const agentMatch = AGENT_ROUTE_RE.exec(pathname);
+      if (agentMatch) {
+        const [, id, view, arg] = agentMatch;
+        const msg = { provider: id };
+        const limit = Number(query.get('limit'));
+        if (limit > 0) msg.limit = limit;
+        const qProfile = query.get('profile');
+        if (qProfile) msg.profile = qProfile;
+        if (view === 'sessions' && arg) {
+          msg.sessionId = arg;
+          return sendJson(req, res, 200, await agentView(id, 'session', msg, agentsOpts()));
+        }
+        if (view === 'cron' && arg) {
+          msg.jobId = arg;
+          return sendJson(req, res, 200, await agentView(id, 'cronJob', msg, agentsOpts()));
+        }
+        return sendJson(req, res, 200, await agentView(id, view, msg, agentsOpts()));
+      }
       return sendError(req, res, 404, 'not_found');
     } catch (error) {
+      if (error instanceof ProviderError) {
+        log(`lan: agent ${error.code}: ${error.message}`);
+        return sendError(
+          req,
+          res,
+          PROVIDER_ERROR_STATUS[error.code] ?? 500,
+          error.code,
+          error.hint ? `${error.message} ${error.hint}` : error.message,
+        );
+      }
       if (error instanceof HermesCliError) {
         log(`lan: hermes ${error.code}: ${error.message}`);
         return sendError(req, res, 502, error.code, error.message);
@@ -373,7 +473,7 @@ export function startLanServer(opts = {}) {
     } catch {
       return sendError(req, res, 400, 'bad_path');
     }
-    // Read-only everywhere except the write paths: the chat route and the exec-job relay.
+    // Read-only everywhere except the write paths: the chat routes and the exec-job relay.
     const isExecWrite =
       pathname === '/api/hermes/exec-jobs' ||
       pathname === '/api/hermes/exec-jobs/claim' ||
@@ -381,7 +481,10 @@ export function startLanServer(opts = {}) {
     if (
       req.method !== 'GET' &&
       req.method !== 'HEAD' &&
-      !(req.method === 'POST' && (pathname === '/api/hermes/chat' || isExecWrite))
+      !(
+        req.method === 'POST' &&
+        (pathname === '/api/hermes/chat' || isExecWrite || AGENT_CHAT_RE.test(pathname))
+      )
     ) {
       return sendError(req, res, 405, 'method_not_allowed');
     }
@@ -397,6 +500,11 @@ export function startLanServer(opts = {}) {
       if (pathname === '/api/hermes/chat') {
         if (req.method !== 'POST') return sendError(req, res, 405, 'method_not_allowed');
         return handleChat(req, res);
+      }
+      const agentChatMatch = AGENT_CHAT_RE.exec(pathname);
+      if (agentChatMatch) {
+        if (req.method !== 'POST') return sendError(req, res, 405, 'method_not_allowed');
+        return handleAgentChat(req, res, agentChatMatch[1]);
       }
       if (pathname === '/api/hermes/exec-jobs' && req.method === 'POST')
         return handleExecEnqueue(req, res);
