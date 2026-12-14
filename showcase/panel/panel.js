@@ -1721,8 +1721,8 @@
                   ),
                 ),
                 cur?.provider === b.id
-                  ? link('Back to app models', () => act('agentbackend:off'), {
-                      k: 'agentbackend-off',
+                  ? link('Back to app models', () => act('agentbackend:app'), {
+                      k: 'agentbackend-app',
                       aria: "Run the chat on the app's own models again",
                     })
                   : null,
@@ -1734,7 +1734,14 @@
         ? el('p', {
             className: 'why',
             role: 'status',
-            textContent: `The chat runs through ${cur.provider}${cur.model ? ` on ${cur.model}` : ''} now.`,
+            textContent:
+              cur.provider === 'app'
+                ? "The chat runs on the app's own models."
+                : `The chat runs through ${cur.provider}${cur.model ? ` on ${cur.model}` : ''} now${
+                    cur.auto
+                      ? " — the default: this app is that agent's interface; pick another agent or model to change it"
+                      : ''
+                  }.`,
           })
         : null,
     );
@@ -3983,7 +3990,7 @@
           modelNote: null,
         },
       ],
-      chatBackend: null,
+      chatBackend: { provider: 'hermes', model: null, auto: true },
       providers: [
         {
           id: 'anthropic',

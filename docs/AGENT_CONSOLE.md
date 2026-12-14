@@ -64,17 +64,19 @@ unchanged.
 
 ## The chat's backend (Model page)
 
-The **Model** page gained an **Agents** tab: the agents installed on this computer, each with
-the models it can answer on. The list follows the account — Codex's models are its account's
-catalog (`codex debug models`) and show **only while Codex is signed in**; a signed-out agent
-says so instead of hiding its models silently. Hermes lists its own model catalog (fetched by
-`hermes model` once).
+This app is the Hermes agent's interface: **when nothing is picked and Hermes is installed, the
+chat — desktop, voice loop and the phone — runs through Hermes by default.** The **Model** page's
+**Agents** tab shows the agents installed on this computer and the models each can answer on. The
+list follows the account — Codex's models are its account's catalog (`codex debug models`) and
+show **only while Codex is signed in**; a signed-out agent says so instead of hiding its models
+silently. Hermes lists its own model catalog (fetched by `hermes model` once).
 
-Picking a model switches the **chat's backend**: from the next turn on, the conversation runs
-through that agent — the Hermes engine (`hermes chat --format stream-json`, the session resumed
-across turns, its own tools and skills) or the Codex agent (headless, its own sign-in). The
-active agent carries a lit dot; **Back to app models** returns the chat to the app's own
-provider models (the Default tab), which keep working exactly as before.
+Picking a model switches the **chat's backend** explicitly: from the next turn on, the
+conversation runs through that agent — the Hermes engine (`hermes chat --format stream-json`,
+the session resumed across turns, its own tools and skills) or the Codex agent (headless, its own
+sign-in). The active agent carries a lit dot. **Back to app models** forces the app's own
+provider models (the Default tab), which keep working exactly as before; with no Hermes installed
+and nothing picked, the chat behaves exactly as it always did.
 
 ## How it is wired
 

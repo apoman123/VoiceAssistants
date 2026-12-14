@@ -17,6 +17,7 @@ import {
   listAgentBackends,
 } from './agentbackends.mjs';
 import { handleHermesConsole } from './hermesconsole.mjs';
+import { hermesPresence } from './hermes.mjs';
 import { createGitWorkspace } from './gitworkspace.mjs';
 import { handleLanControl, lanControl } from './lancontrol.mjs';
 import { DEFAULT_LOOK, LOOKS, LOOK_GREETINGS, LOOK_BODY, LOOK_STYLE } from './looks.mjs';
@@ -2218,9 +2219,28 @@ function thinkingFor(slot, provider, model) {
     return setting === 'off' ? undefined : ((setting || CHAT_THINKING) ?? undefined);
   return resolveEffort(setting, supported, CHAT_THINKING) ?? undefined;
 }
-/** Builds the chat agent from the session, on the picked agent backend, the Claude Code or the API route. */
-function makeAgent(cc) {
-  const backend = config.agentBackend;
+/** Whether the Hermes agent is installed here (cached briefly; the probe is a version call). */
+let hermesCheck = null; // { at, found } — the last presence probe
+async function hermesAvailable() {
+  if (hermesCheck && Date.now() - hermesCheck.at < 60_000) return hermesCheck.found;
+  const p = await hermesPresence({ env: process.env }).catch(() => null);
+  hermesCheck = { at: Date.now(), found: !!p?.found };
+  return hermesCheck.found;
+}
+/**
+ * The backend the chat runs on right now: the picked agent, else Hermes when it is installed
+ * (this app is Hermes' interface — the desktop pane, the phone and the voice loop all talk to
+ * it), else null, the app's own model route.
+ */
+async function effectiveBackend() {
+  const b = config.agentBackend;
+  if (b) return b.provider === 'app' ? null : b;
+  return (await hermesAvailable()) ? { provider: 'hermes', model: null } : null;
+}
+/** Whether Hermes is installed per the last backend snapshot (the panel's status line reads this). */
+const hermesInstalled = () => (backendsSnapshot() ?? []).some((b) => b.id === 'hermes' && b.found);
+/** Builds the chat agent from the session, on the effective backend, the Claude Code or the API route. */
+function makeAgent(cc, backend) {
   if (backend && (backend.provider === 'hermes' || backend.provider === 'codex')) {
     controller = new AbortController();
     if (session) {
@@ -2857,11 +2877,12 @@ async function readyAgent() {
   await resumed;
   await voiceKeysLoaded;
   await refreshAuth({ cached: true });
-  if (!config.agentBackend && !ensureModel()) {
+  const backend = await effectiveBackend();
+  if (!backend && !ensureModel()) {
     openPanel('model');
     return 'Sign in to an AI provider first: I opened the Model page for you. Then ask me again!';
   }
-  if (config.provider === 'local') {
+  if (!backend && config.provider === 'local') {
     if (!getModel(config.model)) await syncLocal();
     const s = serverFor(servers(), config.model),
       r = s && local.status.get(s.id);
@@ -2892,18 +2913,20 @@ async function readyAgent() {
   } catch (e) {
     return aloud(problem('reply', e, { who: PROVIDER_LABELS[config.provider] }));
   }
-  const wantRoute = config.agentBackend ? config.agentBackend.provider : cc ? 'claude-code' : 'api';
+  const wantRoute = backend ? backend.provider : cc ? 'claude-code' : 'api';
   if (agent && agentRoute !== wantRoute) agent = null; // the backend, the sign-in or Claude changed meanwhile
   if (!agent) {
-    try {
-      const c = await credsFor();
-      credsBaseUrl = c.baseUrl;
-      credsAccountId = c.accountId;
-    } catch {
-      credsBaseUrl = undefined;
-      credsAccountId = undefined;
+    if (!backend) {
+      try {
+        const c = await credsFor();
+        credsBaseUrl = c.baseUrl;
+        credsAccountId = c.accountId;
+      } catch {
+        credsBaseUrl = undefined;
+        credsAccountId = undefined;
+      }
     }
-    makeAgent(cc);
+    makeAgent(cc, backend);
   }
   return null;
 }
@@ -4661,9 +4684,14 @@ function panelState() {
   return {
     version: VERSION,
     whatsNewFrom: config.whatsNewFrom ?? null,
-    // The Model page's agent backends (the last detection snapshot) and the chat's current pick.
+    // The Model page's agent backends (the last detection snapshot) and the chat's effective
+    // backend: the pick, else Hermes when it is installed here (auto), else the app's models.
     agents: backendsSnapshot() ?? [],
-    chatBackend: config.agentBackend ?? null,
+    chatBackend: config.agentBackend
+      ? config.agentBackend
+      : hermesInstalled()
+        ? { provider: 'hermes', model: null, auto: true }
+        : null,
     os: MAC ? 'mac' : process.platform === 'win32' ? 'win' : LINUX ? 'linux' : 'other',
     snap: SNAP_OK,
     // Wayland: shortcuts are commands bound in the desktop's settings (bind), and there's no Cursor size.
@@ -4673,7 +4701,7 @@ function panelState() {
       ? { state: 'busy', text: doing ?? 'Thinking' }
       : loggingIn
         ? { state: 'busy', text: loginStatus || `Signing in to ${PROVIDER_LABELS[loggingIn]}` }
-        : current || config.agentBackend
+        : current || config.agentBackend || hermesInstalled()
           ? { state: 'ready', text: 'Ready' }
           : { state: 'off', text: 'Not signed in' },
     busy,
@@ -5420,20 +5448,25 @@ async function onMenu(id, via) {
     if (small) panelNote('A small model like this works best with Lite mode on (just below).');
     if (p === 'local') measureLocal(config.model).catch(() => {});
   } else if (id.startsWith('agentbackend:')) {
-    // The Model page's agent pick: the chat runs through that agent from the next turn on.
+    // The Model page's agent pick: the chat runs through that agent from the next turn on;
+    // 'app' (or the legacy 'off') forces the app's own models; nothing picked means auto —
+    // Hermes when it is installed here.
     const [, provider, ...rest] = id.split(':');
-    config.agentBackend = provider === 'off' ? null : { provider, model: rest.join(':') || null };
+    config.agentBackend =
+      provider === 'off' || provider === 'app'
+        ? { provider: 'app' }
+        : { provider, model: rest.join(':') || null };
     agent = null; // the next turn builds on the new backend
     agentRoute = null;
     saveConfig();
     menu();
     panel();
     say(
-      config.agentBackend
-        ? `The chat now runs through ${config.agentBackend.provider}${
+      config.agentBackend.provider === 'app'
+        ? "Back to the app's own models."
+        : `The chat now runs through ${config.agentBackend.provider}${
             config.agentBackend.model ? ` on ${config.agentBackend.model}` : ''
-          }. Ask it something, or switch back on the Model page.`
-        : "Back to the app's own models.",
+          }. Ask it something, or switch back on the Model page.`,
       'happy',
     );
   } else if (id.startsWith('write:') && HOTKEYS_OK)
