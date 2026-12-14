@@ -1,0 +1,225 @@
+// The Hermes adapter: the skills table parse, the CLI delegation through an injected fake run,
+// artifacts derived from session workspaces, and the typed bad_request paths. Run: npm test
+import assert from 'node:assert/strict';
+import {
+  artifacts,
+  chat,
+  cron,
+  cronJob,
+  parseSkillsList,
+  presence,
+  profiles,
+  sessions,
+  skills,
+  transcript,
+} from '../agenthermes.mjs';
+import { versionFromText } from '../hermes.mjs';
+
+// --- parseSkillsList: the ruled table `hermes skills list` prints ------------------------------
+const SKILLS_TABLE = [
+  '                               Installed Skills                                ',
+  '┌───────────────────┬──────────────────┬──────────┬───────┬───────────────────────┐',
+  '│ Name              │ Category         │ Source   │ Trust │ Status                │',
+  '├───────────────────┼──────────────────┼──────────┼───────┼───────────────────────┤',
+  '│ 3-statement-model │                  │ external │ local │ disabled              │',
+  '│ analyze-long-ter… │ fin              │ external │ local │ enabled               │',
+  '└───────────────────┴──────────────────┴──────────┴───────┴───────────────────────┘',
+].join('\r\n');
+const parsed = parseSkillsList(SKILLS_TABLE);
+assert.equal(parsed.length, 2, 'the header, rules and the title line are not rows');
+assert.deepEqual(parsed[0], {
+  name: '3-statement-model',
+  category: null,
+  source: 'external',
+  trust: 'local',
+  status: 'disabled',
+});
+assert.equal(parsed[1].name, 'analyze-long-ter…', 'a truncated name is kept as printed');
+assert.equal(parsed[1].category, 'fin');
+assert.deepEqual(parseSkillsList(''), [], 'empty input parses to nothing');
+assert.deepEqual(parseSkillsList('No scheduled jobs'), [], 'prose parses to nothing');
+
+// --- a fake CLI run: --version, profile list and sessions list fixtures ------------------------
+const VERSION_TEXT = 'Hermes Agent v0.23.0 (2026.9.24) · stable · local 2bd378ed';
+const PROFILE_TEXT = [
+  ' Profile          Model                        Gateway      Alias        Distribution',
+  ' ───────────────    ───────────────────────────    ───────────    ───────────    ────────────────────',
+  '  default         orcarouter/Qwen3.8-Unc   running      —            —',
+  ' ◆edith           Qwen4-35B-A3B                running      edith        —',
+].join('\r\n');
+const SESSIONS_TEXT = [
+  'Title                        Workspace          Last Active   ID',
+  '──────────────────────────────────────────────────────────────────────────────────────',
+  'my task                      VoiceAssistants    2m ago        local-abc123',
+  '—                            apoman123          3h ago        local-def456',
+].join('\r\n');
+
+/** A run double: version text, profile table or sessions table by the first argument. */
+const fakeRun = async (args) => {
+  if (args[0] === '--version') return VERSION_TEXT;
+  if (args[0] === 'profile') return PROFILE_TEXT;
+  if (args[0] === 'skills') return SKILLS_TABLE;
+  if (args[0] === 'cron') return "No scheduled jobs in profile 'edith'.\n";
+  return SESSIONS_TEXT;
+};
+
+// presence rides hermesPresence: found with the version, or a clean false-state.
+const here = await presence({ env: {}, run: fakeRun });
+assert.equal(here.found, true);
+assert.equal(here.version, versionFromText(VERSION_TEXT));
+const gone = await presence({
+  env: {},
+  run: async () => {
+    throw new Error('ENOENT');
+  },
+});
+assert.equal(gone.found, false);
+
+// sessions: every profile's merged list, tagged and deduped by listAllSessions.
+const all = await sessions({ limit: 10 }, { env: {}, run: fakeRun });
+assert.equal(all.sessions.length, 2);
+assert.deepEqual(
+  all.sessions.map((s) => s.id),
+  ['local-abc123', 'local-def456'],
+  'newest first as the CLI lists them',
+);
+assert.equal(all.sessions[0].profile, 'default', 'rows are tagged with their profile');
+assert.equal(all.sessions[0].title, 'my task');
+assert.equal(all.sessions[1].workspace, 'apoman123');
+// One named profile keeps the single-store list.
+const one = await sessions({ profile: 'edith', limit: 5 }, { env: {}, run: fakeRun });
+assert.equal(one.sessions.length, 2);
+assert.equal(one.sessions[0].profile, undefined, 'a single-profile list carries no tag');
+
+// artifacts: the distinct workspaces of the recent sessions, each counting its rows.
+const arts = await artifacts({}, { env: {}, run: fakeRun });
+assert.deepEqual(
+  arts.artifacts.map((a) => [a.path, a.sessions]),
+  [
+    ['VoiceAssistants', 1],
+    ['apoman123', 1],
+  ],
+);
+assert.equal(arts.artifacts[0].kind, 'workspace');
+
+// skills: the CLI's table through the parser; cron: the empty-state text.
+assert.equal((await skills({}, { env: {}, run: fakeRun })).skills.length, 2);
+const cronEmpty = await cron({}, { env: {}, run: fakeRun });
+assert.equal(cronEmpty.cron.empty, true);
+assert.deepEqual(cronEmpty.cron.jobs, []);
+
+// The typed bad_request paths never reach the CLI.
+const codeOf = async (fn) => {
+  try {
+    await fn();
+    return null;
+  } catch (e) {
+    return e?.code ?? `untyped:${e?.name}`;
+  }
+};
+assert.equal(await codeOf(() => chat({ text: '  ' }, { env: {}, run: fakeRun })), 'bad_request');
+assert.equal(
+  await codeOf(() => transcript({}, { env: {}, run: fakeRun })),
+  'bad_request',
+  'a transcript without an id',
+);
+assert.equal(
+  await codeOf(() => cronJob({}, { env: {}, run: fakeRun })),
+  'bad_request',
+  'a cron-job detail without an id',
+);
+
+// --- the happy paths the first fixtures never reached ------------------------------------------
+const CRON_FIXTURE = [
+  '┌─────────────────────────────────────────────────────────────────────────┐',
+  '│                        Scheduled Jobs (profile: edith)                 │',
+  '└─────────────────────────────────────────────────────────────────────────┘',
+  '',
+  '  07405a338531 [active]',
+  '    Name:      Fixture job',
+  '    Schedule:  0 9 * * *',
+  '    Next run:  2026-12-13T09:00:00+08:00',
+  '    Last run:  2026-12-12T09:00:00+08:00  ok',
+].join('\n');
+const RUNS_FIXTURE =
+  '4642de9e518c4852b0d1c03a07a8321c  failed     job=07405a338531  source=builtin  2026-12-12T09:00:00+08:00\n    interrupted\n';
+const CHAT_FIXTURE = 'pong\n\nsession_id: local-abc\n';
+const CRON_STATUS_FIXTURE = [
+  '  Scheduler host: the host gateway (PID 18520) serving profiles default, edith',
+  '✓ Gateway is running — cron jobs will fire automatically',
+  '  PID: 18520',
+  '  Ticker heartbeat: 19s ago',
+].join('\n');
+const SESSIONS_EMPTY_WS = [
+  'Title                        Workspace          Last Active   ID',
+  '────────────────────────────────────────────────────────────────────',
+  'no workspace                   —                  5m ago        local-empty',
+  'real one                       /w                 5m ago        local-real',
+].join('\n');
+
+/** A recording runner: jobs, runs, chat, status and the empty-workspace sessions list. */
+const richRun = async (args) => {
+  if (args[0] === '--version') return VERSION_TEXT;
+  if (args[0] === 'profile') return PROFILE_TEXT;
+  if (args.includes('skills')) return SKILLS_TABLE;
+  if (args.includes('runs')) return RUNS_FIXTURE;
+  if (args.includes('list') && args.includes('cron')) return CRON_FIXTURE;
+  if (args.includes('status') && args.includes('cron')) return CRON_STATUS_FIXTURE;
+  if (args.includes('chat')) return CHAT_FIXTURE;
+  if (args.includes('export')) return '{"messages":[]}';
+  return SESSIONS_EMPTY_WS;
+};
+
+// cron lists the fixture job; the job detail carries its runs.
+const cronFull = await cron({}, { env: {}, run: richRun });
+assert.equal(cronFull.cron.empty, false);
+assert.equal(cronFull.cron.jobs.length, 1);
+assert.equal(cronFull.cron.jobs[0].name, 'Fixture job');
+const detail = await cronJob({ jobId: '07405a338531' }, { env: {}, run: richRun });
+assert.equal(detail.job.id, '07405a338531');
+assert.ok(Array.isArray(detail.runs), 'the job detail carries its run history');
+// An unknown job id answers an empty run history, not an error.
+const missing = await cronJob({ jobId: 'ffffffff' }, { env: {}, run: richRun });
+assert.equal(missing.job, null);
+assert.deepEqual(missing.runs, []);
+
+// Chat resumes the session it was given and reports the CLI's reply.
+const said = await chat({ text: 'ping', sessionId: 'local-abc' }, { env: {}, run: richRun });
+assert.equal(said.reply, 'pong');
+assert.equal(said.sessionId, 'local-abc');
+
+// Artifacts skip sessions without a workspace and count the one that has it.
+const arts2 = await artifacts({}, { env: {}, run: richRun });
+assert.deepEqual(
+  arts2.artifacts.map((a) => [a.path, a.sessions]),
+  [['/w', 1]],
+);
+
+// Skills ride the profile flag when one is named.
+const skillArgs = [];
+const profileRun = async (args) => {
+  skillArgs.push(args);
+  return SKILLS_TABLE;
+};
+await skills({ profile: 'edith' }, { env: {}, run: profileRun });
+assert.deepEqual(skillArgs[0], ['-p', 'edith', 'skills', 'list']);
+
+// Status merges the presence with the gateway's cron status.
+const st = await (await import('../agenthermes.mjs')).status({}, { env: {}, run: richRun });
+assert.equal(st.presence.found, true);
+assert.equal(st.status.gatewayRunning, true);
+assert.equal(st.status.pid, 18520);
+
+// profiles: the whole profile table, the current one flagged.
+const prof = await profiles({}, { env: {}, run: fakeRun });
+assert.deepEqual(
+  prof.profiles.map((p) => [p.name, p.current]),
+  [
+    ['default', false],
+    ['edith', true],
+  ],
+);
+assert.equal(prof.profiles[1].model, 'Qwen4-35B-A3B');
+assert.equal(prof.profiles[1].alias, 'edith');
+
+console.log('agenthermes tests: passed');

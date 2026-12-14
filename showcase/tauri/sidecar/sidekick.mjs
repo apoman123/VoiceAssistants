@@ -6,6 +6,7 @@
 // out: {type:'menu', items} {type:'ui', msg} {type:'overlays', ids}
 import { CONFIG_PATH, DATA_DIR, JARVIS_DIR } from './datadir.mjs';
 import { Agent } from '@kenkaiiii/gg-agent';
+import { handleAgentConsole } from './agentconsole.mjs';
 import { ClaudeCodeAgent, claudeCodeInstaller, closeSpare } from './claudecode.mjs';
 import { codexModels, probeCodex, resolveCodex } from './codex.mjs';
 import { handleHermesConsole } from './hermesconsole.mjs';
@@ -4995,8 +4996,10 @@ let mics = { list: [], auto: '' };
 const micPick = () => send({ type: 'voice_mic', id: config.mic ?? '' });
 // The Hermes console's voice bridges: dictation arms the voice helper once and its transcript is
 // routed to the pane instead of the agent loop; speak reads a console text through the app's voice.
-/** When set (and unexpired), the voice helper's next transcript feeds the Hermes composer. */
+/** When set (and unexpired), the voice helper's next transcript feeds a console composer. */
 let hermesVoiceUntil = 0;
+/** Which console armed the pending listen ('hermes' | 'agents'): the transcript rides back to it. */
+let voiceCaptureTarget = 'hermes';
 
 /** Reads one console text aloud through the app's voice; a clean false-state when voice is off. */
 const speakForConsole = (text) => {
@@ -5008,7 +5011,7 @@ const speakForConsole = (text) => {
   return { ok: true };
 };
 
-/** Asks the voice helper to listen once for the Hermes composer; the report arrives as voiceCapture. */
+/** Asks the voice helper to listen once for a console composer; the report arrives as voiceCapture. */
 const listenForConsole = () => {
   // No voice helper on this machine: fail fast instead of arming a listen nobody answers.
   if (!speech.on) return { ok: false, reason: 'voice_off' };
@@ -5019,19 +5022,26 @@ const listenForConsole = () => {
 
 /** Handles the voice helper's reports: listening state, spoken words, mics, language and errors. */
 function onVoice(m) {
-  // A pending Hermes dictation takes the next transcript: it goes to the pane, not the agent loop.
+  // A pending console dictation takes the next transcript: it goes to the pane, not the agent loop.
   if (hermesVoiceUntil) {
     if (Date.now() > hermesVoiceUntil) hermesVoiceUntil = 0;
     else if (m.type === 'voice' && m.text?.trim()) {
       hermesVoiceUntil = 0;
-      send({ type: 'panel', msg: { kind: 'hermes', view: 'voiceCapture', text: m.text.trim() } });
+      send({
+        type: 'panel',
+        msg: {
+          kind: voiceCaptureTarget === 'agents' ? 'agents' : 'hermes',
+          view: 'voiceCapture',
+          text: m.text.trim(),
+        },
+      });
       return;
     } else if (m.type === 'voice_error') {
       hermesVoiceUntil = 0;
       send({
         type: 'panel',
         msg: {
-          kind: 'hermes',
+          kind: voiceCaptureTarget === 'agents' ? 'agents' : 'hermes',
           view: 'voiceCapture',
           error: {
             code: m.code ?? 'voice_failed',
@@ -6204,14 +6214,44 @@ createInterface({ input: process.stdin })
       panelOpen = false;
       logLine('panel_closed', { why: String(m.why ?? ''), ms: Date.now() - panelAt });
     } else if (m.type === 'hermes_console') {
+      voiceCaptureTarget = 'hermes';
       handleHermesConsole(m, {
         phoneExec,
         git: gitWorkspace,
         speak: speakForConsole,
         voiceListen: listenForConsole,
       })
-        .then(send)
+        .then((r) => {
+          // Console traffic is logged (view + answer code): a pane stuck on "Loading…" has to be
+          // traceable from the day's log, which is what the 2026-12-14 stall report lacked.
+          const e = r?.msg?.error;
+          logLine('hermes_console', { view: String(m.view ?? ''), ok: !e, code: e?.code });
+          send(r);
+        })
         .catch((e) => console.error('hermes console', e));
+    } else if (m.type === 'agent_console') {
+      voiceCaptureTarget = 'agents';
+      logLine('agent_console', {
+        view: String(m.view ?? ''),
+        provider: m.provider ? String(m.provider) : null,
+      });
+      handleAgentConsole(m, {
+        phoneExec,
+        git: gitWorkspace,
+        speak: speakForConsole,
+        voiceListen: listenForConsole,
+      })
+        .then((r) => {
+          const e = r?.msg?.error;
+          logLine('agent_console_answer', {
+            view: String(m.view ?? ''),
+            provider: m.provider ? String(m.provider) : null,
+            ok: !e,
+            code: e?.code ?? null,
+          });
+          send(r);
+        })
+        .catch((e) => console.error('agent console', e));
     } else if (m.type === 'lan_control') {
       handleLanControl(m, lanCtl)
         .then(send)

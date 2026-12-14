@@ -153,7 +153,8 @@ const CONFINED = [
   'writable_roots=[]',
 ];
 /** The arguments for one `codex exec` turn: a new thread, or `resume` of the last one. write: a workspace-write
- *  sandbox confined to cwd (a type that makes files, with actions allowed); otherwise read-only. */
+ *  sandbox confined to cwd (a type that makes files, with actions allowed); otherwise read-only. mcp: the tool
+ *  bridge's server config — omitted for a pure one-shot turn (the console's chat) that has no bridge to serve. */
 export function codexArgs({ model, cwd, mcp, threadId, write = false }) {
   return [
     'exec',
@@ -171,8 +172,12 @@ export function codexArgs({ model, cwd, mcp, threadId, write = false }) {
     '-c',
     'web_search="disabled"',
     ...FEATURES_OFF.flatMap((f) => ['-c', `features.${f}=false`]),
-    '-c',
-    `mcp_servers.${MCP_SERVER}={command=${toml(mcp.command)},args=${toml(mcp.args)},required=true,default_tools_approval_mode="approve",startup_timeout_sec=30,tool_timeout_sec=${mcp.timeoutSec}}`,
+    ...(mcp
+      ? [
+          '-c',
+          `mcp_servers.${MCP_SERVER}={command=${toml(mcp.command)},args=${toml(mcp.args)},required=true,default_tools_approval_mode="approve",startup_timeout_sec=30,tool_timeout_sec=${mcp.timeoutSec}}`,
+        ]
+      : []),
     ...(threadId ? ['resume', threadId] : []),
     '-',
   ];
