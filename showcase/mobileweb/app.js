@@ -92,11 +92,14 @@ const state = {
   route: parseHash(window.location.hash),
   // Per-view state machines: { [view]: { phase, data, error } }
   views: {
+    providers: initialViewState(),
     sessions: initialViewState(),
     profiles: initialViewState(),
     cron: initialViewState(),
     status: initialViewState(),
   },
+  // The provider the chat composer talks to ('hermes' by default; the Agents view switches it).
+  activeProvider: 'hermes',
   // Sessions list filters (pure logic lives in lib/state.js).
   filters: { query: '', profile: null },
   // Profiles the desktop could not read while merging the sessions list.
@@ -190,6 +193,7 @@ function retryView(view) {
 
 /** Header title per view. */
 const VIEW_TITLES = {
+  providers: 'Agents',
   sessions: 'Sessions',
   profiles: 'Profiles',
   cron: 'Cron',
@@ -681,15 +685,20 @@ function modeButton(mode, label) {
  * Send one chat message through the desktop and fold the exchange into the transcript cache.
  * A new chat (no sessionId yet) jumps to the session the CLI created once the reply arrives.
  * In phone mode the agent's phone-run snippets are executed on this phone first (see
- * handlePhoneRunBlocks); the feedback round counts against MAX_EXEC_ROUNDS.
+ * handlePhoneRunBlocks); the feedback round counts against MAX_EXEC_ROUNDS. `provider` picks the
+ * backend: 'hermes' rides the legacy chat route (profiles, resume), any other provider the
+ * agents API's chat route (single-shot in v1 — the exchange stays in the pane).
  */
-async function sendChat({ key, sessionId, profile, text, round = 0 }) {
+async function sendChat({ key, sessionId, profile, text, provider = 'hermes', round = 0 }) {
   const execMode = state.execMode;
   state.chat = { key, sending: true, error: null };
   render();
   let body;
   try {
-    body = await api.chat({ text, sessionId, profile, execMode });
+    body =
+      provider !== 'hermes'
+        ? await api.agentChat({ provider, text, sessionId, execMode })
+        : await api.chat({ text, sessionId, profile, execMode });
   } catch (err) {
     state.chat = { key, sending: false, error: normalizeError(err) };
     render();
@@ -715,6 +724,7 @@ async function sendChat({ key, sessionId, profile, text, round = 0 }) {
       profile,
       reply: body.reply,
       round,
+      provider,
     });
   }
   if (sessionId == null && body.sessionId != null && body.sessionId !== '') {
@@ -755,7 +765,7 @@ async function approveRun(code) {
  * show a progress note while running, then send the results back to the agent as one follow-up
  * message (the round counter bounds the automatic follow-ups).
  */
-async function handlePhoneRunBlocks({ key, sessionId, profile, reply, round }) {
+async function handlePhoneRunBlocks({ key, sessionId, profile, reply, round, provider = 'hermes' }) {
   const blocks = extractPhoneRunBlocks(reply);
   if (blocks.length === 0) return;
   state.execNote = {
@@ -771,7 +781,7 @@ async function handlePhoneRunBlocks({ key, sessionId, profile, reply, round }) {
   state.execNote = null;
   const feedback = formatExecFeedback(results);
   if (feedback === '') return;
-  await sendChat({ key, sessionId, profile, text: feedback, round: round + 1 });
+  await sendChat({ key, sessionId, profile, text: feedback, round: round + 1, provider });
 }
 
 /** The transient note shown while the phone runs the agent's snippets. */
@@ -800,7 +810,12 @@ async function loadChatProfiles() {
  */
 async function renderChat() {
   const key = 'chat:new';
-  const profiles = await loadChatProfiles();
+  // The provider picker shares the detection load with the Agents view; hermes is the default.
+  const detection = await loadProviders();
+  const chatProviders = (detection.data ?? []).filter((p) => p.capabilities?.chat);
+  const activeLabel =
+    chatProviders.find((p) => p.id === state.activeProvider)?.label ?? state.activeProvider;
+  const profiles = state.activeProvider === 'hermes' ? await loadChatProfiles() : [];
   const cache =
     state.sessionCache?.key === key && state.sessionCache?.phase === 'ready'
       ? state.sessionCache.body
@@ -810,8 +825,34 @@ async function renderChat() {
     'div',
     { class: 'detail-head' },
     backButton('#/sessions'),
-    el('h2', { class: 'detail-title', text: 'New chat' }),
+    el('h2', { class: 'detail-title', text: `New chat — ${activeLabel}` }),
   );
+  const providerPicker =
+    chatProviders.length > 1
+      ? el(
+          'div',
+          { class: 'chat-profile-picker' },
+          el('label', { class: 'chat-profile-label', text: 'Agent' }),
+          el(
+            'select',
+            {
+              class: 'chat-profile-select',
+              'aria-label': 'Agent provider',
+              onchange: (e) => {
+                state.activeProvider = e.target.value;
+                render();
+              },
+            },
+            ...chatProviders.map((p) =>
+              el('option', {
+                value: p.id,
+                text: p.found ? p.label : `${p.label} (not installed)`,
+                selected: p.id === state.activeProvider,
+              }),
+            ),
+          ),
+        )
+      : null;
   const picker =
     profiles.length > 1
       ? el(
@@ -822,6 +863,7 @@ async function renderChat() {
             'select',
             {
               class: 'chat-profile-select',
+              'aria-label': 'Profile',
               onchange: (e) => {
                 state.newChatProfile = e.target.value || null;
               },
@@ -863,6 +905,7 @@ async function renderChat() {
     'div',
     { class: 'chat-page' },
     head,
+    providerPicker,
     picker,
     el(
       'div',
@@ -878,7 +921,14 @@ async function renderChat() {
     chatBar({
       key,
       placeholder: 'Message the agent…',
-      onSend: (text) => sendChat({ key, sessionId: null, profile: state.newChatProfile, text }),
+      onSend: (text) =>
+        sendChat({
+          key,
+          sessionId: null,
+          profile: state.newChatProfile,
+          text,
+          provider: state.activeProvider,
+        }),
     }),
   );
 }
@@ -1208,6 +1258,240 @@ async function renderStatus() {
   );
 }
 
+// ── Agents (providers) view ───────────────────────────────────────────
+
+/** The per-provider detail cache: { id, phase, body?, error? } — one parallel load per provider. */
+let providerDetail = { id: null, phase: 'idle', body: null, error: null };
+
+/**
+ * Loads the provider detection list once and caches it in the providers view state; every
+ * consumers (the Agents view, the chat picker) share the one answer.
+ */
+async function loadProviders() {
+  const view = state.views.providers;
+  if (view.phase === 'loading' || view.phase === 'idle') {
+    setViewState('providers', { type: 'load' });
+    try {
+      const body = await api.providers();
+      setViewState('providers', { type: 'ready', data: body.providers ?? [] });
+    } catch (err) {
+      setViewState('providers', { type: 'error', error: normalizeError(err) });
+    }
+  }
+  return state.views.providers;
+}
+
+/** The capability words a provider's chips row shows, in rail order. */
+const CAP_CHIPS = ['chat', 'sessions', 'cron', 'skills', 'artifacts'];
+
+/**
+ * The Agents view (#/providers): the desktop's agent rail — one row per provider with its presence
+ * and what it can do; a param opens that provider's detail (sessions, cron, skills, artifacts).
+ */
+async function renderProviders(param) {
+  if (param != null) return renderProviderDetail(param);
+  const view = await loadProviders();
+  if (view.phase === 'loading') return loadingBlock('Detecting agents…');
+  if (view.phase === 'error')
+    return errorBlock(view.error, () => {
+      setViewState('providers', { type: 'reset' });
+      render();
+    });
+  const list = view.data ?? [];
+  if (list.length === 0)
+    return emptyBlock(
+      'No agents detected',
+      'Install an agent CLI on the desktop (Hermes, Codex, Claude Code, agy), then refresh.',
+    );
+  return el(
+    'div',
+    {},
+    el('p', {
+      class: 'view-note',
+      text: 'The agents behind this app. Open one to see its sessions, cron, skills and artifacts — or chat with it.',
+    }),
+    group(
+      ...list.map((p) =>
+        el(
+          'a',
+          { class: 'row', href: buildHash('providers', p.id) },
+          el(
+            'span',
+            { class: 'row-main' },
+            el('span', { class: 'row-title', text: p.label }),
+            el('span', {
+              class: 'row-meta',
+              text: p.found
+                ? [p.version ?? 'installed', ...CAP_CHIPS.filter((c) => p.capabilities?.[c])]
+                    .filter(Boolean)
+                    .join(' · ')
+                : p.hint ?? 'Not installed',
+            }),
+          ),
+          el('span', {
+            class: 'status-dot',
+            'data-state': p.found ? 'ok' : 'error',
+            'aria-label': p.found ? 'installed' : 'not installed',
+          }),
+        ),
+      ),
+    ),
+  );
+}
+
+/**
+ * One provider's detail: its sessions, cron, skills and artifacts (each section only when the
+ * provider declares it — anything else is an honest "does not report" line), plus the chat entry
+ * that makes this provider the composer's target.
+ */
+async function renderProviderDetail(id) {
+  const detection = await loadProviders();
+  const desc = (detection.data ?? []).find((p) => p.id === id) ?? null;
+  const head = el(
+    'div',
+    { class: 'detail-head' },
+    backButton('#/providers'),
+    el('h2', { class: 'detail-title', text: desc?.label ?? id }),
+  );
+  if (detection.phase === 'error') return el('div', {}, head, errorBlock(detection.error, () => render()));
+  if (!desc)
+    return el(
+      'div',
+      {},
+      head,
+      errorBlock(normalizeError({ code: 'bad_request', message: `Unknown agent "${id}".` }), null),
+    );
+  if (providerDetail.id !== id || providerDetail.phase === 'idle' || providerDetail.phase === 'error') {
+    providerDetail = { id, phase: 'loading' };
+    render();
+    const caps = desc.capabilities ?? {};
+    /** One capability-gated section: null when the provider does not declare it or the call fails. */
+    const section = (cap, fn) =>
+      caps[cap] ? fn().catch(() => null) : Promise.resolve(null);
+    try {
+      const [sess, cron, skills, artifacts] = await Promise.all([
+        section('sessions', () => api.agentSessions(id, { limit: 10 })),
+        section('cron', () => api.agentCron(id)),
+        section('skills', () => api.agentSkills(id)),
+        section('artifacts', () => api.agentArtifacts(id)),
+      ]);
+      providerDetail = { id, phase: 'ready', body: { sess, cron, skills, artifacts }, error: null };
+    } catch (err) {
+      providerDetail = { id, phase: 'error', body: null, error: normalizeError(err) };
+    }
+  }
+  if (providerDetail.phase === 'loading') return el('div', {}, head, loadingBlock('Reading the agent…'));
+  if (providerDetail.phase === 'error')
+    return el('div', {}, head, errorBlock(providerDetail.error, () => render()));
+  const { sess, cron, skills, artifacts } = providerDetail.body ?? {};
+  const rows = [];
+  if (desc.capabilities?.chat)
+    rows.push(
+      el('a', {
+        class: 'new-chat-btn',
+        href: '#/chat',
+        text: `Chat with ${desc.label}`,
+        onclick: () => {
+          state.activeProvider = id;
+        },
+      }),
+    );
+  if (sess?.sessions?.length)
+    rows.push(
+      group(
+        ...sess.sessions.map((s) =>
+          el(
+            'div',
+            { class: 'row' },
+            el(
+              'span',
+              { class: 'row-main' },
+              el('span', { class: 'row-title', text: s.title ?? truncate(s.id ?? '(untitled)', 40) }),
+              el('span', {
+                class: 'row-meta',
+                text: [s.workspace, s.lastActive].filter(Boolean).join(' · '),
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+  else if (desc.capabilities?.sessions)
+    rows.push(emptyBlock('No sessions yet', 'Chat with this agent and the sessions show up here.'));
+  if (cron?.cron?.jobs?.length)
+    rows.push(
+      group(
+        ...cron.cron.jobs.map((j) =>
+          el(
+            'div',
+            { class: 'row' },
+            el(
+              'span',
+              { class: 'row-main' },
+              el('span', { class: 'row-title', text: j.name ?? j.id }),
+              el('span', { class: 'row-meta', text: [j.state, j.schedule].filter(Boolean).join(' · ') }),
+            ),
+          ),
+        ),
+      ),
+    );
+  if (skills?.skills?.length)
+    rows.push(
+      group(
+        ...skills.skills.map((s) =>
+          el(
+            'div',
+            { class: 'row' },
+            el(
+              'span',
+              { class: 'row-main' },
+              el('span', { class: 'row-title', text: s.name }),
+              el('span', {
+                class: 'row-meta',
+                text: s.description ?? [s.category, s.status].filter(Boolean).join(' · '),
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+  if (artifacts?.artifacts?.length)
+    rows.push(
+      group(
+        ...artifacts.artifacts.map((a) =>
+          el(
+            'div',
+            { class: 'row' },
+            el(
+              'span',
+              { class: 'row-main' },
+              el('span', { class: 'row-title', text: truncate(a.path ?? '', 48) }),
+              el('span', { class: 'row-meta', text: `${a.sessions ?? 0} session(s)` }),
+            ),
+          ),
+        ),
+      ),
+    );
+  const missing = CAP_CHIPS.filter((c) => !desc.capabilities?.[c]);
+  if (missing.length)
+    rows.push(
+      el('p', {
+        class: 'view-note',
+        text: `${desc.label} does not report: ${missing.join(', ')}.`,
+      }),
+    );
+  if (rows.length === 0)
+    rows.push(
+      emptyBlock(
+        'Nothing to show yet',
+        desc.found
+          ? 'This agent is installed but reports no sessions, cron, skills or artifacts.'
+          : desc.hint ?? 'Not installed on the desktop.',
+      ),
+    );
+  return el('div', {}, head, ...rows);
+}
+
 /** The ‹ back link every detail view shows. */
 function backButton(href) {
   return el('a', { class: 'back-btn', href, 'aria-label': 'Back', text: '‹' });
@@ -1217,6 +1501,7 @@ function backButton(href) {
 
 /** View name → async renderer. */
 const RENDERERS = {
+  providers: renderProviders,
   sessions: renderSessions,
   profiles: renderProfiles,
   cron: renderCron,

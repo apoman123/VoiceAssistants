@@ -175,6 +175,7 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
   }
 
   // Endpoint helpers — each mirrors one route of the LAN server contract.
+  const enc = (s) => encodeURIComponent(String(s));
   return {
     getToken,
     setToken,
@@ -219,5 +220,30 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
         payload: { ok, stdout, error, durationMs },
       }),
     execStatus: (jobId) => request(`/hermes/exec-jobs/${encodeURIComponent(String(jobId))}`),
+    // ── The provider-scoped agent API (/api/agents/*): every provider the desktop detected,
+    // its views, and its chat write. `provider` is the registry id (hermes, codex, claude, agy).
+    providers: () => request('/agents/providers'),
+    agentSessions: (provider, { limit, profile } = {}) => {
+      const params = new URLSearchParams();
+      if (limit != null) params.set('limit', String(limit));
+      if (profile != null && profile !== '') params.set('profile', String(profile));
+      const qs = params.toString();
+      return request(`/agents/${enc(provider)}/sessions${qs ? `?${qs}` : ''}`);
+    },
+    agentSession: (provider, id) =>
+      request(`/agents/${enc(provider)}/sessions/${enc(id)}`),
+    agentCron: (provider) => request(`/agents/${enc(provider)}/cron`),
+    agentSkills: (provider) => request(`/agents/${enc(provider)}/skills`),
+    agentArtifacts: (provider) => request(`/agents/${enc(provider)}/artifacts`),
+    agentStatus: (provider) => request(`/agents/${enc(provider)}/status`),
+    /**
+     * One chat round-trip with one provider: POST /api/agents/<id>/chat with
+     * { text, sessionId?, execMode?, profile? } — the same serialized queue as the hermes chat.
+     */
+    agentChat: ({ provider, text, sessionId, execMode, profile } = {}) =>
+      request(`/agents/${enc(provider)}/chat`, {
+        method: 'POST',
+        payload: { text, sessionId, execMode, profile },
+      }),
   };
 }
