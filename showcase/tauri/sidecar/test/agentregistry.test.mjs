@@ -20,10 +20,11 @@ const codeOf = async (fn) => {
   }
 };
 
-// The four providers the user asked for, in rail order, each with the full capability shape.
+// The one provider in the registry — the app is the Hermes agent's interface — with the full
+// capability shape.
 assert.deepEqual(
   PROVIDERS.map((p) => p.id),
-  ['hermes', 'codex', 'claude', 'agy'],
+  ['hermes'],
 );
 for (const p of PROVIDERS) {
   assert.ok(p.label && p.hint, `${p.id} has a label and an install hint`);
@@ -39,10 +40,10 @@ for (const p of PROVIDERS) {
   ])
     assert.equal(typeof p.capabilities[cap], 'boolean', `${p.id}.${cap} is a boolean`);
 }
-assert.equal(providerOf('codex')?.label, 'Codex');
+assert.equal(providerOf('hermes')?.label, 'Hermes Agent');
 assert.equal(providerOf('nope'), null, 'an unknown id has no descriptor');
 
-// A fake adapter set: hermes answers everything, the rest are missing or partial.
+// A fake adapter set: hermes answers everything.
 const fake = {
   hermes: {
     presence: async () => ({ found: true, version: '0.23.0' }),
@@ -56,35 +57,30 @@ const fake = {
     status: async () => ({ presence: { found: true }, status: {} }),
     profiles: async () => ({ profiles: [{ name: 'edith' }] }),
   },
-  codex: { presence: async () => ({ found: false, hint: 'install codex' }) },
-  claude: {
-    presence: async () => {
-      throw new Error('probe exploded');
-    },
-  },
-  // agy has no sessions method at all: routing must answer unsupported, never crash.
-  agy: { presence: async () => ({ found: true, version: '1.0' }) },
 };
 
-// listProviders: presence merged in, a throwing adapter degrades to found:false, hints ride along.
+// listProviders: presence merged in, the version rides along.
 const list = await listProviders({ env: {}, adapters: fake });
 assert.deepEqual(
   list.map((p) => [p.id, p.found]),
-  [
-    ['hermes', true],
-    ['codex', false],
-    ['claude', false],
-    ['agy', true],
-  ],
+  [['hermes', true]],
 );
 assert.equal(list[0].version, '0.23.0');
-assert.equal(list[1].hint, 'install codex', 'a missing provider carries its hint');
-assert.equal(
-  list[2].hint,
-  PROVIDERS[2].hint,
-  'a throwing adapter falls back to the descriptor hint',
-);
 assert.equal(list[0].capabilities.sessions, true, 'capabilities ride along');
+
+// A throwing presence adapter degrades to found:false with the descriptor's hint — the rail renders.
+const throwing = await listProviders({
+  env: {},
+  adapters: {
+    hermes: {
+      presence: async () => {
+        throw new Error('probe exploded');
+      },
+    },
+  },
+});
+assert.equal(throwing[0].found, false);
+assert.equal(throwing[0].hint, PROVIDERS[0].hint);
 
 // Routing: every provider view reaches its adapter method with the message.
 assert.deepEqual(
@@ -115,15 +111,17 @@ assert.equal(
   await codeOf(() => agentView('hermes', 'bogus', {}, { adapters: fake })),
   'bad_request',
 );
-assert.equal(await codeOf(() => agentView('codex', 'cron', {}, { adapters: fake })), 'unsupported');
 assert.equal(
-  await codeOf(() => agentView('agy', 'sessions', {}, { adapters: fake })),
-  'unsupported',
+  await codeOf(() => agentView('codex', 'sessions', {}, { adapters: fake })),
+  'bad_request',
+  'a removed provider id is simply unknown now',
 );
 assert.equal(
-  await codeOf(() => agentView('agy', 'status', {}, { adapters: fake })),
+  await codeOf(() =>
+    agentView('hermes', 'sessions', {}, { adapters: { hermes: { presence: async () => ({}) } } }),
+  ),
   'unsupported',
-  'agy has the status capability but this fake lacks the method',
+  'the descriptor names the capability but the adapter lacks the method',
 );
 assert.equal(
   await codeOf(() => agentView('hermes', 'sessions', {}, { adapters: {} })),

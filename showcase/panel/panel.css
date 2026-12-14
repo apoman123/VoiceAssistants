@@ -614,6 +614,22 @@ body {
   color: var(--ink-3);
   white-space: nowrap;
 }
+/* The Agent memory tab's MEMORY.md view: the file as it is, scrollable, in a mono face. */
+.hmem-text {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  max-height: 45vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgb(127 127 127 / 8%);
+  font-family: ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, monospace;
+  font-size: var(--t-small);
+  line-height: 1.45;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .item .text small {
   display: block;
   font-size: var(--t-small);

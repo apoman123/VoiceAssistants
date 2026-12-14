@@ -127,6 +127,21 @@ const happy = () =>
   );
 }
 
+// The profile pick rides `-p` before the subcommand, the same shape hermes.mjs's chatSend uses.
+{
+  let seenArgs = null;
+  const engine = new HermesEngine({
+    env: {},
+    profile: 'edith',
+    spawn: (bin, args) => {
+      seenArgs = args;
+      return happy();
+    },
+  });
+  for await (const _ of agentEvents(engine.prompt('hi'))) void _;
+  assert.deepEqual(seenArgs.slice(0, 3), ['-p', 'edith', 'chat']);
+}
+
 // A result error and a failing exit both end the turn as an error event, with the words to act on.
 {
   const engine = new HermesEngine({

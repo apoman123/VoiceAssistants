@@ -1,5 +1,6 @@
 // The panel's pages: every sidebar button has its pane and its render function, the About page is gone (nothing
-// links to it, and an old request for it opens Home), and the Second brain page is there. Run: npm test
+// links to it, and an old request for it opens Home), and the Second brain page is gone too (the app is the
+// Hermes agent's interface — the agent's pieces live in the Hermes tabs). Run: npm test
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -17,11 +18,10 @@ const PANES = js
   .filter(Boolean);
 assert.deepEqual(navPages, panes, 'a pane per sidebar button, in order');
 assert.deepEqual(PANES, navPages, 'a render function per page, in order');
-assert.ok(
-  navPages.includes('secondbrain') && /function secondBrainPage\(\)/.test(js),
-  'the Second brain page',
-);
-assert.match(html, />\s*Second brain\s*</);
+// Second brain: no button, pane, render code or manual mention left (the app has no agent pieces of its own).
+assert.ok(!navPages.includes('secondbrain') && !/nav-secondbrain|pane-secondbrain/.test(html));
+assert.ok(!/secondBrainPage|function sbInit|onBrain/.test(js), 'no Second brain render code');
+assert.ok(!/>\s*Second brain\s*</.test(html), 'no Second brain button');
 
 // About: no button, pane, render code or link left.
 assert.ok(!navPages.includes('about') && !/nav-about|pane-about/.test(html));
@@ -58,7 +58,7 @@ const man = aboutJarvis({
   wake: true,
 });
 assert.ok(!/and About \(|in About/.test(man), 'the manual has no About page');
-assert.match(man, /Second brain \(/);
+assert.ok(!/Second brain/.test(man), 'the manual has no Second brain page');
 
 // A request for a page that's gone (an old 'about') falls back to Home instead of throwing: run show()'s guard.
 const guard = js.match(/if \(!PANES\[name\]\) name = [^;]+;/)[0];
@@ -67,5 +67,5 @@ const show = vm.runInNewContext(`(name) => { ${guard} return name; }`, {
 });
 assert.equal(show('about'), 'home');
 assert.equal(show('settings'), 'model');
-assert.equal(show('secondbrain'), 'secondbrain');
+assert.equal(show('secondbrain'), 'home', 'a request for the removed page falls back to Home');
 console.log('panel pages tests: passed');

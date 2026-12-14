@@ -1,15 +1,14 @@
-// agentbackends.mjs — the Model page's agent backends: which agents are installed on this
-// computer, and the models each can run the chat on. Hermes reads its own model-catalog cache
-// (the list `hermes model`'s picker offers), Codex probes its account through codex.mjs, and the
-// rest detect only — an honest empty list, never a guessed one. The snapshot is cached for a few
-// minutes because the panel pushes state often and a Codex probe spawns the CLI. The chat-engine
+// agentbackends.mjs — the Model page's backend snapshot: the agents installed on this computer
+// and what they can answer on. The app is the Hermes agent's interface, so Hermes is the one
+// backend: its models come from its own catalog cache (the list `hermes model`'s picker offers)
+// and its profiles ride along for the Model page's profile pick. The snapshot is cached for a few
+// minutes because the panel pushes state often and a detection run spawns the CLI. The chat-engine
 // wiring lives in sidekick's makeAgent and hermesengine.mjs; this module is pure data.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { hermesHome } from './hermes.mjs';
-import { listProviders } from './agentregistry.mjs';
-import { probeCodex } from './codex.mjs';
+import { listProviders, DEFAULT_ADAPTERS } from './agentregistry.mjs';
 
 /** How long a detection snapshot is reused before the next state push refreshes it. */
 export const BACKENDS_TTL_MS = 5 * 60_000;
@@ -43,67 +42,56 @@ export function hermesCatalogModels(env = process.env) {
 }
 
 /**
- * The models one backend offers, and why the list is what it is. The list follows the account:
- * Codex's models are its account's catalog and only while it is signed in — a signed-out Codex
- * answers an empty list with the reason, never a guessed one.
+ * The models one backend offers, and why the list is what it is. The app is the Hermes agent's
+ * interface: Hermes reads its own catalog cache, and an unknown id has no list to read.
  *
  * Args:
- *   id: a provider id from the registry (hermes, codex, claude, agy).
- *   opts: { env, probe } — probe is the Codex account probe (injectable for tests).
+ *   id: the provider id (hermes).
+ *   opts: { env } for the home lookup.
  *
- * Returns: { models: [{ id, name }], status, note } — status is 'ready' (the list is the
- * account's), 'signed-out' (sign in first), 'unavailable' (the probe failed) or 'none' (the
- * backend has no list to read); note carries the reason in words when there is one.
+ * Returns: { models: [{ id, name }], status, note } — status is 'ready' (the catalog answered),
+ * 'none' (no catalog yet); note carries the hint when the list is empty.
  */
-export async function backendModels(id, { env = process.env, probe = probeCodex } = {}) {
-  if (id === 'hermes') {
-    const models = hermesCatalogModels(env);
-    return {
-      models,
-      status: models.length ? 'ready' : 'none',
-      note: models.length ? null : 'Run hermes model once so its catalog is fetched, then refresh.',
-    };
-  }
-  if (id === 'codex') {
-    try {
-      const result = await probe();
-      if (!result.ok)
-        return {
-          models: [],
-          status: /signed out/i.test(result.reason ?? '') ? 'signed-out' : 'unavailable',
-          note: result.reason ?? null,
-        };
-      return { models: result.models ?? [], status: 'ready', note: null };
-    } catch {
-      return { models: [], status: 'unavailable', note: null };
-    }
-  }
-  return { models: [], status: 'none', note: null };
+export async function backendModels(id, { env = process.env } = {}) {
+  if (id !== 'hermes') return { models: [], status: 'none', note: null };
+  const models = hermesCatalogModels(env);
+  return {
+    models,
+    status: models.length ? 'ready' : 'none',
+    note: models.length ? null : 'Run hermes model once so its catalog is fetched, then refresh.',
+  };
 }
 
 let snapshot = null; // { at, backends } — the last detection, or null
 
 /**
- * The agent backends for the Model page: detection plus each one's models, in registry order.
+ * The agent backends for the Model page: detection, each one's models and (for Hermes) its
+ * profiles, in registry order.
  *
  * Args:
- *   opts: { env, force, adapters } — force skips the cache; adapters forwards to listProviders.
+ *   opts: { env, force, adapters } — force skips the cache; adapters overrides the default map
+ *   (tests inject fakes, profiles included).
  *
- * Returns: [{ id, label, found, version, hint, models: [{ id, name }] }].
+ * Returns: [{ id, label, found, version, hint, models, modelStatus, modelNote, profiles }].
  */
-export async function listAgentBackends({
-  env = process.env,
-  force = false,
-  adapters,
-  probe,
-} = {}) {
+export async function listAgentBackends({ env = process.env, force = false, adapters } = {}) {
   if (!force && snapshot && Date.now() - snapshot.at < BACKENDS_TTL_MS) return snapshot.backends;
   const providers = await listProviders({ env, ...(adapters ? { adapters } : {}) });
+  const map = adapters ?? DEFAULT_ADAPTERS;
   const backends = [];
   for (const p of providers) {
     const models = p.found
-      ? await backendModels(p.id, { env, ...(probe ? { probe } : {}) })
+      ? await backendModels(p.id, { env })
       : { models: [], status: 'none', note: null };
+    // The profiles ride along for the Model page's profile pick; the adapter answers them.
+    let profiles = [];
+    if (p.found && map[p.id]?.profiles) {
+      try {
+        profiles = (await map[p.id].profiles({}, { env })) ?? [];
+      } catch {
+        profiles = [];
+      }
+    }
     backends.push({
       id: p.id,
       label: p.label,
@@ -113,6 +101,7 @@ export async function listAgentBackends({
       models: models.models,
       modelStatus: models.status,
       modelNote: models.note,
+      profiles,
     });
   }
   snapshot = { at: Date.now(), backends };

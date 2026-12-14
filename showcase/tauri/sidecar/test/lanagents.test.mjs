@@ -8,7 +8,7 @@ import { HermesCliError } from '../hermes.mjs';
 import { ProviderError } from '../agenterror.mjs';
 import { generateToken, startLanServer } from '../lan.mjs';
 
-// ---------- fake provider adapters (the registry's contract, faked) ----------
+// ---------- the fake provider adapter (the registry's contract, faked) ----------
 const fakeAdapters = {
   hermes: {
     presence: async () => ({ found: true, version: '0.23.0' }),
@@ -28,27 +28,13 @@ const fakeAdapters = {
     profiles: async () => ({ profiles: [{ name: 'edith', current: true }] }),
     chat: async (msg) => {
       if (msg.text === 'timeout') throw new HermesCliError('hermes_timeout', 'took too long');
+      if (msg.text === 'missing')
+        throw new ProviderError(
+          'provider_missing',
+          'Hermes is not installed.',
+          'Install it first.',
+        );
       return { reply: `re:${msg.text}`, sessionId: 's1' };
-    },
-  },
-  codex: {
-    presence: async () => ({ found: true, version: '0.172.0' }),
-    sessions: async () => ({ sessions: [{ id: 'c1', title: 'Codex fixture' }] }),
-    transcript: async (msg) => ({ session: { id: msg.sessionId }, messages: [] }),
-    artifacts: async () => ({ artifacts: [] }),
-    status: async () => ({ presence: { found: true }, status: { sessionsOnDisk: 3 } }),
-    chat: async () => {
-      throw new ProviderError('provider_missing', 'Codex is not installed.', 'Install it first.');
-    },
-  },
-  claude: { presence: async () => ({ found: false, hint: 'Install Claude Code.' }) },
-  agy: {
-    presence: async () => ({ found: false, hint: 'Install the Antigravity CLI.' }),
-    sessions: async () => {
-      throw new ProviderError(
-        'unsupported',
-        'The Antigravity (agy) console does not support sessions yet.',
-      );
     },
   },
 };
@@ -89,14 +75,8 @@ const port = lan.address().port;
   assert.equal(res.status, 200);
   assert.deepEqual(
     body.providers.map((p) => [p.id, p.found]),
-    [
-      ['hermes', true],
-      ['codex', true],
-      ['claude', false],
-      ['agy', false],
-    ],
+    [['hermes', true]],
   );
-  assert.equal(body.providers[2].hint, 'Install Claude Code.');
 }
 
 // ---------- the per-provider views ----------
@@ -114,9 +94,10 @@ const port = lan.address().port;
   assert.deepEqual(body.messages, [{ role: 'user', text: 'hello' }]);
 }
 {
+  // A removed provider id is simply unknown at the edge.
   const res = await request(port, '/api/agents/codex/sessions');
-  assert.equal(res.status, 200);
-  assert.equal((await res.json()).sessions[0].id, 'c1');
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).error.code, 'bad_request');
 }
 {
   const res = await request(port, '/api/agents/hermes/cron/j9');
@@ -128,7 +109,6 @@ for (const [path, probe] of [
   ['/api/agents/hermes/artifacts', (b) => b.artifacts[0].path === '/w'],
   ['/api/agents/hermes/status', (b) => b.status.gatewayRunning === true],
   ['/api/agents/hermes/profiles', (b) => b.profiles[0].name === 'edith'],
-  ['/api/agents/codex/status', (b) => b.status.sessionsOnDisk === 3],
 ]) {
   const res = await request(port, path);
   assert.equal(res.status, 200, path);
@@ -137,22 +117,29 @@ for (const [path, probe] of [
 
 // ---------- typed error states at the edge ----------
 {
-  // A capability the provider does not declare: unsupported, 400.
-  const res = await request(port, '/api/agents/agy/sessions');
+  // An adapter that does not answer a view: unsupported, 400 (a second server, partial adapter).
+  const lanP = startLanServer({
+    hermes: { env: {}, run: legacyRun },
+    agents: {
+      adapters: { hermes: { presence: async () => ({ found: true }) } },
+      env: {},
+    },
+  });
+  await lanP.ready;
+  const portP = lanP.address().port;
+  const res = await request(portP, '/api/agents/hermes/sessions');
   assert.equal(res.status, 400);
   assert.equal((await res.json()).error.code, 'unsupported');
+  const res2 = await request(portP, '/api/agents/hermes/skills');
+  assert.equal(res2.status, 400);
+  assert.equal((await res2.json()).error.code, 'unsupported');
+  await lanP.close();
 }
 {
   // An unknown provider: bad_request, 400.
   const res = await request(port, '/api/agents/nope/sessions');
   assert.equal(res.status, 400);
   assert.equal((await res.json()).error.code, 'bad_request');
-}
-{
-  // An adapter missing the method: unsupported, 400.
-  const res = await request(port, '/api/agents/claude/skills');
-  assert.equal(res.status, 400);
-  assert.equal((await res.json()).error.code, 'unsupported');
 }
 
 // ---------- the provider chat write ----------
@@ -177,8 +164,8 @@ for (const [path, probe] of [
   assert.equal((await res.json()).error.code, 'hermes_timeout');
 }
 {
-  // A provider error maps to its own status: provider_missing is 404.
-  const res = await postJson(port, '/api/agents/codex/chat', { text: 'hi' });
+  // A provider error maps to its own status: provider_missing is 404, the hint rides in the message.
+  const res = await postJson(port, '/api/agents/hermes/chat', { text: 'missing' });
   assert.equal(res.status, 404);
   const body = await res.json();
   assert.equal(body.error.code, 'provider_missing');
@@ -195,19 +182,21 @@ for (const [path, probe] of [
   assert.equal(res.status, 413);
 }
 
-// ---------- the queue is serialized across providers: one chat at a time ----------
+// ---------- the queue is serialized: one chat at a time ----------
 {
   const events = [];
-  const slow = (name, ms) => async (msg) => {
-    events.push({ ev: 'start', name, at: Date.now() });
-    await new Promise((r) => setTimeout(r, ms));
-    events.push({ ev: 'end', name, at: Date.now() });
-    return { reply: msg.text, sessionId: null };
-  };
   const slowAdapters = {
-    ...fakeAdapters,
-    hermes: { ...fakeAdapters.hermes, chat: slow('hermes', 40) },
-    codex: { ...fakeAdapters.codex, chat: slow('codex', 5) },
+    hermes: {
+      ...fakeAdapters.hermes,
+      // Two chats through the one provider, each tagged by its own text; the first is slower.
+      chat: async (msg) => {
+        const name = msg.text === 'first' ? 'first' : 'second';
+        events.push({ ev: 'start', name, at: Date.now() });
+        await new Promise((r) => setTimeout(r, name === 'first' ? 40 : 5));
+        events.push({ ev: 'end', name, at: Date.now() });
+        return { reply: msg.text, sessionId: null };
+      },
+    },
   };
   const lan2 = startLanServer({
     hermes: { env: {}, run: legacyRun },
@@ -217,17 +206,17 @@ for (const [path, probe] of [
   const port2 = lan2.address().port;
   await Promise.all([
     postJson(port2, '/api/agents/hermes/chat', { text: 'first' }),
-    postJson(port2, '/api/agents/codex/chat', { text: 'second' }),
+    postJson(port2, '/api/agents/hermes/chat', { text: 'second' }),
   ]);
   await lan2.close();
   assert.equal(events.length, 4, 'both chats ran');
   // Serialized: whichever ran first finished before the other started — no overlap, ever.
   const byName = {};
   for (const { ev, name, at } of events) (byName[name] ??= {})[ev] = at;
-  const h = byName.hermes;
-  const c = byName.codex;
+  const f = byName.first;
+  const s = byName.second;
   assert.ok(
-    h.end <= c.start || c.end <= h.start,
+    f.end <= s.start || s.end <= f.start,
     `the two chats overlapped: ${JSON.stringify(events)}`,
   );
 }

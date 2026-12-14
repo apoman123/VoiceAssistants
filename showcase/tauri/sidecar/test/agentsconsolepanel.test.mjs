@@ -127,8 +127,8 @@ const setup = ({ tauri = true } = {}) => {
   const out = s.console2.page();
   assert.deepEqual(
     s.sent.map((m) => m.view),
-    ['providers', 'appJobs', 'appSkills', 'gitStatus'],
-    'detection plus the app-level views go out before the rail knows the providers',
+    ['providers', 'gitStatus'],
+    'detection plus the git view go out before the agent is known',
   );
   const rail = out.find((n) => n.className === 'hz-rail');
   assert.ok(rail, 'the rail renders');
@@ -138,7 +138,7 @@ const setup = ({ tauri = true } = {}) => {
   );
 }
 
-// --- the providers answer: four pills, hermes picked, its views go out -------------------------
+// --- the provider answers: one status pill, its views go out ----------------------------------
 const PROVIDERS_ANSWER = {
   kind: 'agents',
   view: 'providers',
@@ -160,53 +160,6 @@ const PROVIDERS_ANSWER = {
         profiles: true,
       },
     },
-    {
-      id: 'codex',
-      label: 'Codex',
-      found: true,
-      version: '0.172.0',
-      capabilities: {
-        sessions: true,
-        transcripts: true,
-        cron: false,
-        skills: false,
-        artifacts: true,
-        chat: true,
-        status: true,
-        profiles: false,
-      },
-    },
-    {
-      id: 'claude',
-      label: 'Claude Code',
-      found: true,
-      capabilities: {
-        sessions: true,
-        transcripts: true,
-        cron: false,
-        skills: true,
-        artifacts: true,
-        chat: true,
-        status: true,
-        profiles: false,
-      },
-    },
-    {
-      id: 'agy',
-      label: 'Antigravity (agy)',
-      found: false,
-      hint: 'Install the Antigravity CLI (agy), then refresh.',
-      capabilities: {
-        sessions: false,
-        transcripts: false,
-        cron: false,
-        skills: false,
-        artifacts: false,
-        chat: false,
-        status: true,
-        profiles: false,
-      },
-    },
   ],
 };
 {
@@ -216,34 +169,32 @@ const PROVIDERS_ANSWER = {
   const out = s.pane.children;
   const rail = out.find((n) => n.className === 'hz-rail');
   const pills = rail.children.filter((n) => n.className?.startsWith('hz-rail-pill'));
-  assert.equal(pills.length, 4, 'one pill per provider');
-  assert.equal(pills[0].attributes['aria-pressed'], 'true', 'hermes is the picked provider');
+  assert.equal(pills.length, 1, 'the one agent carries one status pill');
+  assert.match(pills[0].textContent, /Hermes Agent/);
+  assert.match(pills[0].textContent, /0\.23\.0/, 'the version rides on the pill');
   const asked = s.sent.map((m) => m.view);
-  for (const v of [
-    'sessions',
-    'status',
-    'cron',
-    'skills',
-    'artifacts',
-    'profiles',
-    'appJobs',
-    'appSkills',
-    'gitStatus',
-  ])
+  for (const v of ['sessions', 'status', 'cron', 'skills', 'artifacts', 'profiles', 'gitStatus'])
     assert.ok(asked.includes(v), `hermes asked for ${v}`);
-  // Switching to codex re-asks for codex' scope: no cron/skills/profiles asks (capabilities false).
-  pills[1].listeners.click();
-  const codexAsks = s.sent.filter((m) => m.provider === 'codex').map((m) => m.view);
-  assert.ok(codexAsks.includes('sessions') && codexAsks.includes('status'));
-  assert.ok(!codexAsks.includes('cron') && !codexAsks.includes('skills'));
-  // The hint cards stand in for what codex does not have.
+}
+// --- a capability the descriptor withholds: its views are not asked; hint cards stand in ------
+{
+  const s = setup();
+  s.console2.page();
+  const desc = PROVIDERS_ANSWER.providers[0];
+  s.console2.onMessage({
+    ...PROVIDERS_ANSWER,
+    providers: [{ ...desc, capabilities: { ...desc.capabilities, cron: false, skills: false } }],
+  });
+  const asked = s.sent.map((m) => m.view);
+  assert.ok(!asked.includes('cron'), 'a withheld capability is not asked');
+  assert.ok(!asked.includes('skills'));
   const texts = s.pane.walk().map((n) => n.textContent);
   assert.ok(
-    texts.some((t) => /Codex has no cron jobs/.test(t)),
+    texts.some((t) => /Hermes Agent has no cron jobs/.test(t)),
     'the cron hint card',
   );
   assert.ok(
-    texts.some((t) => /Codex does not report skills/.test(t)),
+    texts.some((t) => /Hermes Agent does not report skills/.test(t)),
     'the skills hint card',
   );
 }
@@ -344,16 +295,11 @@ const PROVIDERS_ANSWER = {
     s.sent.some((m) => m.view === 'session' && m.sessionId === 'sess-9'),
     'the created session is fetched',
   );
-  // A one-shot provider (codex) answers without a session id: the conversation stays in the pane.
-  s.console2.onMessage(PROVIDERS_ANSWER);
-  const codexPill = s.pane
-    .walk()
-    .find((n) => n.className?.startsWith('hz-rail-pill') && /Codex/.test(n.textContent));
-  codexPill.listeners.click();
-  const codexNew = s.pane.walk().find((n) => n.textContent === '+ New chat');
-  codexNew.listeners.click();
-  const codexArea = s.pane.walk().find((n) => n.tagName === 'TEXTAREA');
-  codexArea.listeners.input({ target: { value: 'one shot' } });
+  // A chat reply without a session id (a single-shot turn): the conversation stays in the pane.
+  const oneNew = s.pane.walk().find((n) => n.textContent === '+ New chat');
+  oneNew.listeners.click();
+  const oneArea = s.pane.walk().find((n) => n.tagName === 'TEXTAREA');
+  oneArea.listeners.input({ target: { value: 'one shot' } });
   s.pane
     .walk()
     .find((n) => n.className === 'hz-send-btn')

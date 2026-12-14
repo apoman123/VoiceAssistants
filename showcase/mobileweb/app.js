@@ -98,7 +98,7 @@ const state = {
     cron: initialViewState(),
     status: initialViewState(),
   },
-  // The provider the chat composer talks to ('hermes' by default; the Agents view switches it).
+  // The provider the chat composer talks to — 'hermes', the app's one agent.
   activeProvider: 'hermes',
   // Sessions list filters (pure logic lives in lib/state.js).
   filters: { query: '', profile: null },
@@ -810,11 +810,11 @@ async function loadChatProfiles() {
  */
 async function renderChat() {
   const key = 'chat:new';
-  // The provider picker shares the detection load with the Agents view; hermes is the default.
+  // The detection load shares the Agents view's cache; the app is the Hermes agent's interface.
   const detection = await loadProviders();
-  const chatProviders = (detection.data ?? []).filter((p) => p.capabilities?.chat);
   const activeLabel =
-    chatProviders.find((p) => p.id === state.activeProvider)?.label ?? state.activeProvider;
+    (detection.data ?? []).find((p) => p.id === state.activeProvider)?.label ??
+    'Hermes Agent';
   const profiles = state.activeProvider === 'hermes' ? await loadChatProfiles() : [];
   const cache =
     state.sessionCache?.key === key && state.sessionCache?.phase === 'ready'
@@ -827,32 +827,6 @@ async function renderChat() {
     backButton('#/sessions'),
     el('h2', { class: 'detail-title', text: `New chat — ${activeLabel}` }),
   );
-  const providerPicker =
-    chatProviders.length > 1
-      ? el(
-          'div',
-          { class: 'chat-profile-picker' },
-          el('label', { class: 'chat-profile-label', text: 'Agent' }),
-          el(
-            'select',
-            {
-              class: 'chat-profile-select',
-              'aria-label': 'Agent provider',
-              onchange: (e) => {
-                state.activeProvider = e.target.value;
-                render();
-              },
-            },
-            ...chatProviders.map((p) =>
-              el('option', {
-                value: p.id,
-                text: p.found ? p.label : `${p.label} (not installed)`,
-                selected: p.id === state.activeProvider,
-              }),
-            ),
-          ),
-        )
-      : null;
   const picker =
     profiles.length > 1
       ? el(
@@ -905,7 +879,6 @@ async function renderChat() {
     'div',
     { class: 'chat-page' },
     head,
-    providerPicker,
     picker,
     el(
       'div',
@@ -1301,14 +1274,14 @@ async function renderProviders(param) {
   if (list.length === 0)
     return emptyBlock(
       'No agents detected',
-      'Install an agent CLI on the desktop (Hermes, Codex, Claude Code, agy), then refresh.',
+      'Install Hermes on the desktop (hermes-agent.nousresearch.com/docs), then refresh.',
     );
   return el(
     'div',
     {},
     el('p', {
       class: 'view-note',
-      text: 'The agents behind this app. Open one to see its sessions, cron, skills and artifacts — or chat with it.',
+      text: 'The agent behind this app. Open it to see its sessions, cron, skills and artifacts — or chat with it.',
     }),
     group(
       ...list.map((p) =>

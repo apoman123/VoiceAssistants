@@ -8,7 +8,7 @@ import { CONFIG_PATH, DATA_DIR, JARVIS_DIR } from './datadir.mjs';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { handleAgentConsole } from './agentconsole.mjs';
 import { ClaudeCodeAgent, claudeCodeInstaller, closeSpare } from './claudecode.mjs';
-import { CodexAgent, codexModels, probeCodex, resolveCodex } from './codex.mjs';
+import { codexModels, probeCodex, resolveCodex } from './codex.mjs';
 import { HermesEngine } from './hermesengine.mjs';
 import {
   backendsSnapshot,
@@ -17,7 +17,13 @@ import {
   listAgentBackends,
 } from './agentbackends.mjs';
 import { handleHermesConsole } from './hermesconsole.mjs';
-import { hermesPresence } from './hermes.mjs';
+import { cronStatus, hermesPresence, listAllSessions, profileInfo } from './hermes.mjs';
+import {
+  connectors as hermesConnectors,
+  cron as hermesCron,
+  mcps as hermesMcps,
+  skills as hermesSkills,
+} from './agenthermes.mjs';
 import { createGitWorkspace } from './gitworkspace.mjs';
 import { handleLanControl, lanControl } from './lancontrol.mjs';
 import { DEFAULT_LOOK, LOOKS, LOOK_GREETINGS, LOOK_BODY, LOOK_STYLE } from './looks.mjs';
@@ -292,14 +298,10 @@ import {
 } from './skills.mjs';
 import {
   accountNames,
-  brainLayout,
   brainName,
-  checkForm,
   checkSecondBrain,
-  createBrain,
   desktopBrainDir,
   KEYS as BRAIN_KEYS,
-  layoutFound,
   makeDesktopBrain,
   migrateBrain,
   resolveBrain,
@@ -443,7 +445,8 @@ const DEFAULT_KEYS =
 const DEFAULTS = {
   provider: null,
   model: null,
-  agentBackend: null, // the chat's agent backend: { provider: 'hermes'|'codex', model } or null (the API / Claude Code routes)
+  agentBackend: null, // the chat's agent backend: { provider: 'hermes', model } or null (auto — Hermes when installed); { provider: 'app' } forces the app's own models
+  hermesProfile: null, // the Hermes profile the chat answers as (null = the CLI's active one)
   sound: true,
   allowActions: false,
   skipAllow: false,
@@ -2230,38 +2233,34 @@ async function hermesAvailable() {
 /**
  * The backend the chat runs on right now: the picked agent, else Hermes when it is installed
  * (this app is Hermes' interface — the desktop pane, the phone and the voice loop all talk to
- * it), else null, the app's own model route.
+ * it), else null, the app's own model route. The profile pick rides along: it is the Hermes
+ * profile the chat answers as.
  */
 async function effectiveBackend() {
   const b = config.agentBackend;
-  if (b) return b.provider === 'app' ? null : b;
-  return (await hermesAvailable()) ? { provider: 'hermes', model: null } : null;
+  if (b?.provider === 'app') return null;
+  if (b?.provider === 'hermes') return { ...b, profile: b.profile ?? config.hermesProfile ?? null };
+  return (await hermesAvailable())
+    ? { provider: 'hermes', model: null, profile: config.hermesProfile ?? null }
+    : null;
 }
 /** Whether Hermes is installed per the last backend snapshot (the panel's status line reads this). */
 const hermesInstalled = () => (backendsSnapshot() ?? []).some((b) => b.id === 'hermes' && b.found);
 /** Builds the chat agent from the session, on the effective backend, the Claude Code or the API route. */
 function makeAgent(cc, backend) {
-  if (backend && (backend.provider === 'hermes' || backend.provider === 'codex')) {
+  if (backend?.provider === 'hermes') {
     controller = new AbortController();
     if (session) {
-      session.provider = backend.provider;
+      session.provider = 'hermes';
       session.model = backend.model ?? null;
     }
-    agentRoute = backend.provider;
-    // The agent runs the turn itself: Hermes keeps its own tools and skills, Codex runs headless
-    // with the app's tools served to it over MCP (codex.mjs) — read-only for now (no write flag).
-    agent =
-      backend.provider === 'hermes'
-        ? new HermesEngine({ model: backend.model ?? undefined, signal: controller.signal })
-        : new CodexAgent({
-            model: backend.model ?? undefined,
-            system: system(),
-            tools,
-            maxTurns: config.lite ? LITE_TURNS : 24,
-            signal: controller.signal,
-            codex: resolveCodex(),
-            cwd: WORKDIR,
-          });
+    agentRoute = 'hermes';
+    // The Hermes agent runs the turn itself, on its own profile, model, tools and skills.
+    agent = new HermesEngine({
+      model: backend.model ?? undefined,
+      profile: backend.profile ?? undefined,
+      signal: controller.signal,
+    });
     return;
   }
   const m = getModel(config.model);
@@ -4590,6 +4589,7 @@ function panel() {
       send({ type: 'panel', msg: { kind: 'state', state: { ...panelState(), tab: panelTab } } });
       panelTab = null;
       if (backendsStale()) refreshAgentBackends();
+      if (homeStale()) refreshHomeHermes();
     }
   });
 }
@@ -4607,6 +4607,55 @@ function refreshAgentBackends() {
       backendsRefreshing = false;
     });
 }
+let homeHermes = null, // { at, data } — the Home page's Hermes card snapshot, or null
+  homeRefreshing = false;
+/** How long the Home page's Hermes card is reused before the next refresh (it lists sessions). */
+const HOME_HERMES_TTL_MS = 5 * 60_000;
+/** Whether the Home page's Hermes card is missing or older than the TTL. */
+const homeStale = () => !homeHermes || Date.now() - homeHermes.at > HOME_HERMES_TTL_MS;
+/**
+ * Refreshes the Home page's Hermes card in the background: presence, the gateway's state and
+ * the recent sessions across every profile. The state push lands when it does.
+ */
+function refreshHomeHermes() {
+  if (homeRefreshing) return;
+  homeRefreshing = true;
+  Promise.all([
+    hermesPresence({ env: process.env }).catch(() => null),
+    cronStatus({ env: process.env }).catch(() => null),
+    listAllSessions({ limit: 6, env: process.env }).catch(() => ({ sessions: [] })),
+  ])
+    .then(([presence, gateway, recent]) => {
+      homeHermes = {
+        at: Date.now(),
+        data: {
+          found: !!presence?.found,
+          version: presence?.version ?? null,
+          gateway: gateway
+            ? {
+                running: !!gateway.gatewayRunning,
+                pid: gateway.pid ?? null,
+                heartbeat: gateway.heartbeat ?? null,
+              }
+            : null,
+          recent: (recent?.sessions ?? []).slice(0, 6).map((s) => ({
+            id: s.id ?? null,
+            title: s.title ?? '(untitled)',
+            profile: s.profile ?? null,
+            lastActive: s.lastActive ?? null,
+          })),
+        },
+      };
+      if (panelOpen) panel();
+    })
+    .catch(() => {
+      homeHermes = { at: Date.now(), data: null };
+      if (panelOpen) panel();
+    })
+    .finally(() => {
+      homeRefreshing = false;
+    });
+}
 /** Opens the panel on a page (the one-time tab rides on its next state). */
 let panelTab = null;
 /** Opens the panel on the given page, showing it and refreshing if it is already open. */
@@ -4618,63 +4667,66 @@ function openPanel(tab) {
 /** Sends a note line (optionally an error) to the panel while it's open. */
 const panelNote = (text, bad = false, p = null) =>
   panelOpen && send({ type: 'panel', msg: { kind: 'note', text, bad, ...(p ? linked(p) : {}) } });
-/** The Second brain page: what's saved, the locations in use (found in root where unset) and what's in them. */
-function brainState() {
-  const saved = migrateBrain(config.secondBrain),
-    using = brain();
-  return {
-    saved,
-    using,
-    missing: !!saved && !using,
-    found: using ? layoutFound(brainLayout(using)) : [],
-    home: HOME,
-    name: BRAIN_NAME,
-  };
+/**
+ * The Memory page's Agent memory tab: one profile's MEMORY.md, read on demand. The profile's
+ * path comes from the CLI (`profile show`); the file lives beside it under memories/.
+ */
+async function onHermesMem(m) {
+  const seq = m.seq ?? 0;
+  const reply = (msg) => send({ type: 'panel', msg: { kind: 'hermemem', seq, ...msg } });
+  const name = String(m.profile ?? '')
+    .trim()
+    .slice(0, 100);
+  if (!name || !/^[A-Za-z0-9._-]+$/.test(name))
+    return reply({ profile: null, error: 'Choose a profile first.' });
+  try {
+    const info = await profileInfo(name, { env: process.env });
+    if (!info?.path)
+      return reply({ profile: name, error: `The ${name} profile has no path on this computer.` });
+    const text = await fs.readFile(path.join(info.path, 'memories', 'MEMORY.md'), 'utf8');
+    return reply({ profile: name, text: text.slice(0, 200_000) });
+  } catch (error) {
+    return reply({
+      profile: name,
+      error:
+        error?.code === 'ENOENT'
+          ? `${name} has no MEMORY.md yet — its memory starts with the first conversation.`
+          : (error?.message ?? `Could not read the ${name} profile's MEMORY.md.`),
+    });
+  }
 }
 /**
- * The page's messages: check (the status of each location typed, and what root holds), save (an existing folder,
- * with any location chosen by hand) and create (a new one: folders and starter files, never over a file).
+ * The Abilities page's profile sections: the current Hermes profile's skills, its connected
+ * apps and MCP servers, and its cron jobs — read on demand per view.
  */
-function onSecondBrain(m) {
-  const form = Object.fromEntries(
-    BRAIN_KEYS.map((k) => [k, String(m.form?.[k] ?? '').slice(0, 1000)]),
-  );
-  /** Sends a Second-brain page message back to the panel. */
-  const reply = (msg) => send({ type: 'panel', msg: { kind: 'brain', seq: m.seq ?? 0, ...msg } });
-  if (m.op === 'check')
-    return reply({ op: 'check', ...checkForm(form, HOME, { create: m.mode === 'create' }) });
-  if (m.op === 'save') {
-    const r = checkSecondBrain(form.root, HOME);
-    if (!r.ok)
-      return panelNote(
-        r.why === 'empty' ? 'Choose the root folder first.' : `Root: ${r.why}`,
-        true,
-      );
-    const { status } = checkForm(form, HOME);
-    const bad = BRAIN_KEYS.find((k) => status[k].status === 'bad');
-    if (bad) return panelNote(`${bad[0].toUpperCase()}${bad.slice(1)}: ${status[bad].why}`, true);
-    config.secondBrain = Object.fromEntries(
-      BRAIN_KEYS.map((k) => [k, k === 'root' ? r.dir : status[k].path]),
-    );
-    saveConfig();
-    agentStale = true;
-    menu();
-    const found = layoutFound(brainLayout(brain()));
-    return panelNote(
-      `Saved. I work from ${path.basename(r.dir)} from the next message on.${found.length ? ` Found: ${found.join(', ')}.` : ''}`,
-    );
-  }
-  if (m.op === 'create') {
-    const r = createBrain(form, HOME);
-    if (!r.ok) return panelNote(r.why, true);
-    config.secondBrain = r.locations;
-    saveConfig();
-    agentStale = true;
-    menu();
-    reply({ op: 'created' });
-    return panelNote(
-      `Made ${path.basename(r.locations.root)}: ${r.made.length} new${r.kept.length ? `, ${r.kept.length} kept as they were` : ''}. I work from it from now on.`,
-    );
+async function onHermesAbilities(m) {
+  const seq = m.seq ?? 0;
+  const reply = (msg) => send({ type: 'panel', msg: { kind: 'abilities', seq, ...msg } });
+  const view = String(m.view ?? '');
+  const name =
+    String(m.profile ?? '')
+      .trim()
+      .slice(0, 100) || null;
+  const req = { profile: name ?? undefined };
+  try {
+    if (view === 'skills') {
+      const { skills: list } = await hermesSkills(req, { env: process.env });
+      return reply({ view, profile: name, skills: list });
+    }
+    if (view === 'connections') {
+      const [mcp, conn] = await Promise.all([
+        hermesMcps(req, { env: process.env }).catch(() => ({ mcps: [] })),
+        hermesConnectors(req, { env: process.env }).catch(() => ({ connectors: [] })),
+      ]);
+      return reply({ view, profile: name, mcps: mcp.mcps, connectors: conn.connectors });
+    }
+    if (view === 'routines') {
+      const { cron: listing } = await hermesCron(req, { env: process.env });
+      return reply({ view, profile: name, jobs: listing.jobs });
+    }
+    return reply({ view, profile: name, error: 'Unknown abilities view.' });
+  } catch (error) {
+    return reply({ view, profile: name, error: error?.message ?? 'Could not read the profile.' });
   }
 }
 /** Builds the whole state the panel shows: version, platform, status, model, memory and settings. */
@@ -4684,14 +4736,21 @@ function panelState() {
   return {
     version: VERSION,
     whatsNewFrom: config.whatsNewFrom ?? null,
-    // The Model page's agent backends (the last detection snapshot) and the chat's effective
-    // backend: the pick, else Hermes when it is installed here (auto), else the app's models.
+    // The Model page's agent backends (the last detection snapshot), the chat's effective
+    // backend and the Home page's Hermes card.
     agents: backendsSnapshot() ?? [],
-    chatBackend: config.agentBackend
-      ? config.agentBackend
-      : hermesInstalled()
-        ? { provider: 'hermes', model: null, auto: true }
-        : null,
+    chatBackend:
+      config.agentBackend?.provider === 'app'
+        ? { provider: 'app' }
+        : hermesInstalled() || config.agentBackend?.provider === 'hermes'
+          ? {
+              provider: 'hermes',
+              model: config.agentBackend?.model ?? null,
+              profile: config.hermesProfile ?? config.agentBackend?.profile ?? null,
+              auto: !config.agentBackend,
+            }
+          : null,
+    hermesHome: homeHermes?.data ?? null,
     os: MAC ? 'mac' : process.platform === 'win32' ? 'win' : LINUX ? 'linux' : 'other',
     snap: SNAP_OK,
     // Wayland: shortcuts are commands bound in the desktop's settings (bind), and there's no Cursor size.
@@ -4944,7 +5003,6 @@ function panelState() {
       error: syncInfo.error,
       paused: !!syncInfo.paused,
     },
-    secondBrain: brainState(),
     gameMode: HANDS_OK ? config.gameSidebar !== false : null,
     login: login.supported ? { on: login.on } : null,
     update: {
@@ -5469,6 +5527,21 @@ async function onMenu(id, via) {
           }. Ask it something, or switch back on the Model page.`,
       'happy',
     );
+  } else if (id.startsWith('hermesprofile:')) {
+    // The Model page's profile pick: which Hermes profile answers the chat from the next turn
+    // on; an empty name goes back to the CLI's active profile.
+    const name = id.slice('hermesprofile:'.length) || null;
+    config.hermesProfile = name;
+    agent = null; // the next turn builds on the new profile
+    saveConfig();
+    menu();
+    panel();
+    say(
+      name
+        ? `The chat now answers as the ${name} profile.`
+        : "The chat answers as the CLI's active profile again.",
+      'happy',
+    );
   } else if (id.startsWith('write:') && HOTKEYS_OK)
     keysFromPanel({ write: id === 'write:off' ? 'off' : id.slice(6).split('+') }); // #65
   else if (id.startsWith('talk:') && HOTKEYS_OK) keysFromPanel({ talk: id.slice(5).split('+') });
@@ -5642,13 +5715,6 @@ async function onMenu(id, via) {
         : 'Syncing. Set up the same folder on your other computer and your reminders and memory follow you.',
       syncInfo.error ? 'concerned' : 'happy',
     );
-  }
-  // The second brain (its own page): Clear stops using it; choosing, saving and making one come as 'secondbrain' messages.
-  else if (id === 'secondbrainclear') {
-    config.secondBrain = null;
-    saveConfig();
-    agentStale = true;
-    menu();
   } else if (id === 'syncallow') {
     syncAllowOnce = true;
     await syncPass().catch(() => {});
@@ -6559,7 +6625,8 @@ createInterface({ input: process.stdin })
         }),
       );
     // Copy details: the last error someone saw, with the version and OS, scrubbed (never other text).
-    else if (m.type === 'secondbrain') onSecondBrain(m);
+    else if (m.type === 'hermemem') onHermesMem(m);
+    else if (m.type === 'hermes_abilities') onHermesAbilities(m);
     else if (m.type === 'copy_problem')
       copyProblem(m.from).catch((e) => console.error('copy problem', e));
     // The shell's answers to what tools asked of it (Linux screenshots and copying).

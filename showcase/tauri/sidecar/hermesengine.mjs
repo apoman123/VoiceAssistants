@@ -53,7 +53,8 @@ export class HermesEngine {
    * Stores the options.
    *
    * Args:
-   *   options: { model?, signal?, env?, timeoutMs? } — model rides `-m`, signal aborts the turn.
+   *   options: { model?, profile?, signal?, env?, spawn? } — model rides `-m`, profile rides
+   *   `-p` before the subcommand (the same shape hermes.mjs's chatSend uses), signal aborts.
    */
   constructor(options = {}) {
     this.options = options;
@@ -86,7 +87,15 @@ export class HermesEngine {
       yield { type: 'error', error: new Error('Empty message to the Hermes agent.') };
       return;
     }
-    const args = ['chat', '-Q', '--format', 'stream-json', '--query-file', '-'];
+    const args = [
+      ...(o.profile ? ['-p', o.profile] : []),
+      'chat',
+      '-Q',
+      '--format',
+      'stream-json',
+      '--query-file',
+      '-',
+    ];
     if (this.sessionId) args.push('--resume', this.sessionId);
     if (o.model) args.push('-m', o.model);
     const spawnFn = o.spawn ?? spawn; // tests inject a fake child

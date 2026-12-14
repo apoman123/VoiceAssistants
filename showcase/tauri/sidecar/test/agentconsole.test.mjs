@@ -16,7 +16,7 @@ const { HermesCliError } = await import('../hermes.mjs');
 const { PhoneExecError } = await import('../phoneexec.mjs');
 const { ProviderError } = await import('../agenterror.mjs');
 
-// Fake adapters: hermes answers, codex is missing, claude throws an unexpected error.
+// Fake adapters: hermes answers (the app's one agent).
 const fakeAdapters = {
   hermes: {
     presence: async () => ({ found: true, version: '0.23.0' }),
@@ -28,13 +28,6 @@ const fakeAdapters = {
     skills: async () => ({ skills: [{ name: 'a' }] }),
     cron: async () => ({ cron: { jobs: [], empty: true } }),
   },
-  codex: { presence: async () => ({ found: false, hint: 'install codex' }) },
-  claude: {
-    presence: async () => {
-      throw new ProviderError('internal', 'claude probe broke');
-    },
-  },
-  agy: { presence: async () => ({ found: false }) },
 };
 
 // The bridges: a phone-exec queue double, a git workspace double and the two voice bridges.
@@ -62,7 +55,7 @@ const r1 = await handleAgentConsole({ view: 'providers' }, base);
 assert.equal(r1.type, 'panel');
 assert.equal(r1.msg.kind, 'agents');
 assert.equal(r1.msg.view, 'providers');
-assert.equal(r1.msg.providers.length, 4);
+assert.equal(r1.msg.providers.length, 1);
 const r2 = await handleAgentConsole({ view: 'sessions', provider: 'hermes', limit: 7 }, base);
 assert.deepEqual(r2.msg.echo, { provider: 'hermes', limit: 7 });
 assert.equal(r2.msg.sessions[0].id, 's1');
@@ -85,19 +78,27 @@ const badAdapter = {
       throw new Error('something unexpected');
     },
   },
-  codex: fakeAdapters.codex,
-  claude: fakeAdapters.claude,
-  agy: fakeAdapters.agy,
 };
 const rErr = await handleAgentConsole(
   { view: 'sessions', provider: 'hermes' },
   { ...base, adapters: badAdapter },
 );
 assert.deepEqual(rErr.msg.error, { code: 'internal', message: 'Unexpected console failure.' });
-const rHint = await handleAgentConsole({ view: 'chatSend', provider: 'codex', text: 'hi' }, base);
+// An adapter without the chat method: the capability names it, so the answer is unsupported and
+// the message names the provider (the panel shows it under the error).
+const noChat = {
+  hermes: {
+    presence: async () => ({ found: true }),
+    sessions: async () => ({ sessions: [] }),
+  },
+};
+const rHint = await handleAgentConsole(
+  { view: 'chatSend', provider: 'hermes', text: 'hi' },
+  { ...base, adapters: noChat },
+);
 assert.equal(rHint.msg.error.code, 'unsupported');
 assert.ok(
-  typeof rHint.msg.error.message === 'string' && rHint.msg.error.message.includes('Codex'),
+  typeof rHint.msg.error.message === 'string' && rHint.msg.error.message.includes('Hermes'),
   'the message names the provider',
 );
 
@@ -243,9 +244,6 @@ const hintAdapters = {
       throw new ProviderError('provider_failed', 'the CLI died', 'run: hermes update');
     },
   },
-  codex: fakeAdapters.codex,
-  claude: fakeAdapters.claude,
-  agy: fakeAdapters.agy,
 };
 const hinted = await handleAgentConsole(
   { view: 'chatSend', provider: 'hermes', text: 'hi' },

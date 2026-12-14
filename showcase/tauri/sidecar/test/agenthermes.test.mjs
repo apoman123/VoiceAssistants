@@ -4,8 +4,12 @@ import assert from 'node:assert/strict';
 import {
   artifacts,
   chat,
+  connectors,
   cron,
   cronJob,
+  mcps,
+  parseConnectorsList,
+  parseMcpsList,
   parseSkillsList,
   presence,
   profiles,
@@ -38,6 +42,42 @@ assert.equal(parsed[1].name, 'analyze-long-ter…', 'a truncated name is kept as
 assert.equal(parsed[1].category, 'fin');
 assert.deepEqual(parseSkillsList(''), [], 'empty input parses to nothing');
 assert.deepEqual(parseSkillsList('No scheduled jobs'), [], 'prose parses to nothing');
+
+// --- parseMcpsList / parseConnectorsList: the Connections tab's two CLI tables -----------------
+const MCP_TABLE = [
+  '',
+  '  MCP Servers:',
+  '',
+  '  Name             Transport                      Tools        Status    ',
+  '  ──────────────── ────────────────────────────── ──────────── ──────────',
+  '  playwright       npx @playwright/mcp@latest     all          ✓ enabled',
+  '  github           stdio: node server.js          read-only    ✓ enabled',
+].join('\n');
+const CONN_TABLE = [
+  'airtable                   not connected',
+  'github                     connected',
+  'notion                     connected (user@example.com)',
+].join('\n');
+{
+  const servers = parseMcpsList(MCP_TABLE);
+  assert.equal(servers.length, 2, 'the banner, header and separator are not rows');
+  assert.deepEqual(servers[0], {
+    name: 'playwright',
+    transport: 'npx @playwright/mcp@latest',
+    tools: 'all',
+    status: '✓ enabled',
+  });
+  assert.deepEqual(parseMcpsList('No MCP servers configured.'), [], 'prose parses to nothing');
+}
+{
+  const apps = parseConnectorsList(CONN_TABLE);
+  assert.deepEqual(apps, [
+    { name: 'airtable', connected: false },
+    { name: 'github', connected: true },
+    { name: 'notion', connected: true },
+  ]);
+  assert.deepEqual(parseConnectorsList(''), []);
+}
 
 // --- a fake CLI run: --version, profile list and sessions list fixtures ------------------------
 const VERSION_TEXT = 'Hermes Agent v0.23.0 (2026.9.24) · stable · local 2bd378ed';
@@ -203,6 +243,22 @@ const profileRun = async (args) => {
 };
 await skills({ profile: 'edith' }, { env: {}, run: profileRun });
 assert.deepEqual(skillArgs[0], ['-p', 'edith', 'skills', 'list']);
+
+// Mcps and connectors ride the profile flag too, through their own parsers.
+const connArgs = [];
+const connRun = async (args) => {
+  connArgs.push(args);
+  return args.includes('mcp') ? MCP_TABLE : CONN_TABLE;
+};
+const mcpOut = await mcps({ profile: 'edith' }, { env: {}, run: connRun });
+assert.equal(mcpOut.mcps.length, 2);
+assert.deepEqual(connArgs[0], ['-p', 'edith', 'mcp', 'list']);
+const connOut = await connectors({}, { env: {}, run: connRun });
+assert.deepEqual(
+  connOut.connectors.map((c) => c.connected),
+  [false, true, true],
+);
+assert.deepEqual(connArgs[1], ['connectors', 'list']);
 
 // Status merges the presence with the gateway's cron status.
 const st = await (await import('../agenthermes.mjs')).status({}, { env: {}, run: richRun });

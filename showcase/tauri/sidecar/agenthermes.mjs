@@ -1,6 +1,7 @@
 // agenthermes.mjs — the Hermes provider adapter: every answer rides the installed hermes CLI
-// through hermes.mjs, the console's proven data layer (v0.23.0-pinned parsers). The only new
-// surface here is the skills table parse and artifacts derived from the sessions' workspaces.
+// through hermes.mjs, the console's proven data layer (v0.23.0-pinned parsers). The new surfaces
+// here are the table parses (skills, mcp, connectors) and artifacts derived from the sessions'
+// workspaces.
 
 import {
   chatSend,
@@ -97,6 +98,65 @@ export async function skills(msg = {}, { env, run = runHermes, profile: profileO
   const args = ['skills', 'list'];
   if (profile) args.unshift('-p', profile);
   return { skills: parseSkillsList(await run(args, { env })) };
+}
+
+/**
+ * Parse `hermes mcp list`'s space-aligned table (Name, Transport, Tools, Status).
+ *
+ * The banner, the header row, the ─── separator and empty lines are skipped.
+ *
+ * Args:
+ *   text: the CLI's stdout.
+ *
+ * Returns: [{ name, transport, tools, status }], empty when the table has no rows.
+ */
+export function parseMcpsList(text) {
+  const out = [];
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || /^[-─\s]+$/.test(trimmed) || /^MCP Servers:?$/.test(trimmed)) continue;
+    const cols = trimmed.split(/\s{2,}/);
+    if (cols.length < 2 || cols[0] === 'Name') continue;
+    const [name, transport, tools, status] = cols;
+    out.push({ name, transport: transport ?? null, tools: tools ?? null, status: status ?? null });
+  }
+  return out;
+}
+
+/**
+ * Parse `hermes connectors list`'s "name  state" lines.
+ *
+ * Args:
+ *   text: the CLI's stdout.
+ *
+ * Returns: [{ name, connected }] — connected is false only for an explicit "not connected".
+ */
+export function parseConnectorsList(text) {
+  const out = [];
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const m = /^(\S+)\s{2,}(.+)$/.exec(trimmed);
+    if (!m) continue;
+    out.push({ name: m[1], connected: !/not connected/i.test(m[2]) });
+  }
+  return out;
+}
+
+/** The profile's MCP server connections, from the CLI's space-aligned table. */
+export async function mcps(msg = {}, { env, run = runHermes, profile: profileOpt } = {}) {
+  const profile = msg.profile || profileOpt;
+  const args = ['mcp', 'list'];
+  if (profile) args.unshift('-p', profile);
+  return { mcps: parseMcpsList(await run(args, { env })) };
+}
+
+/** The hosted app connectors and whether each is connected. */
+export async function connectors(msg = {}, { env, run = runHermes, profile: profileOpt } = {}) {
+  const profile = msg.profile || profileOpt;
+  const args = ['connectors', 'list'];
+  if (profile) args.unshift('-p', profile);
+  return { connectors: parseConnectorsList(await run(args, { env })) };
 }
 
 /**

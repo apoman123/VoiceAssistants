@@ -1,14 +1,11 @@
-// agents-console.js — the panel's "Agents" page: the middleware console. A provider rail on top
-// picks which agent backend the page talks to (Hermes, Codex, Claude Code, Antigravity — whatever
-// is installed), the thread sidebar and conversation below belong to that provider, and the
-// details column carries the app-level pieces (phone pairing, git workspace, the project's own
-// jobs and skills) plus the per-provider cron / skills / artifacts sections. It grew out of the
-// Hermes console and keeps every one of its use cases: threads with search, transcripts, new
-// chat, resume, permission modes, the run-target toggle with the phone-exec relay, dictation,
-// read-aloud, a voice-conversation loop, git writes with confirm bars, QR pairing and refresh.
-// Every request has a timeout and a Retry: a lost answer becomes a typed error state, never an
-// endless "Loading…" (the 2026-12-14 stall). In a plain browser preview (no Tauri bridge) it
-// shows a gentle notice instead of data.
+// agents-console.js — the panel's "Agents" page: the Hermes console. This app is the Hermes
+// agent's interface, so the page talks to one agent: its status sits on top, the thread sidebar
+// and conversation below carry every one of the old Hermes console's use cases: threads with
+// search, transcripts, new chat, resume, permission modes, the run-target toggle with the
+// phone-exec relay, dictation, read-aloud, a voice-conversation loop, git writes with confirm
+// bars, QR pairing and refresh. Every request has a timeout and a Retry: a lost answer becomes
+// a typed error state, never an endless "Loading…" (the 2026-12-14 stall). In a plain browser
+// preview (no Tauri bridge) it shows a gentle notice instead of data.
 window.AgentsConsole = (() => {
   'use strict';
 
@@ -262,11 +259,11 @@ window.AgentsConsole = (() => {
       hint ? el('p', { class: 'hz-note-sub', text: hint }) : null,
     );
 
-  // ----- the provider rail -----
-  /** The rail: one pill per provider with its presence dot; the picked one is the page's voice. */
-  const providerRail = () => {
-    const list = cache.get('providers')?.data?.providers;
-    if (!list)
+  // ----- the agent status -----
+  /** The status line: the one agent this console talks to, its presence dot and version. */
+  const hermesStatus = () => {
+    const p = (cache.get('providers')?.data?.providers ?? []).find((x) => x.id === 'hermes');
+    if (!p)
       return el(
         'div',
         { class: 'hz-rail' },
@@ -274,27 +271,17 @@ window.AgentsConsole = (() => {
       );
     return el(
       'div',
-      { class: 'hz-rail', role: 'group', 'aria-label': 'Agent providers' },
-      ...list.map((p) =>
-        el(
-          'button',
-          {
-            type: 'button',
-            class: `hz-rail-pill${provider === p.id ? ' hz-rail-on' : ''}`,
-            'aria-pressed': provider === p.id ? 'true' : 'false',
-            title: p.found ? (p.version ?? p.label) : (p.hint ?? 'Not installed'),
-            onclick: () => {
-              if (provider === p.id) return;
-              provider = p.id;
-              thread = null;
-              localConv = [];
-              renderPane();
-            },
-          },
-          el('span', { class: `hz-dot${p.found ? ' hz-dot-on' : ''}` }),
-          p.label,
-          p.found && p.version ? el('span', { class: 'hz-rail-ver', text: p.version }) : null,
-        ),
+      { class: 'hz-rail', role: 'group', 'aria-label': 'Hermes agent' },
+      el(
+        'span',
+        {
+          class: `hz-rail-pill${p.found ? ' hz-rail-on' : ''}`,
+          title: p.found ? (p.version ?? p.label) : (p.hint ?? 'Not installed'),
+        },
+        el('span', { class: `hz-dot${p.found ? ' hz-dot-on' : ''}` }),
+        p.label,
+        p.found && p.version ? el('span', { class: 'hz-rail-ver', text: p.version }) : null,
+        p.found ? null : el('span', { class: 'hz-rail-ver', text: p.hint ?? '' }),
       ),
     );
   };
@@ -1193,54 +1180,6 @@ window.AgentsConsole = (() => {
     );
   };
 
-  /** The project's own scheduled jobs (jobs.mjs) — the middleware's cron, provider-independent. */
-  const appJobsCard = () =>
-    el(
-      'details',
-      { class: 'hz-card' },
-      el('summary', { text: 'Jobs (this app)' }),
-      frame('appJobs', 'No scheduled jobs.', (m) =>
-        el(
-          'div',
-          { class: 'hz-list' },
-          ...m.jobs.map((j) =>
-            el(
-              'div',
-              { class: 'hz-run' },
-              el('span', { class: 'hz-run-at', text: j.title ?? j.id }),
-              j.paused ? pill('paused', 'warn') : null,
-              el('span', {
-                class: 'hz-run-detail',
-                text: j.due ? `next ${new Date(j.due).toLocaleString()}` : '',
-              }),
-            ),
-          ),
-        ),
-      ),
-    );
-
-  /** The project's own skills (skills.mjs) — what the assistant itself learned or installed. */
-  const appSkillsCard = () =>
-    el(
-      'details',
-      { class: 'hz-card' },
-      el('summary', { text: 'Skills (this app)' }),
-      frame('appSkills', 'No skills yet.', (m) =>
-        el(
-          'div',
-          { class: 'hz-list' },
-          ...m.skills.map((s) =>
-            el(
-              'div',
-              { class: 'hz-run' },
-              el('span', { class: 'hz-run-at', text: s.name }),
-              el('span', { class: 'hz-run-detail', text: s.description ?? '' }),
-            ),
-          ),
-        ),
-      ),
-    );
-
   /** The right-hand column: provider status, app connection, workspace, per-provider sections. */
   const detailsColumn = () =>
     el(
@@ -1253,8 +1192,6 @@ window.AgentsConsole = (() => {
       skillsCard(),
       artifactsCard(),
       profilesCard(),
-      appJobsCard(),
-      appSkillsCard(),
     );
 
   /**
@@ -1291,8 +1228,6 @@ window.AgentsConsole = (() => {
           profile: profile || undefined,
         });
     }
-    ensure('appJobs', { view: 'appJobs' });
-    ensure('appSkills', { view: 'appSkills' });
     ensure('gitStatus', { view: 'gitStatus' });
     return [
       el(
@@ -1301,11 +1236,11 @@ window.AgentsConsole = (() => {
         el('h2', { class: 'hz-title', text: 'Agents' }),
         el('span', {
           class: 'hz-sub',
-          text: 'Your agents behind one console — pick one, talk by voice or text',
+          text: 'The Hermes agent behind one console — talk by voice or text',
         }),
         el('button', { type: 'button', class: 'px btn ghost mini', onclick: refresh }, 'Refresh'),
       ),
-      providerRail(),
+      hermesStatus(),
       el('div', { class: 'hz-shell' }, sidebar(), mainColumn(), detailsColumn()),
     ];
   };

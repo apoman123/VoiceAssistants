@@ -1,11 +1,9 @@
 // agentregistry.mjs — the middleware's front door: which agent providers exist, what each one can
-// do, and which adapter answers a console view. The registry is data + routing only; every
-// provider's CLI or file access lives in its adapter module (agenthermes, agentcodex, agentclaude,
-// agentagy). Detection never throws and never hangs: a missing binary is a typed presence answer.
+// do, and which adapter answers a console view. The app is the Hermes agent's interface: Hermes is
+// the one provider in the registry; the shape (descriptors + adapters + routing) stays so a future
+// version can add providers without touching the UI, the LAN API or the phone. Detection never
+// throws and never hangs: a missing binary is a typed presence answer.
 
-import * as agyAdapter from './agentagy.mjs';
-import * as claudeAdapter from './agentclaude.mjs';
-import * as codexAdapter from './agentcodex.mjs';
 import * as hermesAdapter from './agenthermes.mjs';
 import { ProviderError } from './agenterror.mjs';
 
@@ -29,59 +27,11 @@ export const PROVIDERS = [
       profiles: true,
     },
   },
-  {
-    id: 'codex',
-    label: 'Codex',
-    hint: 'Install the OpenAI Codex CLI and sign in, then refresh. JARVIS_CODEX_BIN can point at the binary.',
-    capabilities: {
-      sessions: true,
-      transcripts: true,
-      cron: false,
-      skills: false,
-      artifacts: true,
-      chat: true,
-      status: true,
-      profiles: false,
-    },
-  },
-  {
-    id: 'claude',
-    label: 'Claude Code',
-    hint: 'Install Claude Code and sign in, then refresh. JARVIS_CLAUDE_BIN can point at the binary.',
-    capabilities: {
-      sessions: true,
-      transcripts: true,
-      cron: false,
-      skills: true,
-      artifacts: true,
-      chat: true,
-      status: true,
-      profiles: false,
-    },
-  },
-  {
-    id: 'agy',
-    label: 'Antigravity (agy)',
-    hint: 'Install the Antigravity CLI (agy), then refresh. JARVIS_AGY_BIN can point at the binary.',
-    capabilities: {
-      sessions: false,
-      transcripts: false,
-      cron: false,
-      skills: false,
-      artifacts: false,
-      chat: false,
-      status: true,
-      profiles: false,
-    },
-  },
 ];
 
 /** The adapter modules by provider id; tests inject fakes through agentView's opts.adapters. */
 export const DEFAULT_ADAPTERS = {
   hermes: hermesAdapter,
-  codex: codexAdapter,
-  claude: claudeAdapter,
-  agy: agyAdapter,
 };
 
 /** The console views a provider adapter may answer (bridges live in agentconsole.mjs). */

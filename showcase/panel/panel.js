@@ -1,5 +1,5 @@
 // The panel that opens from the menu bar or tray icon: a sidebar of pages. Home (what's going on) and Memory,
-// then a page per group of settings: Model, Appearance, Speaking, Listening, Shortcuts, General, Second brain, and What's new.
+// then a page per group of settings: Model, Appearance, Speaking, Listening, Shortcuts, General, and What's new.
 // The sidecar owns every value: it sends the whole state when the panel opens and after each change, and the
 // panel sends back the same actions the menu used ({type:'menu', id}). Opened in a plain browser it shows a
 // labelled preview with sample data instead.
@@ -36,6 +36,10 @@
     base: {},
     rec: null,
     mtab: 'facts',
+    hmem: null, // the Agent memory tab's fetched MEMORY.md: { profile, text? | error?, fetching? }
+    hmemSeq: 0, // request counter for the Agent memory fetch (stale replies are dropped)
+    ab: {}, // the Abilities tabs' per-view Hermes reads: { [view]: { profile, … } }
+    abSeq: 0, // request counter for the Abilities reads (stale replies are dropped)
     tabs: {},
     q: '',
     bindShown: new Set(),
@@ -878,8 +882,127 @@
           mac ? null : btn(`Show ${state.name}`, () => act('show', true), { k: 'show' }),
         ),
       ),
+      hermesHomeGroup(),
       recentList(),
     ].flat();
+  }
+  // The Hermes card on Home: the app's one agent at a glance — whether its gateway is running,
+  // which profile and model answer the chat, and the recent sessions across every profile.
+  /** The Home page's Hermes card: gateway state, the active profile/model and recent sessions. */
+  function hermesHomeGroup() {
+    const b = (state.agents ?? []).find((x) => x.id === 'hermes');
+    const h = state.hermesHome;
+    const cur = state.chatBackend ?? null;
+    if (b && !b.found)
+      return el(
+        'div',
+        { className: 'group' },
+        el('div', { className: 'ghead' }, el('h2', { textContent: 'Hermes agent' })),
+        el('p', {
+          className: 'empty',
+          textContent: b.hint ?? 'Hermes is not installed on this computer.',
+        }),
+      );
+    const status = !b
+      ? 'Detecting the agents on this computer…'
+      : !h
+        ? 'Checking the gateway…'
+        : !h.found
+          ? 'Hermes is not installed.'
+          : h.gateway?.running
+            ? [
+                h.version ? `v${h.version}` : null,
+                `Gateway running${h.gateway.pid ? ` (pid ${h.gateway.pid})` : ''}`,
+                h.gateway.heartbeat,
+              ]
+                .filter(Boolean)
+                .join(' · ')
+            : 'Gateway stopped — turns still work; scheduled jobs wait for it.';
+    return el(
+      'div',
+      { className: 'group' },
+      el(
+        'div',
+        { className: 'ghead' },
+        el('h2', { textContent: 'Hermes agent' }),
+        el('p', { textContent: status }),
+      ),
+      b?.found && (b.profiles ?? []).length
+        ? el(
+            'div',
+            { className: 'setting' },
+            el(
+              'span',
+              {},
+              'Profile',
+              el('small', { textContent: 'Which Hermes profile answers the chat.' }),
+            ),
+            el(
+              'span',
+              { className: 'px field select' },
+              el(
+                'select',
+                {
+                  'aria-label': 'Hermes profile',
+                  'data-k': 'home-hermesprofile',
+                  on: { change: (e) => act(`hermesprofile:${e.target.value}`) },
+                },
+                el('option', {
+                  value: '',
+                  textContent: "The CLI's active profile",
+                  selected: !cur?.profile,
+                }),
+                ...(b.profiles ?? []).map((p) =>
+                  el('option', {
+                    value: p.name,
+                    textContent: p.current ? `${p.name} (current)` : p.name,
+                    selected: cur?.profile === p.name,
+                  }),
+                ),
+              ),
+            ),
+          )
+        : null,
+      cur?.provider === 'hermes'
+        ? el('p', {
+            className: 'why',
+            role: 'status',
+            textContent: `The chat answers as ${
+              cur.profile ?? "the CLI's active profile"
+            }${cur.model ? ` on ${cur.model}` : ''}.`,
+          })
+        : cur?.provider === 'app'
+          ? el('p', {
+              className: 'why',
+              textContent: "The chat runs on the app's own models.",
+            })
+          : null,
+      h?.recent?.length
+        ? el(
+            'ul',
+            { className: 'list', 'aria-label': 'Recent Hermes sessions' },
+            ...h.recent.map((s) =>
+              el(
+                'li',
+                { className: 'item' },
+                el('span', { className: 'mark', 'aria-hidden': 'true' }),
+                el('span', {
+                  className: 'text',
+                  dir: 'auto',
+                  textContent: s.title,
+                  title: s.title,
+                }),
+                el('span', {
+                  className: 'meta',
+                  textContent: [s.profile, s.lastActive].filter(Boolean).join(' · '),
+                }),
+              ),
+            ),
+          )
+        : h
+          ? el('p', { className: 'empty', textContent: 'No sessions yet — ask it something.' })
+          : null,
+    );
   }
   /** The Recent group: paged activity rows with today's usage in the footer. */
   function recentList() {
@@ -1006,10 +1129,11 @@
   }
 
   // ---------------------------------------------------------------- Memory
-  // Two tabs, What I remember and Commitments, each a page at a time; Get to know me at the end of the tab row.
-  /** The Memory page: What I remember and Commitments tabs. */
+  // Three tabs — What I remember, Commitments and the agent's own memory — each a page at a time;
+  // Get to know me at the end of the tab row.
+  /** The Memory page: What I remember, Commitments and Agent memory tabs. */
   function memory() {
-    const on = ui.mtab === 'commits' ? 'commits' : 'facts';
+    const on = ['commits', 'hermes'].includes(ui.mtab) ? ui.mtab : 'facts';
     return [
       el(
         'div',
@@ -1020,27 +1144,114 @@
           [
             ['facts', 'What I remember'],
             ['commits', 'Commitments'],
+            ['hermes', 'Agent memory'],
           ],
           on,
           (id) => {
             ui.mtab = id;
+            if (id === 'hermes') ensureHermesMem();
           },
         ),
         link('Get to know me', () => act('intro', true), { k: 'intro', disabled: state.intro }),
       ),
-      ...(on === 'commits' ? commitList() : factList()),
+      ...(on === 'commits' ? commitList() : on === 'hermes' ? [hermesMemTab()] : factList()),
     ];
+  }
+  // ---------------------------------------------------------------- Agent memory
+  // The Hermes agent's own long-term memory: one profile's MEMORY.md, read on demand. The pick
+  // defaults to the profile the chat answers as; the file is fetched when the tab opens.
+  /** Requests the MEMORY.md of the profile the picker shows; a no-op when it is already held. */
+  function ensureHermesMem(profile) {
+    const list = (state.agents ?? []).find((x) => x.id === 'hermes')?.profiles ?? [];
+    const want =
+      profile ??
+      state.chatBackend?.profile ??
+      list.find((p) => p.current)?.name ??
+      list[0]?.name ??
+      '';
+    if (!want || (ui.hmem?.profile === want && !ui.hmem.fetching)) return;
+    ui.hmem = { profile: want, fetching: true };
+    send({ type: 'hermemem', profile: want, seq: (ui.hmemSeq += 1) });
+    render();
+  }
+  /** The Agent memory tab: a profile pick and that profile's MEMORY.md. */
+  function hermesMemTab() {
+    const b = (state.agents ?? []).find((x) => x.id === 'hermes');
+    if (!b?.found)
+      return el(
+        'div',
+        { className: 'group' },
+        el('div', { className: 'ghead' }, el('h2', { textContent: 'Agent memory' })),
+        el('p', {
+          className: 'empty',
+          textContent: b
+            ? (b.hint ?? 'Hermes is not installed on this computer.')
+            : 'Detecting the agents on this computer…',
+        }),
+      );
+    const profiles = b.profiles ?? [];
+    const hmem = ui.hmem;
+    const picked =
+      hmem?.profile ?? state.chatBackend?.profile ?? profiles.find((p) => p.current)?.name ?? '';
+    return el(
+      'div',
+      { className: 'group' },
+      el(
+        'div',
+        { className: 'ghead' },
+        el('h2', { textContent: 'Agent memory' }),
+        el('p', {
+          textContent: 'What the Hermes agent remembers. Pick a profile to read its MEMORY.md.',
+        }),
+      ),
+      profiles.length
+        ? el(
+            'div',
+            { className: 'setting' },
+            el('span', {}, 'Profile'),
+            el(
+              'span',
+              { className: 'px field select' },
+              el(
+                'select',
+                {
+                  'aria-label': 'Hermes profile memory',
+                  'data-k': 'hermemem-profile',
+                  on: { change: (e) => ensureHermesMem(e.target.value) },
+                },
+                ...profiles.map((p) =>
+                  el('option', {
+                    value: p.name,
+                    textContent: p.current ? `${p.name} (current)` : p.name,
+                    selected: p.name === picked,
+                  }),
+                ),
+              ),
+            ),
+          )
+        : null,
+      !picked
+        ? el('p', { className: 'empty', textContent: 'No Hermes profiles on this computer yet.' })
+        : !hmem || hmem.profile !== picked || hmem.fetching
+          ? el('p', { className: 'empty', textContent: 'Reading the memory file…' })
+          : hmem.error
+            ? el('p', { className: 'empty', textContent: hmem.error })
+            : el('pre', { className: 'hmem-text', textContent: hmem.text || '(empty)' }),
+    );
   }
   // ---------------------------------------------------------------- Abilities
   // What I can do beyond talking, a tab each: skills I know, apps I'm connected to, and what I do on my own.
+  // Each tab shows the Hermes profile's own data (its skills, connected apps and MCP
+  // servers, cron jobs), read on demand — the app has no agent pieces of its own.
   const ABILITY_TABS = [
     ['skills', 'Skills'],
     ['connections', 'Connections'],
     ['routines', 'Routines'],
   ];
-  /** The Abilities page: Skills, Connections and Routines tabs. */
+  /** The Abilities page: Skills, Connections and Routines tabs, each led by the profile's data. */
   function abilitiesPage() {
     const t = pageTab('abilities', ABILITY_TABS);
+    ensureHermesAbilities(t); // the profile section reads on demand; a no-op when it is fresh
     const head = el(
       'div',
       { className: 'mhead' },
@@ -1048,63 +1259,157 @@
         ui.tabs.abilities = id;
       }),
     );
-    const { body, foot: end } =
-      t === 'connections' ? connectionsTab() : t === 'routines' ? routinesTab() : skillList();
-    return [head, tabPanel('ab-panel', t, ...body), end];
+    const hermes =
+      t === 'connections'
+        ? hermesConnectionsGroup()
+        : t === 'routines'
+          ? hermesRoutinesGroup()
+          : hermesSkillsGroup();
+    return [head, tabPanel('ab-panel', t, hermes)];
   }
-  // How-tos I learned (by asking me to remember how, or on my own after a long task that worked). View opens the file;
-  // Remove, like the other Abilities tabs (Forget is for what I remember about them).
-  /** The Skills tab: learned how-tos with View and Remove. */
-  function skillList() {
-    const k = state.skills ?? [];
-    const { box, nav } = paged(
-      'skills',
-      k,
-      (x) =>
+  // The Hermes profile the tabs read: the chat's pick, else the CLI's current (◆) profile.
+  /** The Hermes profile name the Abilities sections show (null = the CLI's active one). */
+  const hermesProfileName = () => {
+    const cur = state.chatBackend;
+    if (cur?.profile) return cur.profile;
+    const list = (state.agents ?? []).find((x) => x.id === 'hermes')?.profiles ?? [];
+    return list.find((p) => p.current)?.name ?? null;
+  };
+  /** Requests one Abilities view for the picked profile; a no-op when it is already held. */
+  function ensureHermesAbilities(view) {
+    const profile = hermesProfileName();
+    const held = ui.ab[view];
+    if (held?.profile === profile && !held.fetching) return;
+    ui.ab = { ...ui.ab, [view]: { profile, fetching: true } };
+    send({ type: 'hermes_abilities', view, profile, seq: (ui.abSeq += 1) });
+  }
+  /** A list row: a dot, the name, and the meta words on the right. */
+  const hermesRow = (name, meta) =>
+    el(
+      'li',
+      { className: 'item' },
+      el('span', { className: 'mark', 'aria-hidden': 'true' }),
+      el('span', { className: 'text', dir: 'auto', textContent: name, title: name }),
+      el('span', { className: 'meta', textContent: meta }),
+    );
+  /** The Skills tab's Hermes section: the picked profile's installed skills. */
+  function hermesSkillsGroup() {
+    const ab = ui.ab.skills;
+    const name = hermesProfileName();
+    const kids = [];
+    if (!ab || ab.fetching)
+      kids.push(el('p', { className: 'empty', textContent: 'Reading the skill list…' }));
+    else if (ab.error) kids.push(el('p', { className: 'empty', textContent: ab.error }));
+    else if ((ab.skills ?? []).length)
+      kids.push(
         el(
-          'li',
-          { className: 'item mem' },
-          el(
-            'span',
-            { className: 'text', dir: 'auto', title: x.description },
-            x.name,
-            el('small', { textContent: x.description }),
-          ),
-          el(
-            'span',
-            { className: 'row-btns' },
-            link('View', () => act(`skill:view:${x.slug}`, true), {
-              k: `skill:view:${x.slug}`,
-              aria: `View the skill ${x.name}`,
-            }),
-            x.readonly
-              ? null
-              : armed(
-                  'Remove',
-                  'Confirm',
-                  `skill:forget:${x.slug}`,
-                  `skill:forget:${x.slug}`,
-                  `Remove the skill ${x.name}`,
-                ),
+          'ul',
+          { className: 'list' },
+          ...ab.skills.map((s) =>
+            hermesRow(
+              s.name,
+              [s.category, s.source, s.trust, s.status].filter(Boolean).join(' · '),
+            ),
           ),
         ),
-      {
-        label: 'Skills',
-        empty: `None yet. Say “remember how to do this” after I've done something.`,
-      },
+      );
+    else kids.push(el('p', { className: 'empty', textContent: 'No skills in this profile yet.' }));
+    return group(
+      'Hermes skills',
+      name ? `The ${name} profile's skills.` : "The active profile's skills.",
+      null,
+      ...kids,
     );
-    return {
-      body: [el('div', { className: 'group paged' }, box)],
-      foot: foot(
-        k.length
-          ? el('p', {
-              className: 'usage',
-              textContent: `${k.length} skill${k.length === 1 ? '' : 's'}`,
-            })
-          : null,
-        nav,
-      ),
-    };
+  }
+  /** The Connections tab's Hermes section: the profile's connected apps and MCP servers. */
+  function hermesConnectionsGroup() {
+    const ab = ui.ab.connections;
+    const name = hermesProfileName();
+    const apps = ab?.connectors ?? [];
+    const connected = apps.filter((c) => c.connected);
+    const servers = ab?.mcps ?? [];
+    const kids = [];
+    if (!ab || ab.fetching)
+      kids.push(el('p', { className: 'empty', textContent: 'Reading the connections…' }));
+    else if (ab.error) kids.push(el('p', { className: 'empty', textContent: ab.error }));
+    else {
+      kids.push(
+        el('p', {
+          className: 'sub',
+          textContent: `Apps — ${connected.length} connected of ${apps.length}`,
+        }),
+      );
+      kids.push(
+        connected.length
+          ? el('ul', { className: 'list' }, ...connected.map((c) => hermesRow(c.name, 'connected')))
+          : el('p', { className: 'empty', textContent: 'No apps connected yet.' }),
+      );
+      kids.push(el('p', { className: 'sub', textContent: `MCP servers — ${servers.length}` }));
+      kids.push(
+        servers.length
+          ? el(
+              'ul',
+              { className: 'list' },
+              ...servers.map((s) =>
+                hermesRow(s.name, [s.transport, s.tools, s.status].filter(Boolean).join(' · ')),
+              ),
+            )
+          : el('p', { className: 'empty', textContent: 'No MCP servers configured.' }),
+      );
+    }
+    return group(
+      'Hermes connections',
+      name
+        ? `Apps and MCP servers the ${name} profile connects through.`
+        : "The active profile's apps and MCP servers.",
+      null,
+      ...kids,
+    );
+  }
+  /** The Routines tab's Hermes section: the profile's cron jobs and their summary. */
+  function hermesRoutinesGroup() {
+    const ab = ui.ab.routines;
+    const name = hermesProfileName();
+    const jobs = ab?.jobs ?? [];
+    const active = jobs.filter((j) => j.state === 'active' || j.state === 'running').length;
+    const kids = [];
+    if (!ab || ab.fetching)
+      kids.push(el('p', { className: 'empty', textContent: 'Reading the cron list…' }));
+    else if (ab.error) kids.push(el('p', { className: 'empty', textContent: ab.error }));
+    else {
+      kids.push(
+        el('p', {
+          className: 'why',
+          role: 'status',
+          textContent: jobs.length
+            ? `${jobs.length} job${jobs.length === 1 ? '' : 's'} · ${active} active`
+            : 'No scheduled jobs.',
+        }),
+      );
+      kids.push(
+        jobs.length
+          ? el(
+              'ul',
+              { className: 'list' },
+              ...jobs.map((j) =>
+                hermesRow(
+                  j.name ?? j.id ?? '(job)',
+                  [j.schedule, j.state, j.nextRun].filter(Boolean).join(' · '),
+                ),
+              ),
+            )
+          : el('p', {
+              className: 'empty',
+              textContent: 'No scheduled jobs in this profile — ask the agent to schedule one.',
+            }),
+      );
+    }
+    return group(
+      'Hermes cron jobs',
+      name ? `The ${name} profile's schedule.` : "The active profile's schedule.",
+      null,
+      ...kids,
+    );
   }
   /** The What I remember tab: searchable, paged facts with Forget. */
   function factList() {
@@ -1572,9 +1877,9 @@
               ),
       { label: 'Accounts', pin: accounts.findIndex((p) => p.id === ui.key) },
     );
-    // Tabs, so each part fits the window: the model you talk to, hybrid models, subagents, backups and the accounts. The
-    // middle three need a signed-in account; with none, the page opens on Accounts. The Agents tab
-    // appears once the sidecar's detection has run (its snapshot lands with the first state push).
+    // Tabs, so each part fits the window: the model you talk to, hybrid models, subagents, backups
+    // and the accounts. The middle three need a signed-in account; with none, the page opens on
+    // Accounts. The Hermes tab is always there — it is this app's one agent.
     const hybrid = hybridGroup(),
       crew = subagentGroup(),
       backups = fallbackGroup();
@@ -1583,7 +1888,7 @@
       hybrid ? ['hybrid', 'Hybrid'] : null,
       crew ? ['crew', 'Subagents'] : null,
       backups ? ['backups', 'Backups'] : null,
-      (state.agents ?? []).length ? ['agents', 'Agents'] : null,
+      ['agents', 'Hermes'],
       ['accounts', 'Accounts'],
     ].filter(Boolean);
     const t = pageTab('model', tabs, on.length ? 'default' : 'accounts');
@@ -1625,7 +1930,7 @@
             : t === 'backups'
               ? [backups]
               : t === 'agents'
-                ? [agentsGroup()]
+                ? [hermesGroup()]
                 : [
                     group(
                       null,
@@ -1649,87 +1954,125 @@
       ),
     ];
   }
-  // The agent backends the chat can run through: the agents installed on this computer, each with
-  // the models it can answer on. The model list follows the account — a signed-out agent shows
-  // why its models are hidden, never a guessed list. Picking a model here switches the chat to
-  // that agent from the next turn on; the agent answers with its own tools and sign-in.
-  /** The Agents tab: one row per detected backend — status, its model pick, and the way back. */
-  function agentsGroup() {
-    const backends = state.agents ?? [];
+  // The Hermes tab on the Model page: this app is the Hermes agent's interface — the profile it
+  // answers as and the model it runs on, with the way back to the app's own models. Both lists
+  // ride the detection snapshot: profiles from the CLI, models from its catalog cache.
+  /** The Hermes tab: the profile pick, the model pick and the current-backend status line. */
+  function hermesGroup() {
+    const b = (state.agents ?? []).find((x) => x.id === 'hermes');
     const cur = state.chatBackend ?? null;
+    const on = cur?.provider === 'hermes';
+    if (!b) return group('Hermes agent', 'Detecting the agents on this computer…', null);
+    const ready = b.found && b.modelStatus === 'ready';
     return group(
-      'Agents',
-      'Run the chat through an agent on this computer instead of the models above.',
+      'Hermes agent',
+      "The app is this agent's interface: its profile and model answer the chat, the voice loop and the phone.",
       null,
-      ...backends.map((b) => {
-        const ready = b.found && b.modelStatus === 'ready';
-        return el(
-          'div',
-          { className: 'setting' },
-          el(
-            'span',
-            {},
-            b.label,
-            el('small', {
-              className: b.found && !ready ? 'late' : '',
-              textContent: !b.found
-                ? (b.hint ?? 'Not installed on this computer.')
-                : ready
-                  ? [
-                      b.version ? `v${b.version}` : null,
-                      `${b.models.length} model${b.models.length === 1 ? '' : 's'}`,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')
-                  : (b.modelNote ?? 'No models reported.'),
-            }),
-          ),
-          ready
-            ? el(
-                'span',
-                { className: 'row-btns' },
-                cur?.provider === b.id
-                  ? el('span', {
-                      className: 'led on',
-                      role: 'img',
-                      'aria-label': 'In use',
-                      'data-tip': 'The chat runs through this agent',
-                    })
-                  : null,
-                el(
-                  'span',
-                  { className: 'px field select' },
-                  el(
-                    'select',
-                    {
-                      'aria-label': `${b.label} model`,
-                      'data-k': `agentmodel:${b.id}`,
-                      on: { change: (e) => act(`agentbackend:${b.id}:${e.target.value}`) },
-                    },
-                    el('option', {
-                      value: '',
-                      textContent: 'Agent default',
-                      selected: cur?.provider === b.id && !cur.model,
-                    }),
-                    ...b.models.map((m) =>
-                      el('option', {
-                        value: m.id,
-                        textContent: m.name ?? m.id,
-                        selected: cur?.provider === b.id && cur.model === m.id,
-                      }),
-                    ),
-                  ),
+      el(
+        'div',
+        { className: 'setting' },
+        el(
+          'span',
+          {},
+          b.label,
+          el('small', {
+            className: b.found && !ready ? 'late' : '',
+            textContent: !b.found
+              ? (b.hint ?? 'Not installed on this computer.')
+              : ready
+                ? [b.version ? `v${b.version}` : null, `${b.models.length} models`]
+                    .filter(Boolean)
+                    .join(' · ')
+                : (b.modelNote ?? 'No models reported.'),
+          }),
+        ),
+        on
+          ? el('span', {
+              className: 'led on',
+              role: 'img',
+              'aria-label': 'In use',
+              'data-tip': 'The chat runs through Hermes',
+            })
+          : null,
+      ),
+      b.found
+        ? el(
+            'div',
+            { className: 'setting' },
+            el(
+              'span',
+              {},
+              'Profile',
+              el('small', { textContent: 'Which Hermes profile answers the chat.' }),
+            ),
+            el(
+              'span',
+              { className: 'px field select' },
+              el(
+                'select',
+                {
+                  'aria-label': 'Hermes profile',
+                  'data-k': 'hermesprofile',
+                  on: { change: (e) => act(`hermesprofile:${e.target.value}`) },
+                },
+                el('option', {
+                  value: '',
+                  textContent: "The CLI's active profile",
+                  selected: !cur?.profile,
+                }),
+                ...(b.profiles ?? []).map((p) =>
+                  el('option', {
+                    value: p.name,
+                    textContent: p.current ? `${p.name} (current)` : p.name,
+                    selected: cur?.profile === p.name,
+                  }),
                 ),
-                cur?.provider === b.id
-                  ? link('Back to app models', () => act('agentbackend:app'), {
-                      k: 'agentbackend-app',
-                      aria: "Run the chat on the app's own models again",
-                    })
-                  : null,
-              )
-            : null,
-        );
-      }),
+              ),
+            ),
+          )
+        : null,
+      ready
+        ? el(
+            'div',
+            { className: 'setting' },
+            el(
+              'span',
+              {},
+              'Model',
+              el('small', { textContent: 'The model the chat runs on inside that profile.' }),
+            ),
+            el(
+              'span',
+              { className: 'px field select' },
+              el(
+                'select',
+                {
+                  'aria-label': 'Hermes model',
+                  'data-k': 'hermesmodel',
+                  on: { change: (e) => act(`agentbackend:hermes:${e.target.value}`) },
+                },
+                el('option', {
+                  value: '',
+                  textContent: "The profile's default",
+                  selected: !cur?.model,
+                }),
+                ...b.models.map((m) =>
+                  el('option', {
+                    value: m.id,
+                    textContent: m.name ?? m.id,
+                    selected: cur?.model === m.id,
+                  }),
+                ),
+              ),
+            ),
+          )
+        : null,
+      on
+        ? link('Back to app models', () => act('agentbackend:app'), {
+            k: 'hermes-app-models',
+            aria: "Run the chat on the app's own models again",
+          })
+        : null,
       cur
         ? el('p', {
             className: 'why',
@@ -1737,11 +2080,9 @@
             textContent:
               cur.provider === 'app'
                 ? "The chat runs on the app's own models."
-                : `The chat runs through ${cur.provider}${cur.model ? ` on ${cur.model}` : ''} now${
-                    cur.auto
-                      ? " — the default: this app is that agent's interface; pick another agent or model to change it"
-                      : ''
-                  }.`,
+                : `The chat runs through Hermes${cur.model ? ` on ${cur.model}` : ''}${
+                    cur.profile ? ` as the ${cur.profile} profile` : ''
+                  } now${cur.auto ? " — the default: this app is that agent's interface" : ''}.`,
           })
         : null,
     );
@@ -2876,211 +3217,6 @@
       ),
     ];
   }
-  // Things I do on my own through the day.
-  /** The Routines tab: morning briefing, focus and scheduled jobs. */
-  function routinesTab() {
-    const f = state.focus;
-    return {
-      body: [
-        group(
-          null,
-          'Things I do on my own through the day.',
-          null,
-          state.brief
-            ? toggle(
-                'Morning briefing',
-                'The first time you talk to me each day, I start with what’s due.',
-                state.brief.on,
-                () => act('morningbrief'),
-                'morningbrief',
-              )
-            : null,
-          state.brief?.on && state.brief.canTodoist
-            ? toggle(
-                'Include Todoist',
-                'I read your Todoist window (opening it if needed). Stay signed in.',
-                state.brief.todoist,
-                () => act('brieftodoist'),
-                'brieftodoist',
-              )
-            : null,
-          f
-            ? el(
-                'div',
-                { className: 'setting' },
-                el(
-                  'span',
-                  {},
-                  f.until ? 'Focus block running' : 'Focus distractions',
-                  el('small', {
-                    className: 'wrap',
-                    textContent: f.until
-                      ? `Until ${new Date(f.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}${f.task ? ` · ${f.task}` : ''}`
-                      : `Say “focus for 30 minutes”. I watch for: ${f.list.slice(0, 4).join(', ')}${f.list.length > 4 ? '…' : ''}`,
-                  }),
-                ),
-                f.until
-                  ? link('Stop', () => act('focusstop'), {
-                      k: 'focusstop',
-                      aria: 'Stop the focus block',
-                    })
-                  : link('Edit', () => act('distractions'), {
-                      k: 'distractions',
-                      aria: 'Edit the distraction list',
-                    }),
-              )
-            : null,
-        ),
-        jobGroup(),
-      ],
-    };
-  }
-  // Work an agent does at set times. They're made by asking (schedule_job); here they're run, paused or removed.
-  /** The scheduled jobs group: run, pause or remove each. */
-  function jobGroup() {
-    const jobs = state.jobs ?? [];
-    return group(
-      'Scheduled jobs',
-      'Work an agent does for you at set times. Ask me to schedule one.',
-      jobs.length || null,
-      jobs.length
-        ? el(
-            'ul',
-            { className: 'list', 'aria-label': 'Scheduled jobs' },
-            jobs.map((j) =>
-              el(
-                'li',
-                { className: 'item mem' },
-                el(
-                  'span',
-                  { className: 'text', dir: 'auto', title: j.title },
-                  j.title,
-                  el('small', { textContent: `${j.next}${j.repeat ? ` · ↻ ${j.repeat}` : ''}` }),
-                  j.last
-                    ? el('small', {
-                        className: j.bad ? 'late' : '',
-                        textContent: j.last,
-                        title: j.last,
-                      })
-                    : null,
-                ),
-                el(
-                  'span',
-                  { className: 'row-btns' },
-                  link('Run now', () => act(`job:run:${j.id}`), {
-                    k: `job:run:${j.id}`,
-                    aria: `Run ${j.title} now`,
-                  }),
-                  link(
-                    j.paused ? 'Resume' : 'Pause',
-                    () => act(`job:${j.paused ? 'resume' : 'pause'}:${j.id}`),
-                    { k: `job:pause:${j.id}`, aria: `${j.paused ? 'Resume' : 'Pause'} ${j.title}` },
-                  ),
-                  armed(
-                    'Remove',
-                    'Confirm',
-                    `job:remove:${j.id}`,
-                    `job:remove:${j.id}`,
-                    `Remove ${j.title}`,
-                  ),
-                ),
-              ),
-            ),
-          )
-        : el('p', { className: 'empty', textContent: 'No scheduled jobs yet.' }),
-    );
-  }
-  // Apps and services I use through their MCP servers. They're added by asking me (I find the server, ask before
-  // connecting, and take any key in the chat input); here they're switched off, signed in to or removed.
-  const CONN_STATE = {
-    connected: (x) => `Connected · ${x.toolCount} tool${x.toolCount === 1 ? '' : 's'}`,
-    'needs-login': () => 'Needs sign-in',
-    'needs-key': (x) => `Needs a key${x.error ? ` (${x.error.replace(/^needs /, '')})` : ''}`,
-    error: (x) => `Not working: ${x.error ?? 'no answer'}`,
-    off: () => 'Off',
-    connecting: () => 'Connecting…',
-    idle: () => 'Not connected yet',
-  };
-  /** The Connections tab: MCP apps with state, sign-in, remove and an on/off switch. */
-  function connectionsTab() {
-    const list = state.connections ?? [];
-    const { box, nav } = paged(
-      'connections',
-      list,
-      (x) => {
-        const bad = x.state === 'error' || x.state === 'needs-key' || x.state === 'needs-login';
-        return el(
-          'li',
-          { className: 'acct' },
-          el(
-            'div',
-            { className: 'setting' },
-            el(
-              'span',
-              { id: `lbl-mcp-${x.name}` },
-              el(
-                'span',
-                { className: 'acct-name' },
-                x.name,
-                x.state === 'connected'
-                  ? el('span', {
-                      className: 'led on',
-                      role: 'img',
-                      'aria-label': 'Connected',
-                      'data-tip': 'Connected',
-                    })
-                  : null,
-              ),
-              el('small', {
-                className: bad ? 'late' : '',
-                textContent: (CONN_STATE[x.state] ?? CONN_STATE.idle)(x),
-                title: x.where,
-              }),
-            ),
-            el(
-              'span',
-              { className: 'row-btns' },
-              x.state === 'needs-login'
-                ? link('Sign in', () => act(`mcp:login:${x.name}`, true), {
-                    k: `mcp:login:${x.name}`,
-                    aria: `Sign in to ${x.name}`,
-                  })
-                : null,
-              armed(
-                'Remove',
-                'Confirm',
-                `mcp:remove:${x.name}`,
-                `mcp:remove:${x.name}`,
-                `Remove the ${x.name} connection and its keys`,
-              ),
-              el('button', {
-                className: 'px switch',
-                type: 'button',
-                role: 'switch',
-                'aria-checked': String(!!x.enabled),
-                'aria-labelledby': `lbl-mcp-${x.name}`,
-                'data-k': `mcp:sw:${x.name}`,
-                on: { click: () => act(`mcp:${x.enabled ? 'off' : 'on'}:${x.name}`) },
-              }),
-            ),
-          ),
-        );
-      },
-      { label: 'Connections', empty: 'No apps connected yet.' },
-    );
-    return {
-      body: [
-        group(null, 'Apps like Linear and Notion I can use for you.', null),
-        el('div', { className: 'group paged' }, box),
-      ],
-      foot: foot(
-        btn('Connect an app', () => act('askconnect', true), { k: 'askconnect' }),
-        nav,
-      ),
-    };
-  }
-  // What I may do, and when I start.
-  /** The General page: permissions, startup, sync, and Help links. */
   function generalPage() {
     return [
       group(
@@ -3208,308 +3344,6 @@
       ),
     ];
   }
-  // ---------------------------------------------------------------- Second brain
-  // A folder of their notes the chat works from (secondbrain.mjs): an existing one, its locations found by name and
-  // any of them chosen by hand, or a new one made from a parent folder and a name. The sidecar checks every path
-  // (inside the home folder) and says what's there; folders are chosen in the system's dialog (pick_folder, main.rs).
-  const SB_LOCS = [
-    ['root', 'Root', 'Its rules (AGENTS.md); relative file paths start here'],
-    ['raw', 'Raw evidence', 'Unedited proof: I read it, never change it', '_raw'],
-    ['context', 'Context (wiki)', 'Summarised memory, words only', '_context'],
-    ['research', 'Research', 'Write-ups built from the context', '_research'],
-    ['projects', 'Projects', 'Each one self-contained', 'projects'],
-    ['agents', 'Agents folder', 'Its skills/ folder is listed beside your skills', '.agents'],
-  ];
-  const SB_STATUS = { found: 'Found', missing: 'Missing', 'will create': 'Will create' };
-  /** The separator a path uses: backslash for Windows-style paths, else slash. */
-  const sepOf = (p) =>
-    /^[a-z]:\\/i.test(p) || (p.includes('\\') && !p.includes('/')) ? '\\' : '/';
-  /** Joins a directory and a name with the directory's separator. */
-  const joinPath = (dir, name) =>
-    dir && name ? `${dir.replace(/[\\/]+$/, '')}${sepOf(dir)}${name}` : '';
-  // The page's own copy of what's being set: the mode, the locations typed or found, the ones chosen by hand (never
-  // refilled), the new one's parent and name, and the sidecar's last check (seq: only the latest answer counts).
-  /** Starts the page's second-brain form from the saved setting, checking when there's a root. */
-  function sbInit() {
-    const b = state.secondBrain ?? {},
-      saved = b.saved ?? {},
-      using = b.using ?? {};
-    const form = Object.fromEntries(SB_LOCS.map(([k]) => [k, saved[k] || using[k] || '']));
-    // A new one starts as ~/Desktop/<First> OS (the sidecar's name for it, the setup guide's default too); both can be changed.
-    ui.sb = {
-      savedKey: JSON.stringify(b.saved ?? null),
-      mode: 'existing',
-      form,
-      over: new Set(SB_LOCS.map(([k]) => k).filter((k) => k !== 'root' && saved[k])),
-      parent: b.home ? joinPath(b.home, 'Desktop') : '',
-      name: b.name || 'Second Brain',
-      status: null,
-      found: {},
-      seq: 0,
-      fill: false,
-    };
-    if (form.root) sbCheck();
-  }
-  /** Asks the sidecar to check the form's paths; fill: adopt what's found afterwards. */
-  function sbCheck(fill = false) {
-    const sb = ui.sb;
-    sb.seq += 1;
-    if (fill) sb.fill = true;
-    send({ type: 'secondbrain', op: 'check', mode: sb.mode, form: sb.form, seq: sb.seq });
-  }
-  // Create: root is parent + name, and each location not chosen by hand is its default name in it.
-  /** Fills create mode defaults: root is parent + name, locations their default names. */
-  function sbDefaults() {
-    const sb = ui.sb,
-      root = joinPath(sb.parent, sb.name.trim());
-    sb.form.root = root;
-    for (const [k, , , name] of SB_LOCS)
-      if (k !== 'root' && !sb.over.has(k)) sb.form[k] = root ? joinPath(root, name) : '';
-  }
-  /** Switches between existing and create, resetting the form and re-checking. */
-  function sbMode(m) {
-    const sb = ui.sb;
-    if (sb.mode === m) return;
-    sb.mode = m;
-    sb.over.clear();
-    sb.status = null;
-    if (m === 'create') sbDefaults();
-    else {
-      const b = state.secondBrain ?? {};
-      for (const [k] of SB_LOCS) sb.form[k] = b.saved?.[k] || b.using?.[k] || '';
-    }
-    render(`sbmode:${m}`);
-    if (sb.form.root) sbCheck(m === 'existing');
-  }
-  /** Opens the system folder picker; null when it fails. */
-  const pickFor = (title, start) =>
-    invoke('pick_folder', { title, start: start || state.secondBrain?.using?.root || null }).catch(
-      () => null,
-    );
-  /** Picks a location's folder by hand; root clears the others' hand-picked paths. */
-  async function sbChoose(k) {
-    const sb = ui.sb,
-      label = SB_LOCS.find(([x]) => x === k)[1];
-    const dir = await pickFor(
-      k === 'root' ? 'Choose your second brain folder' : `Choose the ${label.toLowerCase()} folder`,
-      sb.form[k] || sb.form.root,
-    );
-    if (!dir) return;
-    sb.form[k] = dir;
-    if (k === 'root') {
-      for (const [x] of SB_LOCS) if (x !== 'root' && !sb.over.has(x)) sb.form[x] = '';
-    } else sb.over.add(k);
-    render(`sbpick:${k}`);
-    sbCheck(k === 'root');
-  }
-  /** Picks where to make the new second brain, then refills the defaults. */
-  async function sbParent() {
-    const dir = await pickFor('Choose where to make your second brain', ui.sb.parent);
-    if (!dir) return;
-    ui.sb.parent = dir;
-    sbDefaults();
-    render('sbparent');
-    sbCheck();
-  }
-  // Back to what's found in the root (existing) or the default name (create).
-  /** Returns a location to what's found (existing) or the default name (create). */
-  function sbAuto(k) {
-    const sb = ui.sb;
-    sb.over.delete(k);
-    if (sb.mode === 'create') sbDefaults();
-    else sb.form[k] = sb.found?.[k] || '';
-    render(`sbpick:${k}`);
-    sbCheck();
-  }
-  let sbTimer = 0;
-  /** Handles the sidecar's second-brain check answers; only the latest seq counts. */
-  function onBrain(m) {
-    const sb = ui.sb;
-    if (!sb) return;
-    if (m.op === 'created') {
-      ui.sb = null;
-      return;
-    } // the new state brings it in as the one in use
-    if (m.op !== 'check' || m.seq !== sb.seq) return;
-    sb.status = m.status;
-    sb.found = m.found ?? {};
-    if (sb.fill && sb.mode === 'existing') {
-      sb.fill = false;
-      for (const [k] of SB_LOCS)
-        if (k !== 'root' && !sb.over.has(k)) sb.form[k] = sb.found[k] || '';
-      return sbCheck();
-    }
-    if (tab === 'secondbrain') render();
-  }
-  /** One location row: its path, status line, and Default/Choose folder links. */
-  function sbRow(k, label, hint) {
-    const sb = ui.sb,
-      st = sb.status?.[k],
-      p = sb.form[k];
-    const create = sb.mode === 'create',
-      over = sb.over.has(k);
-    const line = !p
-      ? k === 'root'
-        ? create
-          ? 'Choose a parent folder and a name'
-          : 'Choose a folder'
-        : create
-          ? 'Not made'
-          : 'None found in the root. I look again at each new chat.'
-      : st
-        ? st.status === 'bad'
-          ? st.why
-          : `${SB_STATUS[st.status] ?? ''}${over ? ' · chosen by hand' : ''}`
-        : 'Checking…';
-    const bad = st && p && (st.status === 'bad' || st.status === 'missing');
-    return el(
-      'div',
-      { className: 'setting' },
-      el(
-        'span',
-        { id: `lbl-sb-${k}` },
-        label,
-        el('small', { title: p || hint, textContent: p || hint }),
-        el('small', {
-          className: `wrap${bad ? ' late' : st?.status === 'found' || st?.status === 'will create' ? ' ok' : ''}`,
-          textContent: line,
-        }),
-        st?.warn && p ? el('small', { className: 'wrap late', textContent: st.warn }) : null,
-      ),
-      el(
-        'span',
-        { className: 'links' },
-        over
-          ? link(create ? 'Default' : 'Auto', () => sbAuto(k), {
-              k: `sbauto:${k}`,
-              aria: `${label}: back to ${create ? 'the default name' : 'what is found in the root'}`,
-            })
-          : null,
-        create && k === 'root'
-          ? null
-          : link('Choose folder…', () => sbChoose(k), {
-              k: `sbpick:${k}`,
-              aria: `Choose the ${label} folder`,
-            }),
-      ),
-    );
-  }
-  /** The Second brain page: in use, mode, locations, and Save/Create. */
-  function secondBrainPage() {
-    // Saved, cleared or made (the saved setting changed): start again from it.
-    if (!ui.sb || ui.sb.savedKey !== JSON.stringify(state.secondBrain?.saved ?? null)) sbInit();
-    const sb = ui.sb,
-      b = state.secondBrain ?? {},
-      create = sb.mode === 'create';
-    const nameField = el(
-      'span',
-      { className: 'px field' },
-      el('input', {
-        id: 'sb-name',
-        value: sb.name,
-        placeholder: 'Second brain',
-        'aria-label': 'Name of the new second brain folder',
-        type: 'text',
-        autocomplete: 'off',
-        spellcheck: false,
-        maxLength: 80,
-        on: {
-          input: (e) => {
-            sb.name = e.target.value.replace(/[\\/:]/g, '');
-            sbDefaults();
-            clearTimeout(sbTimer);
-            sbTimer = setTimeout(() => sbCheck(), 250);
-          },
-        },
-      }),
-    );
-    const using = b.using?.root;
-    /** Sends the form to the sidecar as save or create. */
-    const save = () => send({ type: 'secondbrain', op: create ? 'create' : 'save', form: sb.form });
-    return [
-      group(
-        'Second brain',
-        'A folder of your notes I work from: its rules, files and skills.',
-        null,
-        el(
-          'div',
-          { className: 'setting' },
-          el(
-            'span',
-            {},
-            'In use',
-            el('small', {
-              title: using || '',
-              textContent: using || (b.missing ? `Can't find ${b.saved?.root}` : 'None yet'),
-            }),
-            b.found?.length
-              ? el('small', { className: 'wrap', textContent: `Found: ${b.found.join(', ')}` })
-              : null,
-          ),
-          b.saved
-            ? link('Clear', () => act('secondbrainclear'), {
-                k: 'secondbrainclear',
-                aria: 'Stop using the second brain folder',
-              })
-            : null,
-        ),
-        picks(
-          'How to start',
-          [
-            ['existing', 'Use an existing folder'],
-            ['create', 'Create a new one'],
-          ],
-          sb.mode,
-          sbMode,
-          'sbmode',
-          {
-            existing: 'Choose its folder; I find the rest by name.',
-            create: 'Pick where and a name; I make the folders and starter files.',
-          },
-        ),
-      ),
-      create
-        ? group(
-            'New one',
-            'Made with AGENTS.md and the index files. Nothing there already is written over.',
-            null,
-            el(
-              'div',
-              { className: 'setting' },
-              el(
-                'span',
-                {},
-                'Parent folder',
-                el('small', { title: sb.parent, textContent: sb.parent || 'Where to make it' }),
-              ),
-              link('Choose folder…', sbParent, {
-                k: 'sbparent',
-                aria: 'Choose the folder to make the second brain in',
-              }),
-            ),
-            el('div', { className: 'keyform' }, nameField),
-          )
-        : null,
-      group(
-        'Locations',
-        'Outside the root is fine while it is in your home folder.',
-        null,
-        SB_LOCS.map(([k, label, hint]) => sbRow(k, label, hint)),
-      ),
-      foot(
-        el(
-          'span',
-          { className: 'links' },
-          btn(create ? 'Create' : 'Save', save, {
-            k: 'sbsave',
-            kind: 'primary',
-            disabled: !sb.form.root || SB_LOCS.some(([k]) => sb.status?.[k]?.status === 'bad'),
-          }),
-        ),
-        null,
-      ),
-    ];
-  }
   // ---------------------------------------------------------------- What's new
   // One change per row, from whatsnew.json (written with each commit): this update's first, lit, then the rest.
   // This update: everything since the version they updated from (whatsNewFrom), else this version's own.
@@ -3608,7 +3442,6 @@
     listening: listeningPage,
     shortcuts: shortcutsPage,
     general: generalPage,
-    secondbrain: secondBrainPage,
     agents: () => window.AgentsConsole?.page() ?? [],
     whatsnew: whatsNewPage,
   };
@@ -3907,8 +3740,23 @@
       render(null, first);
       if (m.state.tab) show(m.state.tab, true); // opened for a reason (asked with nothing signed in: the Model page)
     } else if (m.kind === 'note') note(m.text, m.bad, m.copy);
-    else if (m.kind === 'brain') onBrain(m);
-    else if (m.kind === 'agents' || m.kind === 'hermes' || m.kind === 'lan')
+    else if (m.kind === 'hermemem' && m.seq === ui.hmemSeq) {
+      ui.hmem = m.error
+        ? { profile: m.profile, error: m.error }
+        : { profile: m.profile, text: m.text ?? '' };
+      render();
+    } else if (m.kind === 'abilities' && m.seq === ui.abSeq) {
+      const held = ui.ab[m.view];
+      if (held) {
+        ui.ab = {
+          ...ui.ab,
+          [m.view]: m.error
+            ? { profile: m.profile ?? held.profile, error: m.error }
+            : { profile: m.profile ?? held.profile, ...m },
+        };
+        render();
+      }
+    } else if (m.kind === 'agents' || m.kind === 'hermes' || m.kind === 'lan')
       window.AgentsConsole?.onMessage(m);
     else if (m.kind === 'copied' && m.which === 'problem')
       note(
@@ -3954,7 +3802,7 @@
         name: 'Claude Haiku 5.5',
         providerLabel: 'Anthropic',
       },
-      // The Model page's Agents tab: a detection snapshot as the sidecar sends it.
+      // The Model page's Hermes tab: a detection snapshot as the sidecar sends it.
       agents: [
         {
           id: 'hermes',
@@ -3968,29 +3816,22 @@
           ],
           modelStatus: 'ready',
           modelNote: null,
-        },
-        {
-          id: 'codex',
-          label: 'Codex',
-          found: true,
-          version: '0.172.0',
-          hint: null,
-          models: [{ id: 'gpt-6.1-terra', name: 'GPT-6.1-Terra' }],
-          modelStatus: 'ready',
-          modelNote: null,
-        },
-        {
-          id: 'claude',
-          label: 'Claude Code',
-          found: false,
-          version: null,
-          hint: 'Install Claude Code.',
-          models: [],
-          modelStatus: 'none',
-          modelNote: null,
+          profiles: [
+            { name: 'default', current: false },
+            { name: 'edith', current: true },
+          ],
         },
       ],
-      chatBackend: { provider: 'hermes', model: null, auto: true },
+      chatBackend: { provider: 'hermes', model: null, profile: null, auto: true },
+      hermesHome: {
+        found: true,
+        version: '0.23.0',
+        gateway: { running: true, pid: 18520, heartbeat: '2m ago' },
+        recent: [
+          { id: 's1', title: 'Fix the login bug', profile: 'default', lastActive: '2h ago' },
+          { id: 's2', title: 'Weekly report', profile: 'edith', lastActive: '1d ago' },
+        ],
+      },
       providers: [
         {
           id: 'anthropic',
@@ -4320,7 +4161,6 @@
         custom: false,
       },
       sync: { dir: '', at: null, error: null, paused: false },
-      secondBrain: { saved: null, using: null, missing: false, found: [], home: '/Users/you' },
       shortcuts: {
         talk: {
           value: 'control+option',
@@ -4477,46 +4317,6 @@
       }
       if (id.startsWith('studiovoice:') && s.studio) {
         s.studio.voice = id.slice(12) === 'default' ? null : id.slice(12);
-        setTimeout(() => window.__panel({ kind: 'state', state: s }), 120);
-      }
-      if (id === 'secondbrainclear') {
-        s.secondBrain = { saved: null, using: null, missing: false, found: [] };
-        setTimeout(() => window.__panel({ kind: 'state', state: s }), 120);
-      }
-      // The Second brain page's checks and saves, answered with sample results (everything there, or to be made).
-      const sbm = args.msg;
-      if (sbm?.type === 'secondbrain' && sbm.op === 'check') {
-        const status = Object.fromEntries(
-          Object.entries(sbm.form).map(([k, v]) => [
-            k,
-            v
-              ? { path: v, status: sbm.mode === 'create' ? 'will create' : 'found' }
-              : { path: '', status: 'unset' },
-          ]),
-        );
-        const r = sbm.form.root,
-          found =
-            r && sbm.mode !== 'create'
-              ? {
-                  raw: `${r}/_raw`,
-                  context: `${r}/_context`,
-                  research: '',
-                  projects: `${r}/projects`,
-                  agents: `${r}/.agents`,
-                }
-              : {};
-        setTimeout(
-          () => window.__panel({ kind: 'brain', op: 'check', seq: sbm.seq, status, found }),
-          80,
-        );
-      }
-      if (sbm?.type === 'secondbrain' && (sbm.op === 'save' || sbm.op === 'create')) {
-        s.secondBrain = {
-          saved: { ...sbm.form },
-          using: { ...sbm.form },
-          missing: false,
-          found: ['raw', 'context (wiki)', 'projects', 'skills'],
-        };
         setTimeout(() => window.__panel({ kind: 'state', state: s }), 120);
       }
       if (id === 'lite') {
