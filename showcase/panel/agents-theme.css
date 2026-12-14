@@ -35,6 +35,12 @@
   gap: 0.75rem;
   align-content: start;
 }
+/* The ID rule above outranks panel.css's `.pane[hidden] { display: none }`, so the hidden
+   attribute alone would not hide the pane (the bottom half stayed on the Agents page after a
+   tab switch). This ID+attribute rule wins and keeps the pane hidden like every other one. */
+#pane-agents[hidden] {
+  display: none;
+}
 
 #pane-agents .hz-head {
   display: flex;
