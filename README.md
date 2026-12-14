@@ -59,6 +59,26 @@ Guide: [docs/AGENT_CONSOLE.md](docs/AGENT_CONSOLE.md) · design rationale:
 
 ## Install
 
+**Pre-built installers** — no toolchain needed. The one-liner downloads the newest release and
+installs it (macOS and Linux; the Mac builds are ad-hoc signed, the Windows installer unsigned —
+curl downloads carry no quarantine flag, so both open without a warning):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/apoman123/VoiceAssistants/main/get.sh | bash
+```
+
+Windows 10/11, stock PowerShell, no admin prompt:
+
+```powershell
+curl.exe -fsSL https://raw.githubusercontent.com/apoman123/VoiceAssistants/main/get.ps1 | powershell -NoProfile -ExecutionPolicy Bypass -Command -
+```
+
+Or take a file straight from the [releases page](https://github.com/apoman123/VoiceAssistants/releases)
+— stable names, no version in them: `Jarvis-macos-arm64.dmg`, `Jarvis-macos-x64.dmg`,
+`Jarvis-windows-x64-setup.exe`, `Jarvis-linux-x64.AppImage`, `Jarvis-linux-x64.deb`,
+`Jarvis-linux-x64.rpm` (Linux is a beta). Pin a release with `JARVIS_VERSION=<tag>`, or point the
+scripts at another fork with `JARVIS_REPO=<owner>/<repo>`.
+
 Build from source (macOS, Windows, Linux):
 
 ```bash
