@@ -1,0 +1,169 @@
+// hermesengine.mjs — the Hermes agent as the chat's engine: one turn per prompt() through
+// `hermes chat -Q --format stream-json`, the session resumed across turns with --resume and the
+// model picked with -m. Hermes keeps its own tools and skills; Jarvis's tools are not bridged
+// (v1) — the agent answers with what it has. The stream-json events are claude-code-shaped:
+// system/init, text and result lines, one JSON object each.
+import { spawn } from 'node:child_process';
+import { AgentStream } from '@kenkaiiii/gg-agent';
+import { hermesBin } from './hermes.mjs';
+
+/**
+ * Parses one line of `hermes chat --format stream-json` output.
+ *
+ * Args:
+ *   line: one raw stdout line.
+ *
+ * Returns: { type: 'system'|'text'|'result', ... } or null when the line is not a JSON event
+ * (blank lines, stray output and unparseable text are skipped, never thrown on).
+ */
+export function parseHermesLine(line) {
+  const text = String(line ?? '').trim();
+  if (!text || !text.startsWith('{')) return null;
+  let j;
+  try {
+    j = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!j || typeof j !== 'object') return null;
+  if (j.type === 'system') return { type: 'system', sessionId: j.session_id ?? null };
+  if (j.type === 'text') return { type: 'text', text: typeof j.text === 'string' ? j.text : '' };
+  if (j.type === 'result')
+    return {
+      type: 'result',
+      sessionId: j.session_id ?? null,
+      exitCode: typeof j.exit_code === 'number' ? j.exit_code : 0,
+      text: typeof j.text === 'string' ? j.text : '',
+      usage: j.tokens && typeof j.tokens === 'object' ? j.tokens : null,
+      error: typeof j.error === 'string' && j.error ? j.error : null,
+    };
+  return null;
+}
+
+/**
+ * The Hermes engine for the chat: prompt(content) runs one `hermes chat` turn and yields the
+ * chat loop's events (text_delta, agent_done, error). The session id of a finished turn is kept
+ * so the next prompt resumes the same Hermes conversation.
+ */
+export class HermesEngine {
+  #running = false;
+  /** The last turn's Hermes session id (null until the first reply lands). */
+  sessionId = null;
+  /**
+   * Stores the options.
+   *
+   * Args:
+   *   options: { model?, signal?, env?, timeoutMs? } — model rides `-m`, signal aborts the turn.
+   */
+  constructor(options = {}) {
+    this.options = options;
+  }
+  /** Whether a run is in flight. */
+  get running() {
+    return this.#running;
+  }
+  /** No mid-run steering: the chat queue holds the next turn. */
+  steer() {}
+  /** Starts one turn for this content as an AgentStream. */
+  prompt(content) {
+    if (this.#running) throw new Error('Agent is already running');
+    this.#running = true;
+    return new AgentStream(this.#run(content), () => {
+      this.#running = false;
+    });
+  }
+  /** Spawns `hermes chat`, feeds the query on stdin and relays its stream-json events. */
+  async *#run(content) {
+    const o = this.options;
+    const text =
+      typeof content === 'string'
+        ? content
+        : (content ?? [])
+            .map((p) => p?.text ?? '')
+            .filter(Boolean)
+            .join('\n');
+    if (!text.trim()) {
+      yield { type: 'error', error: new Error('Empty message to the Hermes agent.') };
+      return;
+    }
+    const args = ['chat', '-Q', '--format', 'stream-json', '--query-file', '-'];
+    if (this.sessionId) args.push('--resume', this.sessionId);
+    if (o.model) args.push('-m', o.model);
+    const spawnFn = o.spawn ?? spawn; // tests inject a fake child
+    let child;
+    try {
+      child = spawnFn(hermesBin(o.env), args, {
+        env: o.env ?? process.env,
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+    } catch (e) {
+      yield { type: 'error', error: new Error(`Hermes could not start: ${e?.message ?? e}`) };
+      return;
+    }
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (d) => {
+      stderr += d;
+    });
+    const abort = () => {
+      try {
+        child.kill();
+      } catch {}
+    };
+    if (o.signal) {
+      if (o.signal.aborted) {
+        abort();
+        yield { type: 'error', error: new Error('The turn was cancelled.') };
+        return;
+      }
+      o.signal.addEventListener('abort', abort, { once: true });
+    }
+    child.stdin.on('error', () => {}); // the child may exit before the query is flushed
+    child.stdin.end(text);
+    let buffer = '';
+    let failure = null;
+    let done = false;
+    try {
+      for await (const chunk of child.stdout) {
+        buffer += chunk;
+        let i;
+        while ((i = buffer.indexOf('\n')) >= 0) {
+          const line = buffer.slice(0, i);
+          buffer = buffer.slice(i + 1);
+          const event = parseHermesLine(line);
+          if (!event) continue;
+          if (event.type === 'text' && event.text) yield { type: 'text_delta', text: event.text };
+          else if (event.type === 'result') {
+            if (event.sessionId) this.sessionId = event.sessionId;
+            if (event.error || event.exitCode !== 0)
+              failure = event.error || `hermes chat exited with code ${event.exitCode}`;
+            done = true;
+          }
+        }
+      }
+      // A trailing line without its newline still counts.
+      if (buffer.trim()) {
+        const event = parseHermesLine(buffer);
+        if (event?.type === 'text' && event.text) yield { type: 'text_delta', text: event.text };
+        else if (event?.type === 'result') {
+          if (event.sessionId) this.sessionId = event.sessionId;
+          if (event.error || event.exitCode !== 0)
+            failure = event.error || `hermes chat exited with code ${event.exitCode}`;
+          done = true;
+        }
+      }
+    } catch (e) {
+      failure = failure ?? `Hermes stopped answering: ${e?.message ?? e}`;
+    }
+    const code = await new Promise((resolve) => child.on('close', resolve));
+    if (!done && !failure)
+      failure =
+        code === 0
+          ? 'Hermes ended the turn without a result.'
+          : `hermes chat failed (code ${code ?? 'killed'}): ${stderr.trim().slice(-400)}`;
+    if (failure) yield { type: 'error', error: new Error(failure) };
+    else yield { type: 'agent_done', totalTurns: 1, totalUsage: undefined };
+  }
+}

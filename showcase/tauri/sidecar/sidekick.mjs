@@ -8,7 +8,14 @@ import { CONFIG_PATH, DATA_DIR, JARVIS_DIR } from './datadir.mjs';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { handleAgentConsole } from './agentconsole.mjs';
 import { ClaudeCodeAgent, claudeCodeInstaller, closeSpare } from './claudecode.mjs';
-import { codexModels, probeCodex, resolveCodex } from './codex.mjs';
+import { CodexAgent, codexModels, probeCodex, resolveCodex } from './codex.mjs';
+import { HermesEngine } from './hermesengine.mjs';
+import {
+  backendsSnapshot,
+  backendsStale,
+  dropBackends,
+  listAgentBackends,
+} from './agentbackends.mjs';
 import { handleHermesConsole } from './hermesconsole.mjs';
 import { createGitWorkspace } from './gitworkspace.mjs';
 import { handleLanControl, lanControl } from './lancontrol.mjs';
@@ -435,6 +442,7 @@ const DEFAULT_KEYS =
 const DEFAULTS = {
   provider: null,
   model: null,
+  agentBackend: null, // the chat's agent backend: { provider: 'hermes'|'codex', model } or null (the API / Claude Code routes)
   sound: true,
   allowActions: false,
   skipAllow: false,
@@ -2210,8 +2218,32 @@ function thinkingFor(slot, provider, model) {
     return setting === 'off' ? undefined : ((setting || CHAT_THINKING) ?? undefined);
   return resolveEffort(setting, supported, CHAT_THINKING) ?? undefined;
 }
-/** Builds the chat agent from the session, on the Claude Code or the API route. */
+/** Builds the chat agent from the session, on the picked agent backend, the Claude Code or the API route. */
 function makeAgent(cc) {
+  const backend = config.agentBackend;
+  if (backend && (backend.provider === 'hermes' || backend.provider === 'codex')) {
+    controller = new AbortController();
+    if (session) {
+      session.provider = backend.provider;
+      session.model = backend.model ?? null;
+    }
+    agentRoute = backend.provider;
+    // The agent runs the turn itself: Hermes keeps its own tools and skills, Codex runs headless
+    // with the app's tools served to it over MCP (codex.mjs) — read-only for now (no write flag).
+    agent =
+      backend.provider === 'hermes'
+        ? new HermesEngine({ model: backend.model ?? undefined, signal: controller.signal })
+        : new CodexAgent({
+            model: backend.model ?? undefined,
+            system: system(),
+            tools,
+            maxTurns: config.lite ? LITE_TURNS : 24,
+            signal: controller.signal,
+            codex: resolveCodex(),
+            cwd: WORKDIR,
+          });
+    return;
+  }
   const m = getModel(config.model);
   controller = new AbortController();
   const prior = forProvider(session?.messages ?? [], session?.provider, config.provider);
@@ -2825,7 +2857,7 @@ async function readyAgent() {
   await resumed;
   await voiceKeysLoaded;
   await refreshAuth({ cached: true });
-  if (!ensureModel()) {
+  if (!config.agentBackend && !ensureModel()) {
     openPanel('model');
     return 'Sign in to an AI provider first: I opened the Model page for you. Then ask me again!';
   }
@@ -2860,7 +2892,8 @@ async function readyAgent() {
   } catch (e) {
     return aloud(problem('reply', e, { who: PROVIDER_LABELS[config.provider] }));
   }
-  if (agent && agentRoute !== (cc ? 'claude-code' : 'api')) agent = null; // signed in or out of Claude meanwhile
+  const wantRoute = config.agentBackend ? config.agentBackend.provider : cc ? 'claude-code' : 'api';
+  if (agent && agentRoute !== wantRoute) agent = null; // the backend, the sign-in or Claude changed meanwhile
   if (!agent) {
     try {
       const c = await credsFor();
@@ -4533,8 +4566,23 @@ function panel() {
     if (panelOpen) {
       send({ type: 'panel', msg: { kind: 'state', state: { ...panelState(), tab: panelTab } } });
       panelTab = null;
+      if (backendsStale()) refreshAgentBackends();
     }
   });
+}
+let backendsRefreshing = false;
+/** Refreshes the Model page's backend snapshot in the background; the state push lands when it does. */
+function refreshAgentBackends() {
+  if (backendsRefreshing) return;
+  backendsRefreshing = true;
+  listAgentBackends()
+    .then(() => {
+      if (panelOpen) panel();
+    })
+    .catch(() => {})
+    .finally(() => {
+      backendsRefreshing = false;
+    });
 }
 /** Opens the panel on a page (the one-time tab rides on its next state). */
 let panelTab = null;
@@ -4613,6 +4661,9 @@ function panelState() {
   return {
     version: VERSION,
     whatsNewFrom: config.whatsNewFrom ?? null,
+    // The Model page's agent backends (the last detection snapshot) and the chat's current pick.
+    agents: backendsSnapshot() ?? [],
+    chatBackend: config.agentBackend ?? null,
     os: MAC ? 'mac' : process.platform === 'win32' ? 'win' : LINUX ? 'linux' : 'other',
     snap: SNAP_OK,
     // Wayland: shortcuts are commands bound in the desktop's settings (bind), and there's no Cursor size.
@@ -4622,7 +4673,7 @@ function panelState() {
       ? { state: 'busy', text: doing ?? 'Thinking' }
       : loggingIn
         ? { state: 'busy', text: loginStatus || `Signing in to ${PROVIDER_LABELS[loggingIn]}` }
-        : current
+        : current || config.agentBackend
           ? { state: 'ready', text: 'Ready' }
           : { state: 'off', text: 'Not signed in' },
     busy,
@@ -5368,6 +5419,23 @@ async function onMenu(id, via) {
     );
     if (small) panelNote('A small model like this works best with Lite mode on (just below).');
     if (p === 'local') measureLocal(config.model).catch(() => {});
+  } else if (id.startsWith('agentbackend:')) {
+    // The Model page's agent pick: the chat runs through that agent from the next turn on.
+    const [, provider, ...rest] = id.split(':');
+    config.agentBackend = provider === 'off' ? null : { provider, model: rest.join(':') || null };
+    agent = null; // the next turn builds on the new backend
+    agentRoute = null;
+    saveConfig();
+    menu();
+    panel();
+    say(
+      config.agentBackend
+        ? `The chat now runs through ${config.agentBackend.provider}${
+            config.agentBackend.model ? ` on ${config.agentBackend.model}` : ''
+          }. Ask it something, or switch back on the Model page.`
+        : "Back to the app's own models.",
+      'happy',
+    );
   } else if (id.startsWith('write:') && HOTKEYS_OK)
     keysFromPanel({ write: id === 'write:off' ? 'off' : id.slice(6).split('+') }); // #65
   else if (id.startsWith('talk:') && HOTKEYS_OK) keysFromPanel({ talk: id.slice(5).split('+') });
