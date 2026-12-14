@@ -2,8 +2,40 @@
 # Syncs the shared web files into dist/, then bundles with the Tauri CLI.
 # ./build.sh        release bundle (Jarvis.app on macOS, the installer on Windows, .AppImage/.deb/.rpm on Linux)
 # ./build.sh dev    debug binary only, faster
+# --output-dir DIR (or --out DIR) additionally copies the finished artifacts (the release bundle's
+# installers plus the binary, or the debug binary) into DIR, created when missing.
 set -euo pipefail
 cd "$(dirname "$0")"
+
+# Split --output-dir DIR / --out DIR off the argument list before anything else reads it, so the
+# mode word, --target and whatever cargo tauri build gets keep their meaning. OUTDIR empty = the
+# behaviour before this flag existed.
+OUTDIR=""
+ARGS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --output-dir | --out)
+      [ $# -ge 2 ] || {
+        echo "error: $1 needs a directory" >&2
+        exit 1
+      }
+      OUTDIR="$2"
+      shift 2
+      ;;
+    --output-dir=?* | --out=?*)
+      OUTDIR="${1#*=}"
+      shift
+      ;;
+    *)
+      ARGS+=("$1")
+      shift
+      ;;
+  esac
+done
+# Re-place the remaining arguments (bash 3.2 on macOS survives the empty-array expansion via the +
+# guard around the array).
+set -- ${ARGS[@]+"${ARGS[@]}"}
+
 rm -rf dist && mkdir -p dist
 cp ../desktop.html dist/
 cp -R ../jarvis ../onboarding ../panel dist/
@@ -67,4 +99,32 @@ else
     exit 1
   }
   cargo tauri build ${TAURI_BUNDLES:+--bundles $TAURI_BUNDLES} "$@"
+fi
+
+# --output-dir DIR: copy the finished artifacts into it and print where they landed. Release:
+# everything the bundle step produced (the .app / .dmg / installer / AppImage / .deb / .rpm, one
+# level under target/release/bundle) plus the bare binary; dev: just the debug binary. Signature
+# sidecars (*.sigl) are updater inputs, not artifacts for the user, so they stay behind.
+if [ -n "$OUTDIR" ]; then
+  mkdir -p "$OUTDIR"
+  copy_artifact() {
+    [ -e "$1" ] || return 0
+    case "$1" in
+      *.sigl) return 0 ;;
+    esac
+    cp -R "$1" "$OUTDIR/"
+  }
+  if [ "$MODE" = "dev" ]; then
+    copy_artifact target/debug/jarvis
+    copy_artifact target/debug/jarvis.exe
+  else
+    if [ -d target/release/bundle ]; then
+      while IFS= read -r artifact; do copy_artifact "$artifact"; done < <(
+        find target/release/bundle -mindepth 2 -maxdepth 2
+      )
+    fi
+    copy_artifact target/release/jarvis
+    copy_artifact target/release/jarvis.exe
+  fi
+  echo "artifacts copied to: $(cd "$OUTDIR" && pwd)"
 fi
