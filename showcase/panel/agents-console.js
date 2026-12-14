@@ -42,7 +42,14 @@ window.AgentsConsole = (() => {
    *   onReject: called with a typed error state when the bridge itself refuses the message.
    */
   const send = (msg, onReject) => {
-    if (!TAURI) return;
+    if (!TAURI) {
+      // Never fail silently: an endless "Loading…" with no clue is worse than a typed error.
+      onReject?.({
+        code: 'bridge_missing',
+        message: 'The app bridge is not available in this window. Close and reopen the panel.',
+      });
+      return;
+    }
     const p = TAURI('sidecar_send', { msg });
     if (p?.catch && onReject)
       p.catch((e) =>
