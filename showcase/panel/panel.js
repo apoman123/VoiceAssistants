@@ -1573,7 +1573,8 @@
       { label: 'Accounts', pin: accounts.findIndex((p) => p.id === ui.key) },
     );
     // Tabs, so each part fits the window: the model you talk to, hybrid models, subagents, backups and the accounts. The
-    // middle three need a signed-in account; with none, the page opens on Accounts.
+    // middle three need a signed-in account; with none, the page opens on Accounts. The Agents tab
+    // appears once the sidecar's detection has run (its snapshot lands with the first state push).
     const hybrid = hybridGroup(),
       crew = subagentGroup(),
       backups = fallbackGroup();
@@ -1582,6 +1583,7 @@
       hybrid ? ['hybrid', 'Hybrid'] : null,
       crew ? ['crew', 'Subagents'] : null,
       backups ? ['backups', 'Backups'] : null,
+      (state.agents ?? []).length ? ['agents', 'Agents'] : null,
       ['accounts', 'Accounts'],
     ].filter(Boolean);
     const t = pageTab('model', tabs, on.length ? 'default' : 'accounts');
@@ -1622,28 +1624,120 @@
             ? [crew]
             : t === 'backups'
               ? [backups]
-              : [
-                  group(
-                    null,
-                    'Which AI answers you.',
-                    null,
-                    select ??
-                      el('p', {
-                        className: 'empty',
-                        textContent: 'Sign in on the Accounts tab first.',
-                      }),
-                    effortRow('default', model, true),
-                    toggle(
-                      'Lite mode',
-                      'For small or local models. Fewer features.',
-                      state.lite,
-                      () => act('lite'),
-                      'lite',
+              : t === 'agents'
+                ? [agentsGroup()]
+                : [
+                    group(
+                      null,
+                      'Which AI answers you.',
+                      null,
+                      select ??
+                        el('p', {
+                          className: 'empty',
+                          textContent: 'Sign in on the Accounts tab first.',
+                        }),
+                      effortRow('default', model, true),
+                      toggle(
+                        'Lite mode',
+                        'For small or local models. Fewer features.',
+                        state.lite,
+                        () => act('lite'),
+                        'lite',
+                      ),
                     ),
-                  ),
-                ]),
+                  ]),
       ),
     ];
+  }
+  // The agent backends the chat can run through: the agents installed on this computer, each with
+  // the models it can answer on. The model list follows the account — a signed-out agent shows
+  // why its models are hidden, never a guessed list. Picking a model here switches the chat to
+  // that agent from the next turn on; the agent answers with its own tools and sign-in.
+  /** The Agents tab: one row per detected backend — status, its model pick, and the way back. */
+  function agentsGroup() {
+    const backends = state.agents ?? [];
+    const cur = state.chatBackend ?? null;
+    return group(
+      'Agents',
+      'Run the chat through an agent on this computer instead of the models above.',
+      null,
+      ...backends.map((b) => {
+        const ready = b.found && b.modelStatus === 'ready';
+        return el(
+          'div',
+          { className: 'setting' },
+          el(
+            'span',
+            {},
+            b.label,
+            el('small', {
+              className: b.found && !ready ? 'late' : '',
+              textContent: !b.found
+                ? (b.hint ?? 'Not installed on this computer.')
+                : ready
+                  ? [
+                      b.version ? `v${b.version}` : null,
+                      `${b.models.length} model${b.models.length === 1 ? '' : 's'}`,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : (b.modelNote ?? 'No models reported.'),
+            }),
+          ),
+          ready
+            ? el(
+                'span',
+                { className: 'row-btns' },
+                cur?.provider === b.id
+                  ? el('span', {
+                      className: 'led on',
+                      role: 'img',
+                      'aria-label': 'In use',
+                      'data-tip': 'The chat runs through this agent',
+                    })
+                  : null,
+                el(
+                  'span',
+                  { className: 'px field select' },
+                  el(
+                    'select',
+                    {
+                      'aria-label': `${b.label} model`,
+                      'data-k': `agentmodel:${b.id}`,
+                      on: { change: (e) => act(`agentbackend:${b.id}:${e.target.value}`) },
+                    },
+                    el('option', {
+                      value: '',
+                      textContent: 'Agent default',
+                      selected: cur?.provider === b.id && !cur.model,
+                    }),
+                    ...b.models.map((m) =>
+                      el('option', {
+                        value: m.id,
+                        textContent: m.name ?? m.id,
+                        selected: cur?.provider === b.id && cur.model === m.id,
+                      }),
+                    ),
+                  ),
+                ),
+                cur?.provider === b.id
+                  ? link('Back to app models', () => act('agentbackend:off'), {
+                      k: 'agentbackend-off',
+                      aria: "Run the chat on the app's own models again",
+                    })
+                  : null,
+              )
+            : null,
+        );
+      }),
+      cur
+        ? el('p', {
+            className: 'why',
+            role: 'status',
+            textContent: `The chat runs through ${cur.provider}${cur.model ? ` on ${cur.model}` : ''} now.`,
+          })
+        : null,
+    );
   }
   // Hybrid models: a fast default for chatting, and the jobs that switch to a model picked here, then back. Shown once
   // an account is signed in. Each job's value is '' (the default model) or 'provider:modelId'.
@@ -3853,6 +3947,43 @@
         name: 'Claude Haiku 5.5',
         providerLabel: 'Anthropic',
       },
+      // The Model page's Agents tab: a detection snapshot as the sidecar sends it.
+      agents: [
+        {
+          id: 'hermes',
+          label: 'Hermes Agent',
+          found: true,
+          version: '0.23.0',
+          hint: null,
+          models: [
+            { id: 'openai/gpt-6.1-terra', name: 'openai/gpt-6.1-terra' },
+            { id: 'openai/gpt-6.1-sol', name: 'openai/gpt-6.1-sol' },
+          ],
+          modelStatus: 'ready',
+          modelNote: null,
+        },
+        {
+          id: 'codex',
+          label: 'Codex',
+          found: true,
+          version: '0.172.0',
+          hint: null,
+          models: [{ id: 'gpt-6.1-terra', name: 'GPT-6.1-Terra' }],
+          modelStatus: 'ready',
+          modelNote: null,
+        },
+        {
+          id: 'claude',
+          label: 'Claude Code',
+          found: false,
+          version: null,
+          hint: 'Install Claude Code.',
+          models: [],
+          modelStatus: 'none',
+          modelNote: null,
+        },
+      ],
+      chatBackend: null,
       providers: [
         {
           id: 'anthropic',
