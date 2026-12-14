@@ -85,6 +85,18 @@ cd VoiceAssistants/showcase/tauri
 - `build.sh` copies `showcase/mobileweb/` into the bundle, so the phone UI ships with the desktop
   app and is served once you enable the LAN toggle.
 
+`./build.sh` leaves the installers under `showcase/tauri/src-tauri/target/release/bundle/`:
+
+- **Windows** — run `nsis\Jarvis_<version>_x64-setup.exe`: no admin needed, it installs for your
+  user into `%LOCALAPPDATA%\Jarvis` and adds a Start menu shortcut. The `msi` folder beside it
+  holds the same app machine-wide (`Program Files\Jarvis`, asks for admin) — install one, not both.
+- **macOS** — drag `macos/Jarvis.app` into Applications, or mount the `.dmg` in `dmg/`.
+- **Linux** — run the `.AppImage` in `appimage/`, or install the `.deb` / `.rpm` with your package
+  manager.
+
+First launch writes settings, memory and logs to `~/Jarvis` (`%USERPROFILE%\Jarvis` on Windows);
+removal is [Uninstall](#uninstall) below.
+
 ## How it works
 
 The base assistant is unchanged:
