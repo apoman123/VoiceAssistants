@@ -196,12 +196,14 @@ const T = toolsOf(mcp);
     'CP-14 remote allowed with actions off',
   );
 
-  // A server that isn't answering: a plain error and nothing saved.
-  const gone = await startFakeMcp();
-  await gone.close();
+  // A server that isn't answering: a plain error and nothing saved. A reserved port nothing can
+  // bind stands in for the dead server — an ephemeral port can be re-taken between the fake
+  // server's close and the probe, and an answer (even from the wrong process) flips the probe
+  // into its auth branch, which made this assertion flaky.
+  const deadUrl = 'http://127.0.0.1:1/mcp';
   answers = ['yes'];
   await assert.rejects(
-    T.add_connection.execute({ name: 'down', url: gone.url }),
+    T.add_connection.execute({ name: 'down', url: deadUrl }),
     /Couldn't connect to down: [^]*Nothing was saved/,
     'CP-14 server down',
   );
