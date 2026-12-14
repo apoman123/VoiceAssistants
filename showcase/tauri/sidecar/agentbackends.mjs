@@ -83,11 +83,13 @@ export async function listAgentBackends({ env = process.env, force = false, adap
     const models = p.found
       ? await backendModels(p.id, { env })
       : { models: [], status: 'none', note: null };
-    // The profiles ride along for the Model page's profile pick; the adapter answers them.
+    // The profiles ride along for the Model page's profile pick; the adapter answers them. The
+    // adapter returns the console's { profiles: [...] } wrapper; the snapshot keeps a bare array.
     let profiles = [];
     if (p.found && map[p.id]?.profiles) {
       try {
-        profiles = (await map[p.id].profiles({}, { env })) ?? [];
+        const r = await map[p.id].profiles({}, { env });
+        profiles = Array.isArray(r) ? r : (r?.profiles ?? []);
       } catch {
         profiles = [];
       }

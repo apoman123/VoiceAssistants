@@ -69,10 +69,12 @@ assert.equal(backendsSnapshot(), null);
 const adapters = {
   hermes: {
     presence: async () => ({ found: true, version: '0.23.0' }),
-    profiles: async () => [
-      { name: 'default', current: false },
-      { name: 'edith', current: true },
-    ],
+    profiles: async () => ({
+      profiles: [
+        { name: 'default', current: false },
+        { name: 'edith', current: true },
+      ],
+    }),
   },
 };
 const backends = await listAgentBackends({ env, adapters, force: true });
