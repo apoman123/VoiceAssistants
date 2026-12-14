@@ -545,7 +545,7 @@
           : 'this computer';
 
   // ---------------------------------------------------------------- header
-  /** Updates the header: LED, status line, version, update button and the avatar reaction. */
+  /** Updates the header: the title (current Hermes profile), LED, status line, version, update button and the avatar reaction. */
   function head() {
     const s = state.status;
     $('led').className = `led${s.state === 'ready' ? ' on' : s.state === 'busy' ? ' busy' : ''}`;
@@ -560,6 +560,10 @@
     );
     now.title = now.textContent;
     $('ver').textContent = `v${state.version}`;
+    // The title is the current Hermes profile (the chat's pick, else the CLI's active one), capitalized;
+    // "Jarvis" until a profile name is known. head() runs every render, so switching profiles retitles it.
+    const prof = hermesProfileName();
+    $('title').textContent = prof ? prof[0].toUpperCase() + prof.slice(1) : 'Jarvis';
     updateButton();
     react();
     // The sidebar marks a page that needs you: no account to answer with.
