@@ -63,7 +63,10 @@ cd VoiceAssistants/showcase/tauri
 - Needs Rust, Node.js 22+, [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). On
   **WSL**, Node must be installed *inside* Linux (nvm, or the official tarball unpacked into
   `~/.local`) — the Windows-side Node does not reliably drive the build's `bundle.sh` step.
-- On **Linux (WSL included)**, one apt line and one cargo install are needed before `./build.sh` —
+- The release bundle (`./build.sh`) needs the Tauri CLI on every platform:
+  `cargo install tauri-cli --version "^2" --locked`; `./build.sh dev` builds the debug
+  binary without it.
+- On **Linux (WSL included)**, one apt line is needed before `./build.sh` —
   each package matches a build step that fails without it: ALSA + OpenSSL headers for the voice
   helper (`alsa-sys` / `openssl-sys` panics), the webkit/GTK libraries for the app itself, and
   patchelf + libfuse for the AppImage bundle:
@@ -74,9 +77,6 @@ cd VoiceAssistants/showcase/tauri
     libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
     libayatana-appindicator3-dev librsvg2-dev libxdo-dev file \
     patchelf libfuse2t64
-
-  # Tauri CLI for the release bundle (`./build.sh dev` builds the debug binary without it).
-  cargo install tauri-cli --version "^2" --locked
   ```
 
   Note: WSL compiles everything fine, but has no real ALSA capture device by default — the voice
