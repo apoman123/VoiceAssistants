@@ -172,17 +172,22 @@ window.AgentsConsole = (() => {
     e.fetched = true;
     e.loading = true;
     e.error = null;
-    e.msg = msg;
+    // The sidecar routes console traffic on m.type, but every caller passes a bare {view:...} —
+    // stamp the type here, and on the stored request, so both the first send and a Retry are
+    // routable. Without it the message falls through the sidecar's dispatch entirely and the pane
+    // hangs on "Loading…" until the 25 s timeout.
+    const req = { type: 'agent_console', ...msg };
+    e.msg = req;
     const timer = setTimeout(() => {
       const cur = cache.get(key);
-      if (cur && cur.loading && !cur.data && cur.msg === msg)
+      if (cur && cur.loading && !cur.data && cur.msg === req)
         failEntry(key, {
           code: 'console_timeout',
           message: `The console did not answer "${msg.view}" within ${Math.round(REQUEST_TIMEOUT_MS / 1000)} s.`,
         });
     }, REQUEST_TIMEOUT_MS);
     e.timer = timer;
-    send(msg, (error) => {
+    send(req, (error) => {
       clearTimeout(timer);
       failEntry(key, error);
     });
