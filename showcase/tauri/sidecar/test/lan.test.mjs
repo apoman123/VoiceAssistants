@@ -95,6 +95,8 @@ const makeRun = (calls) => async (args) => {
   }
   if (args.includes('sessions') && args.includes('list')) return SESSIONS_OUT;
   if (args.includes('sessions') && args.includes('export')) return EXPORT_OUT;
+  if (args.includes('sessions') && args.includes('delete')) return 'Deleted session.\n';
+  if (args.includes('sessions') && args.includes('rename')) return 'Renamed session.\n';
   if (args.includes('list') && args.includes('cron')) return CRON_OUT;
   if (args.includes('runs') && args.includes('cron')) return RUNS_OUT;
   if (args.includes('status') && args.includes('cron')) return CRON_STATUS_OUT;
@@ -222,6 +224,97 @@ assert.equal(typeof portA, 'number');
       'the pinned profile is forwarded to sessions export',
     ),
   );
+}
+// ---------- session delete / rename writes ----------
+const postSession = (port, pathname, body) =>
+  request(port, pathname, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+{
+  // Delete with a profile: -p prefix, --yes so the CLI never blocks on a prompt.
+  const res = await postSession(portA, '/api/hermes/sessions/local-abc/delete', {
+    profile: 'work',
+  });
+  const body = await res.json();
+  assert.equal(res.status, 200, 'the route is allowlisted: POST must not 405');
+  assert.deepEqual(body, { ok: true });
+  assert.ok(
+    callsA.some(
+      (args) => args.join(' ') === '-p work sessions delete local-abc --yes',
+      'delete runs with the profile prefix and --yes',
+    ),
+  );
+}
+{
+  // Delete without a profile: no -p prefix.
+  const res = await postSession(portA, '/api/hermes/sessions/local-abc/delete', {});
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true });
+  assert.ok(
+    callsA.some((args) => args.join(' ') === 'sessions delete local-abc --yes'),
+    'delete without a profile omits -p',
+  );
+}
+{
+  // Rename: the title travels as one argv element, profile prefix when named.
+  const res = await postSession(portA, '/api/hermes/sessions/local-abc/rename', {
+    title: '  new title  ',
+    profile: 'work',
+  });
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.title, 'new title', 'the answer carries the trimmed title');
+  assert.ok(
+    callsA.some(
+      (args) => args.join(' ') === '-p work sessions rename local-abc new title',
+      'rename trims the title and forwards the profile',
+    ),
+  );
+}
+{
+  // Validation at the edge: a blank title, a blank id, and oversized inputs are 400s.
+  let res = await postSession(portA, '/api/hermes/sessions/local-abc/rename', { title: '   ' });
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).error.code, 'bad_request');
+  res = await postSession(portA, '/api/hermes/sessions/local-abc/rename', {});
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).error.code, 'bad_request');
+  res = await postSession(portA, '/api/hermes/sessions//rename', { title: 'x' });
+  assert.equal(res.status, 400, 'a blank id is a 400, not a 404');
+  res = await postSession(portA, '/api/hermes/sessions//delete', {});
+  assert.equal(res.status, 400);
+  res = await postSession(portA, `/api/hermes/sessions/${'x'.repeat(201)}/delete`, {});
+  assert.equal(res.status, 400, 'an oversized id is rejected before spawning');
+  res = await postSession(portA, '/api/hermes/sessions/local-abc/rename', {
+    title: 'x'.repeat(201),
+  });
+  assert.equal(res.status, 400, 'an oversized title is rejected before spawning');
+}
+{
+  // Method discipline: GET on either write path is a 405 (the allowlist admits POST only).
+  let res = await request(portA, '/api/hermes/sessions/local-abc/delete');
+  assert.equal(res.status, 405);
+  res = await request(portA, '/api/hermes/sessions/local-abc/rename');
+  assert.equal(res.status, 405);
+}
+{
+  // A CLI failure on delete maps to 502 with its code, like every other hermes route.
+  const failing = startLanServer({
+    hermes: {
+      env: {},
+      run: async () => {
+        throw new HermesCliError('hermes_failed', 'session not found');
+      },
+    },
+  });
+  await failing.ready;
+  const res = await postSession(failing.address().port, '/api/hermes/sessions/nope/delete', {});
+  assert.equal(res.status, 502);
+  assert.equal((await res.json()).error.code, 'hermes_failed');
+  await failing.close();
 }
 {
   const res = await request(portA, '/api/hermes/cron?profile=joseph');

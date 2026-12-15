@@ -535,8 +535,18 @@ async function renderSessions(param) {
   );
 }
 
+/**
+ * Transient UI state for the session detail's Rename/Delete actions:
+ * `{ id, mode: 'rename' | 'delete', draft, note, busy }`, or null when neither form is open.
+ * Scoped to one session id — reset when another session renders or the route leaves the detail —
+ * and WebView-safe: the forms render inline instead of using window.prompt / window.confirm.
+ */
+let sessionDetailMode = null;
+
 /** Session transcript view: the cached export of one session's messages. */
 async function renderSessionDetail(id) {
+  // The rename/delete UI is transient and belongs to one open session: drop it when another renders.
+  if (sessionDetailMode != null && sessionDetailMode.id !== id) sessionDetailMode = null;
   const key = `session:${id}`;
   if (state.sessionCache?.key !== key || state.sessionCache?.phase !== 'ready') {
     state.sessionCache = { key, phase: 'loading' };
@@ -613,6 +623,7 @@ async function renderSessionDetail(id) {
     'div',
     { class: 'chat-page' },
     head,
+    sessionActionsRow(id, session),
     el(
       'div',
       { class: 'thread' },
@@ -626,6 +637,212 @@ async function renderSessionDetail(id) {
     execNote(),
     bar,
   );
+}
+
+// ── Session detail: rename & delete ───────────────────────────────────
+
+/**
+ * The compact action row under the session header: Rename and Delete at rest, or the inline
+ * form the user opened. Everything renders through el() — WKWebView has no window.prompt and
+ * no window.confirm worth trusting, so both flows happen inline.
+ */
+function sessionActionsRow(id, session) {
+  const mode = sessionDetailMode;
+  if (mode != null && mode.id === id) {
+    if (mode.mode === 'rename') return sessionRenameForm(id, session, mode);
+    if (mode.mode === 'delete') return sessionDeletePrompt(id, session, mode);
+  }
+  return el(
+    'div',
+    { style: 'display: flex; gap: 0.5rem' },
+    el('button', {
+      class: 'state-action',
+      type: 'button',
+      style: 'margin-top: 0',
+      text: 'Rename',
+      'aria-label': 'Rename session',
+      onclick: () => openSessionRename(id, session),
+    }),
+    el('button', {
+      class: 'state-action',
+      type: 'button',
+      style: 'margin-top: 0; color: var(--ui-red)',
+      text: 'Delete',
+      'aria-label': 'Delete session',
+      onclick: () => openSessionDelete(id),
+    }),
+  );
+}
+
+/** Opens the inline rename form, pre-filled with the session's current title. */
+function openSessionRename(id, session) {
+  sessionDetailMode = { id, mode: 'rename', draft: session?.title ?? '', note: null, busy: false };
+  render();
+}
+
+/** Opens the inline delete confirmation for this session. */
+function openSessionDelete(id) {
+  sessionDetailMode = { id, mode: 'delete', draft: '', note: null, busy: false };
+  render();
+}
+
+/** Hides whichever inline form is open. */
+function closeSessionDetailMode() {
+  sessionDetailMode = null;
+  render();
+}
+
+/** The inline note inside the forms: a soft warning (empty title) or a red API error. */
+function sessionModeNote(mode) {
+  if (mode.note == null) return null;
+  return el('div', {
+    class: mode.note.tone === 'error' ? 'chat-error' : 'warn-note',
+    style: 'margin: 0',
+    text: mode.note.text,
+  });
+}
+
+/** The inline rename form: a pre-filled title field with Save and Cancel. */
+function sessionRenameForm(id, session, mode) {
+  return el(
+    'div',
+    { class: 'group', style: 'padding: 0.875rem; display: grid; gap: 0.75rem' },
+    el(
+      'label',
+      { style: 'display: grid; gap: 0.25rem' },
+      el('span', { text: 'Rename session' }),
+      el('input', {
+        class: 'search-field',
+        type: 'text',
+        value: mode.draft ?? '',
+        placeholder: 'Session title',
+        'aria-label': 'Session title',
+        autocomplete: 'off',
+        oninput: (e) => {
+          mode.draft = e.target.value;
+        },
+        onkeydown: (e) => {
+          if (e.key === 'Enter' && !e.isComposing) {
+            e.preventDefault();
+            saveSessionRename(id, session);
+          }
+        },
+      }),
+    ),
+    sessionModeNote(mode),
+    el(
+      'div',
+      { style: 'display: flex; gap: 0.5rem' },
+      el('button', {
+        class: 'state-action',
+        type: 'button',
+        style: 'margin-top: 0',
+        text: mode.busy ? 'Saving…' : 'Save',
+        disabled: mode.busy || undefined,
+        onclick: () => saveSessionRename(id, session),
+      }),
+      el('button', {
+        class: 'state-action',
+        type: 'button',
+        style: 'margin-top: 0',
+        text: 'Cancel',
+        disabled: mode.busy || undefined,
+        onclick: closeSessionDetailMode,
+      }),
+    ),
+  );
+}
+
+/** The inline delete confirmation: the question with Delete and Cancel. */
+function sessionDeletePrompt(id, session, mode) {
+  return el(
+    'div',
+    { class: 'group', style: 'padding: 0.875rem; display: grid; gap: 0.75rem' },
+    el('div', { text: 'Delete this session?' }),
+    sessionModeNote(mode),
+    el(
+      'div',
+      { style: 'display: flex; gap: 0.5rem' },
+      el('button', {
+        class: 'state-action',
+        type: 'button',
+        style: 'margin-top: 0; color: var(--ui-red)',
+        text: mode.busy ? 'Deleting…' : 'Delete',
+        disabled: mode.busy || undefined,
+        onclick: () => deleteSessionNow(id, session),
+      }),
+      el('button', {
+        class: 'state-action',
+        type: 'button',
+        style: 'margin-top: 0',
+        text: 'Cancel',
+        disabled: mode.busy || undefined,
+        onclick: closeSessionDetailMode,
+      }),
+    ),
+  );
+}
+
+/**
+ * Saves the inline rename: trims the draft, posts it through the API, then drops the transcript
+ * cache and the sessions list cache so both re-fetch (the detail shows the new title, and the
+ * list shows it too when the user goes back).
+ */
+async function saveSessionRename(id, session) {
+  const mode = sessionDetailMode;
+  if (mode == null || mode.id !== id || mode.mode !== 'rename' || mode.busy) return;
+  const title = String(mode.draft ?? '').trim();
+  if (title === '') {
+    mode.note = { text: 'Enter a title first.', tone: 'warn' };
+    render();
+    return;
+  }
+  mode.busy = true;
+  mode.note = null;
+  render();
+  try {
+    await api.renameSession(id, title, session?.profile ?? null);
+    // Drop this session's transcript (and the list cache) so both re-fetch with the new title —
+    // but only while they still hold this session, in case the user navigated elsewhere meanwhile.
+    if (state.sessionCache?.key === `session:${id}`) state.sessionCache = null;
+    setViewState('sessions', { type: 'reset' });
+    if (sessionDetailMode === mode) sessionDetailMode = null;
+    render();
+  } catch (err) {
+    if (sessionDetailMode !== mode) return; // the user left this form while the save was in flight
+    mode.busy = false;
+    mode.note = { text: normalizeError(err).message, tone: 'error' };
+    render();
+  }
+}
+
+/**
+ * Deletes the confirmed session, then returns to the sessions list — but only while the user is
+ * still on this session's detail, so a slow delete never yanks them off another view.
+ */
+async function deleteSessionNow(id, session) {
+  const mode = sessionDetailMode;
+  if (mode == null || mode.id !== id || mode.mode !== 'delete' || mode.busy) return;
+  mode.busy = true;
+  mode.note = null;
+  render();
+  try {
+    await api.deleteSession(id, session?.profile ?? null);
+    if (state.sessionCache?.key === `session:${id}`) state.sessionCache = null;
+    setViewState('sessions', { type: 'reset' });
+    if (sessionDetailMode === mode) sessionDetailMode = null;
+    const route = parseHash(window.location.hash);
+    if (route.view === 'sessions' && route.param === id) {
+      window.location.hash = buildHash('sessions'); // the hashchange listener renders the list
+    } else {
+      render(); // the user moved on meanwhile: refresh whatever view they are on now
+    }
+  } catch (err) {
+    if (sessionDetailMode !== mode) return; // the user left this form while the delete was in flight
+    mode.busy = false;
+    mode.note = { text: normalizeError(err).message, tone: 'error' };
+    render();
+  }
 }
 
 // ── Chat (text input) ─────────────────────────────────────────────────
@@ -1602,6 +1819,9 @@ async function render() {
   const seq = ++renderSeq;
   const { view, param } = parseHash(window.location.hash);
   state.route = { view, param };
+
+  // The session-detail rename/delete UI only lives while that session's detail is open.
+  if (view !== 'sessions' || param == null) sessionDetailMode = null;
 
   // Stop status polling when leaving the status view.
   if (view !== 'status' && state.statusTimer != null) {

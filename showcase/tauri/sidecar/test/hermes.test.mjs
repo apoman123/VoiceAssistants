@@ -8,6 +8,7 @@ import {
   chatSend,
   cronRuns,
   cronStatus,
+  deleteSession,
   exportSession,
   exportSessionAnywhere,
   hermesBin,
@@ -28,6 +29,7 @@ import {
   parseSessionsList,
   PHONE_EXEC_INSTRUCTION,
   profileInfo,
+  renameSession,
   runHermes,
   stripAnsi,
   versionFromText,
@@ -363,6 +365,31 @@ const fakeRun = (output) => {
     'jsonl',
     '-',
   ]);
+}
+{
+  // deleteSession: --yes skips the CLI's prompt; -p prefixes the profile when named.
+  const { calls, run } = fakeRun('');
+  await deleteSession('local-abc', { run });
+  assert.deepEqual(calls[0], ['sessions', 'delete', 'local-abc', '--yes']);
+  await deleteSession('local-abc', { profile: 'work', run });
+  assert.deepEqual(calls[1], ['-p', 'work', 'sessions', 'delete', 'local-abc', '--yes']);
+  await assert.rejects(
+    () => deleteSession('  ', { run }),
+    (error) => error instanceof HermesCliError,
+    'a blank id never spawns the CLI',
+  );
+  assert.equal(calls.length, 2, 'the rejected blank id made no call');
+}
+{
+  // renameSession: the title travels as one argv element; profile prefix when named.
+  const { calls, run } = fakeRun('');
+  await renameSession('local-abc', 'new title', { run });
+  assert.deepEqual(calls[0], ['sessions', 'rename', 'local-abc', 'new title']);
+  await renameSession('local-abc', 'new title', { profile: 'work', run });
+  assert.deepEqual(calls[1], ['-p', 'work', 'sessions', 'rename', 'local-abc', 'new title']);
+  await assert.rejects(() => renameSession('local-abc', '   ', { run }), HermesCliError);
+  await assert.rejects(() => renameSession('', 'x', { run }), HermesCliError);
+  assert.equal(calls.length, 2, 'the rejected blank inputs made no calls');
 }
 
 // ---------- listAllSessions: the cross-profile "all sessions" list ----------

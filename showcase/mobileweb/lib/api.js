@@ -229,7 +229,8 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
     /** The desktop chat's effective backend (provider/profile/model) — the Model page's read. */
     backend: () => request('/backend'),
     /** Point the desktop chat at a Hermes profile (null/'' = the CLI's active profile). */
-    setBackendProfile: (profile) => request('/backend/profile', { method: 'POST', payload: { profile } }),
+    setBackendProfile: (profile) =>
+      request('/backend/profile', { method: 'POST', payload: { profile } }),
     /** Set the desktop chat's Hermes model (null = the profile's default). */
     setBackendModel: (model) => request('/backend/model', { method: 'POST', payload: { model } }),
     /** The Model page's catalog: the models Hermes's cache offers ({ models, status, note }). */
@@ -251,6 +252,18 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
       return request(`/hermes/sessions${qs ? `?${qs}` : ''}`);
     },
     session: (id) => request(`/hermes/sessions/${encodeURIComponent(String(id))}`),
+    /** Delete one session (the Sessions page's delete); profile pins the store when given. */
+    deleteSession: (id, profile) =>
+      request(`/hermes/sessions/${encodeURIComponent(String(id))}/delete`, {
+        method: 'POST',
+        payload: profile ? { profile } : {},
+      }),
+    /** Rename one session: title must be a non-empty string; profile pins the store when given. */
+    renameSession: (id, title, profile) =>
+      request(`/hermes/sessions/${encodeURIComponent(String(id))}/rename`, {
+        method: 'POST',
+        payload: { title, ...(profile ? { profile } : {}) },
+      }),
     cron: () => request('/hermes/cron?all=1'),
     cronJob: (id) => request(`/hermes/cron/${encodeURIComponent(String(id))}`),
     /**
@@ -290,8 +303,7 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
       const qs = params.toString();
       return request(`/agents/${enc(provider)}/sessions${qs ? `?${qs}` : ''}`);
     },
-    agentSession: (provider, id) =>
-      request(`/agents/${enc(provider)}/sessions/${enc(id)}`),
+    agentSession: (provider, id) => request(`/agents/${enc(provider)}/sessions/${enc(id)}`),
     agentCron: (provider) => request(`/agents/${enc(provider)}/cron`),
     agentSkills: (provider) => request(`/agents/${enc(provider)}/skills`),
     agentArtifacts: (provider) => request(`/agents/${enc(provider)}/artifacts`),
@@ -325,7 +337,9 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
  * with the status body on success. `fetchImpl` is injectable for tests.
  */
 export async function validateConnection({ url, token, fetchImpl = null } = {}) {
-  const clean = String(url ?? '').trim().replace(/\/+$/, '');
+  const clean = String(url ?? '')
+    .trim()
+    .replace(/\/+$/, '');
   if (clean === '') {
     const e = new Error('Enter the desktop address, for example http://192.168.1.50:8742.');
     e.code = 'bad_url';

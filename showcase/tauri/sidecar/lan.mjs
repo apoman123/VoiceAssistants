@@ -2,7 +2,8 @@
 // (showcase/mobileweb, served at /m) to the phone app. Loopback-only by default; binding the LAN interface is an
 // explicit choice that comes with a Bearer pairing token, and the token is never logged. No new dependencies:
 // node:http plus the static files as they are. The write paths are the chat (POST /api/hermes/chat — serialized,
-// the agent is a single process) and the phone-exec job relay (POST /api/hermes/exec-jobs, .../claim and
+// the agent is a single process), the session delete/rename writes (POST /api/hermes/sessions/<id>/delete and
+// .../rename), and the phone-exec job relay (POST /api/hermes/exec-jobs, .../claim and
 // .../<id>/result, plus a status GET) — the relay hands agent-authored code to the phone and never reaches the
 // agent itself. Tests in test/lan.test.mjs drive it with real HTTP on an ephemeral port and a fixture hermes runner.
 import crypto from 'node:crypto';
@@ -14,6 +15,7 @@ import {
   chatSend,
   cronRuns,
   cronStatus,
+  deleteSession,
   exportSessionAnywhere,
   hermesPresence,
   listAllSessions,
@@ -21,6 +23,7 @@ import {
   listProfiles,
   listSessions,
   profileInfo,
+  renameSession,
 } from './hermes.mjs';
 import { PhoneExecError, createPhoneExecQueue } from './phoneexec.mjs';
 import { ProviderError } from './agenterror.mjs';
@@ -48,6 +51,14 @@ const AGENT_ROUTE_RE =
   /^\/api\/agents\/([^/]+)(?:\/(sessions|cron|skills|artifacts|status|profiles|chat|mcps|connectors))(?:\/([^/]+))?$/;
 /** The provider chat write route: /api/agents/<id>/chat (the agents API's only write path). */
 const AGENT_CHAT_RE = /^\/api\/agents\/([^/]+)\/chat$/;
+/** The session delete write route: /api/hermes/sessions/<id>/delete (POST). <id> may be empty
+ * so a blank id is answered with a 400 here instead of falling through to the API's 404. */
+const SESSION_DELETE_RE = /^\/api\/hermes\/sessions\/([^/]*)\/delete$/;
+/** The session rename write route: /api/hermes/sessions/<id>/rename (POST); same empty-id rule. */
+const SESSION_RENAME_RE = /^\/api\/hermes\/sessions\/([^/]*)\/rename$/;
+/** Sanity cap on a session id and a new title at the LAN edge. */
+const SESSION_ID_MAX = 200;
+const SESSION_TITLE_MAX = 200;
 /** The General (Settings) page's phone-writable settings; any other key is a 400. */
 const SETTINGS_KEYS = new Set(['sound', 'allowActions', 'skipAllow', 'learnSkills', 'lite']);
 /** ProviderError code → HTTP status at the LAN edge. */
@@ -345,6 +356,40 @@ export function startLanServer(opts = {}) {
     return sendJson(req, res, 200, state);
   };
 
+  /**
+   * POST /api/hermes/sessions/<id>/delete: delete one session (the Sessions page's delete).
+   * The body may carry { profile } to pin the store; hermes failures map to 502 via api()'s
+   * catch, and a blank or oversized id is a 400 before anything spawns.
+   */
+  const handleSessionDelete = async (req, res, id) => {
+    if (!id || id.length > SESSION_ID_MAX)
+      return sendError(req, res, 400, 'bad_request', 'Missing or oversized session id.');
+    const body = await readJsonBody(req);
+    const opts = { ...hermes };
+    if (body != null && typeof body.profile === 'string' && body.profile)
+      opts.profile = body.profile;
+    await deleteSession(id, opts);
+    return sendJson(req, res, 200, { ok: true });
+  };
+
+  /**
+   * POST /api/hermes/sessions/<id>/rename: give one session a new title. The body is
+   * { title, profile? }; the title must be a non-empty string of a sane length (400 otherwise).
+   */
+  const handleSessionRename = async (req, res, id) => {
+    if (!id || id.length > SESSION_ID_MAX)
+      return sendError(req, res, 400, 'bad_request', 'Missing or oversized session id.');
+    const body = await readJsonBody(req);
+    const title = typeof body?.title === 'string' ? body.title.trim() : '';
+    if (!title) return sendError(req, res, 400, 'bad_request', 'A new title is required.');
+    if (title.length > SESSION_TITLE_MAX)
+      return sendError(req, res, 400, 'bad_request', 'The new title is too long.');
+    const opts = { ...hermes };
+    if (typeof body.profile === 'string' && body.profile) opts.profile = body.profile;
+    await renameSession(id, title, opts);
+    return sendJson(req, res, 200, { ok: true, id, title });
+  };
+
   /** One API route result as JSON, with hermes failures normalised to 502. */
   const api = async (req, res, pathname, query) => {
     const hermesOpts = { ...hermes };
@@ -377,6 +422,19 @@ export function startLanServer(opts = {}) {
         }
         const all = await listAllSessions({ limit, source, ...hermesOpts });
         return sendJson(req, res, 200, { sessions: all.sessions, warnings: all.warnings });
+      }
+      // The Sessions page's write paths: delete and rename. Checked before the GET detail
+      // route (its <id> segment cannot contain a slash, so there is no overlap either way).
+      const sessionDeleteMatch = SESSION_DELETE_RE.exec(pathname);
+      if (sessionDeleteMatch) {
+        if (req.method !== 'POST') return sendError(req, res, 405, 'method_not_allowed');
+        // await (not a bare return): a returned promise settles outside the try/catch below.
+        return await handleSessionDelete(req, res, sessionDeleteMatch[1]);
+      }
+      const sessionRenameMatch = SESSION_RENAME_RE.exec(pathname);
+      if (sessionRenameMatch) {
+        if (req.method !== 'POST') return sendError(req, res, 405, 'method_not_allowed');
+        return await handleSessionRename(req, res, sessionRenameMatch[1]);
       }
       const sessionMatch = /^\/api\/hermes\/sessions\/([^/]+)$/.exec(pathname);
       if (sessionMatch) {
@@ -610,11 +668,13 @@ export function startLanServer(opts = {}) {
     } catch {
       return sendError(req, res, 400, 'bad_path');
     }
-    // Read-only everywhere except the write paths: the chat routes and the exec-job relay.
+    // Read-only everywhere except the write paths: the chat routes, the session delete/rename
+    // writes, and the exec-job relay.
     const isExecWrite =
       pathname === '/api/hermes/exec-jobs' ||
       pathname === '/api/hermes/exec-jobs/claim' ||
       EXEC_RESULT_RE.test(pathname);
+    const isSessionWrite = SESSION_DELETE_RE.test(pathname) || SESSION_RENAME_RE.test(pathname);
     if (
       req.method !== 'GET' &&
       req.method !== 'HEAD' &&
@@ -622,6 +682,7 @@ export function startLanServer(opts = {}) {
         req.method === 'POST' &&
         (pathname === '/api/hermes/chat' ||
           isExecWrite ||
+          isSessionWrite ||
           AGENT_CHAT_RE.test(pathname) ||
           pathname === '/api/backend/profile' ||
           pathname === '/api/backend/model' ||

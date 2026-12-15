@@ -121,6 +121,28 @@ test('path params are URL-encoded', async () => {
   assert.equal(fx.calls[2].url, 'http://desktop.local/api/hermes/cron/job%201');
 });
 
+test('deleteSession POSTs to the delete route with an optional profile', async () => {
+  const fx = fixtureFetch(fakeRes(200, { ok: true }), fakeRes(200, { ok: true }));
+  const { api } = makeApi(fx);
+  const body = await api.deleteSession('local-abc');
+  assert.deepEqual(body, { ok: true });
+  assert.equal(fx.calls[0].url, 'http://desktop.local/api/hermes/sessions/local-abc/delete');
+  assert.equal(fx.calls[0].init.method, 'POST');
+  assert.deepEqual(JSON.parse(fx.calls[0].init.body), {});
+  await api.deleteSession('local-abc', 'work');
+  assert.equal(fx.calls[1].url, 'http://desktop.local/api/hermes/sessions/local-abc/delete');
+  assert.deepEqual(JSON.parse(fx.calls[1].init.body), { profile: 'work' });
+});
+
+test('renameSession POSTs the title with an optional profile', async () => {
+  const fx = fixtureFetch(fakeRes(200, { ok: true, id: 'a/b', title: 'new title' }));
+  const { api } = makeApi(fx);
+  await api.renameSession('a/b', 'new title', 'work');
+  assert.equal(fx.calls[0].url, 'http://desktop.local/api/hermes/sessions/a%2Fb/rename');
+  assert.equal(fx.calls[0].init.method, 'POST');
+  assert.deepEqual(JSON.parse(fx.calls[0].init.body), { title: 'new title', profile: 'work' });
+});
+
 // ── Error normalization ───────────────────────────────────────────────
 
 test('401 JSON error becomes code=unauthorized', async () => {

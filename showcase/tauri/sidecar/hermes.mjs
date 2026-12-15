@@ -1,5 +1,5 @@
 // hermes.mjs — window into the user's Hermes agent install for the console pages: read-only browsing
-// (profiles, sessions, cron) plus the chat write path (chatSend). Everything goes
+// (profiles, sessions, cron) plus the write paths (chatSend, deleteSession, renameSession). Everything goes
 // through the installed hermes CLI (JARVIS_HERMES_BIN, else the platform default bin path): no state.db access and
 // no new dependencies. The JARVIS_ overrides are deliberate — hermes's own HERMES_HOME points at a profile folder
 // when set inside a hermes session, which is not where the CLI lives. Parsers are pure functions over the CLI's
@@ -453,6 +453,31 @@ export async function exportSession(id, { profile, env, run = runHermes } = {}) 
     '-',
   ];
   return parseExport(await run(args, { env }));
+}
+
+/**
+ * Delete one session by id. `--yes` skips the CLI's confirmation prompt — a LAN request must
+ * never block on an interactive prompt. A bad or missing id surfaces as the CLI's own error
+ * through runHermes (hermes_failed). Rejects with HermesCliError before spawning on a blank id.
+ */
+export async function deleteSession(id, { profile, env, run = runHermes } = {}) {
+  if (typeof id !== 'string' || !id.trim())
+    throw new HermesCliError('hermes_failed', 'deleteSession needs a session id.');
+  const args = [...(profile ? ['-p', profile] : []), 'sessions', 'delete', id, '--yes'];
+  return run(args, { env });
+}
+
+/**
+ * Rename one session: `hermes sessions rename <id> <title>`. The title travels as a single
+ * argv element (never shell-interpreted). Blank ids or titles are rejected before spawning.
+ */
+export async function renameSession(id, title, { profile, env, run = runHermes } = {}) {
+  if (typeof id !== 'string' || !id.trim())
+    throw new HermesCliError('hermes_failed', 'renameSession needs a session id.');
+  if (typeof title !== 'string' || !title.trim())
+    throw new HermesCliError('hermes_failed', 'renameSession needs a title.');
+  const args = [...(profile ? ['-p', profile] : []), 'sessions', 'rename', id, title];
+  return run(args, { env });
 }
 
 /**
