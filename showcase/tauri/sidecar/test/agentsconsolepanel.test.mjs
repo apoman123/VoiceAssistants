@@ -83,7 +83,7 @@ const setup = ({ tauri = true } = {}) => {
     clearTimeout: (id) => timers.delete(id),
     document: {
       createElement: (tag) => fakeNode(tag),
-      getElementById: (id) => (id === 'pane-agents' ? pane : null),
+      getElementById: (id) => (id === 'pane-sessions' ? pane : null),
       querySelector: (sel) => (sel.includes('hz-search') ? search : null),
     },
   };

@@ -1,10 +1,10 @@
 /* agents-theme.css — Hermes design tokens for the console pane, ported from
    hermes-agent/apps/desktop/src/styles.css (:root, light). DESIGN.md rules honored: tokens not
    literals, flat not boxed, --shadow-nous plus a currentColor hairline on floating surfaces.
-   Scoped to #pane-agents; the rest of the panel keeps the Jarvis look. The Hermes desktop's dark
+   Scoped to #pane-sessions; the rest of the panel keeps the Jarvis look. The Hermes desktop's dark
    skins are applied per-skin at runtime, so only the light values are ported here — the panel
    itself has no dark mode yet. */
-#pane-agents {
+#pane-sessions {
   --hz-foreground: #17171a;
   --hz-primary: #0053fd;
   --hz-secondary: color-mix(in srgb, #0053fd 7%, #ffffff);
@@ -38,31 +38,31 @@
 /* The ID rule above outranks panel.css's `.pane[hidden] { display: none }`, so the hidden
    attribute alone would not hide the pane (the bottom half stayed on the Agents page after a
    tab switch). This ID+attribute rule wins and keeps the pane hidden like every other one. */
-#pane-agents[hidden] {
+#pane-sessions[hidden] {
   display: none;
 }
 
-#pane-agents .hz-head {
+#pane-sessions .hz-head {
   display: flex;
   align-items: baseline;
   gap: 0.625rem;
   flex-wrap: wrap;
 }
-#pane-agents .hz-head .px {
+#pane-sessions .hz-head .px {
   margin-left: auto;
 }
-#pane-agents .hz-title {
+#pane-sessions .hz-title {
   margin: 0;
   font-size: 1.05rem;
   font-weight: 650;
   letter-spacing: -0.01em;
 }
-#pane-agents .hz-sub {
+#pane-sessions .hz-sub {
   color: var(--hz-muted);
   font-size: 0.8rem;
 }
 
-#pane-agents .hz-card {
+#pane-sessions .hz-card {
   background: var(--hz-card);
   border: 1px solid var(--hz-stroke-nous);
   border-radius: var(--hz-radius-lg);
@@ -71,13 +71,13 @@
   display: grid;
   gap: 0.5rem;
 }
-#pane-agents .hz-card-title {
+#pane-sessions .hz-card-title {
   margin: 0;
   font-size: 0.85rem;
   font-weight: 600;
 }
 
-#pane-agents .hz-tabs {
+#pane-sessions .hz-tabs {
   display: inline-flex;
   gap: 0.25rem;
   background: var(--hz-chrome);
@@ -85,7 +85,7 @@
   padding: 0.1875rem;
   justify-self: start;
 }
-#pane-agents .hz-tab {
+#pane-sessions .hz-tab {
   border: 0;
   background: transparent;
   color: var(--hz-muted);
@@ -95,22 +95,22 @@
   border-radius: var(--hz-radius-sm);
   cursor: pointer;
 }
-#pane-agents .hz-tab-on {
+#pane-sessions .hz-tab-on {
   background: #ffffff;
   color: var(--hz-primary);
   font-weight: 600;
   box-shadow: 0 0.0625rem 0.125rem color-mix(in srgb, #000 5%, transparent);
 }
 
-#pane-agents .hz-list {
+#pane-sessions .hz-list {
   display: grid;
   gap: 0.125rem;
 }
-#pane-agents .hz-item {
+#pane-sessions .hz-item {
   display: grid;
   gap: 0.25rem;
 }
-#pane-agents .hz-row {
+#pane-sessions .hz-row {
   display: flex;
   align-items: baseline;
   gap: 0.625rem;
@@ -125,14 +125,14 @@
   border-radius: var(--hz-radius-sm);
   cursor: pointer;
 }
-#pane-agents .hz-row:hover {
+#pane-sessions .hz-row:hover {
   background: var(--hz-row-hover);
 }
-#pane-agents .hz-row-open {
+#pane-sessions .hz-row-open {
   background: var(--hz-accent-soft);
   border-color: var(--hz-stroke-secondary);
 }
-#pane-agents .hz-row-title {
+#pane-sessions .hz-row-title {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -140,7 +140,7 @@
   white-space: nowrap;
   font-weight: 550;
 }
-#pane-agents .hz-row-meta {
+#pane-sessions .hz-row-meta {
   display: flex;
   align-items: baseline;
   gap: 0.5rem;
@@ -149,7 +149,7 @@
   white-space: nowrap;
 }
 
-#pane-agents .hz-pill {
+#pane-sessions .hz-pill {
   display: inline-block;
   padding: 0.0625rem 0.4375rem;
   border-radius: 999px;
@@ -158,16 +158,16 @@
   background: color-mix(in srgb, var(--hz-foreground) 7%, transparent);
   color: var(--hz-muted);
 }
-#pane-agents .hz-pill-ok {
+#pane-sessions .hz-pill-ok {
   background: color-mix(in srgb, var(--hz-green) 14%, transparent);
   color: var(--hz-green);
 }
-#pane-agents .hz-pill-bad {
+#pane-sessions .hz-pill-bad {
   background: color-mix(in srgb, var(--hz-red) 12%, transparent);
   color: var(--hz-red);
 }
 
-#pane-agents .hz-note {
+#pane-sessions .hz-note {
   margin: 0;
   color: var(--hz-muted);
   font-size: 0.8rem;
@@ -176,14 +176,14 @@
   flex-wrap: wrap;
   align-items: baseline;
 }
-#pane-agents .hz-note-error {
+#pane-sessions .hz-note-error {
   color: var(--hz-red);
 }
-#pane-agents .hz-note-sub {
+#pane-sessions .hz-note-sub {
   font-size: 0.72rem;
 }
 
-#pane-agents .hz-token {
+#pane-sessions .hz-token {
   font-family: var(--hz-font-mono, ui-monospace, monospace);
   font-size: 0.75rem;
   background: var(--hz-secondary);
@@ -192,18 +192,18 @@
   padding: 0.1875rem 0.4375rem;
   user-select: all;
 }
-#pane-agents .hz-token-row {
+#pane-sessions .hz-token-row {
   display: flex;
   gap: 0.5rem;
   align-items: center;
   flex-wrap: wrap;
 }
-#pane-agents .hz-qr-row {
+#pane-sessions .hz-qr-row {
   display: flex;
   gap: 0.75rem;
   align-items: center;
 }
-#pane-agents .hz-qr {
+#pane-sessions .hz-qr {
   width: 8.5rem;
   height: 8.5rem;
   background: #ffffff;
@@ -212,45 +212,45 @@
   image-rendering: pixelated;
 }
 
-#pane-agents .hz-status {
+#pane-sessions .hz-status {
   display: flex;
   gap: 0.75rem;
   flex-wrap: wrap;
   align-items: baseline;
   font-size: 0.8rem;
 }
-#pane-agents .hz-status-item {
+#pane-sessions .hz-status-item {
   color: var(--hz-muted);
 }
 
-#pane-agents .hz-msgs {
+#pane-sessions .hz-msgs {
   display: grid;
   gap: 0.375rem;
   border-left: 2px solid var(--hz-stroke-secondary);
   padding-left: 0.625rem;
 }
-#pane-agents .hz-msg {
+#pane-sessions .hz-msg {
   display: grid;
   grid-template-columns: 4.5rem 1fr;
   gap: 0.5rem;
   font-size: 0.78rem;
 }
-#pane-agents .hz-msg-role {
+#pane-sessions .hz-msg-role {
   font-weight: 650;
   font-size: 0.68rem;
   padding-top: 0.125rem;
   color: var(--hz-muted);
 }
-#pane-agents .hz-msg-user .hz-msg-role {
+#pane-sessions .hz-msg-user .hz-msg-role {
   color: var(--hz-primary);
 }
-#pane-agents .hz-msg-assistant .hz-msg-role {
+#pane-sessions .hz-msg-assistant .hz-msg-role {
   color: var(--hz-green);
 }
-#pane-agents .hz-msg-tool .hz-msg-role {
+#pane-sessions .hz-msg-tool .hz-msg-role {
   color: var(--hz-cyan);
 }
-#pane-agents .hz-msg-text {
+#pane-sessions .hz-msg-text {
   white-space: pre-wrap;
   overflow: hidden;
   display: -webkit-box;
@@ -258,38 +258,38 @@
   -webkit-box-orient: vertical;
 }
 
-#pane-agents .hz-runs {
+#pane-sessions .hz-runs {
   display: grid;
   gap: 0.25rem;
 }
-#pane-agents .hz-run {
+#pane-sessions .hz-run {
   display: flex;
   gap: 0.5rem;
   align-items: baseline;
   font-size: 0.75rem;
   color: var(--hz-muted);
 }
-#pane-agents .hz-run-at {
+#pane-sessions .hz-run-at {
   font-family: var(--hz-font-mono, ui-monospace, monospace);
   white-space: nowrap;
 }
-#pane-agents .hz-run-detail {
+#pane-sessions .hz-run-detail {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-#pane-agents .hz-picker-row {
+#pane-sessions .hz-picker-row {
   display: flex;
 }
-#pane-agents .hz-picker {
+#pane-sessions .hz-picker {
   display: flex;
   gap: 0.5rem;
   align-items: center;
   font-size: 0.78rem;
   color: var(--hz-muted);
 }
-#pane-agents .hz-picker select {
+#pane-sessions .hz-picker select {
   font: inherit;
   color: var(--hz-foreground);
   background: var(--hz-card);
@@ -298,7 +298,7 @@
   padding: 0.25rem 0.5rem;
 }
 
-#pane-agents .hz-lan-head {
+#pane-sessions .hz-lan-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -306,7 +306,7 @@
 }
 
 /* A soft warning line (profiles the CLI could not read while merging). */
-#pane-agents .hz-warn {
+#pane-sessions .hz-warn {
   color: var(--hz-yellow);
   font-size: 0.78rem;
   padding: 0.15rem 0.1rem;
@@ -314,25 +314,25 @@
 
 /* ── Text chat composer ─────────────────────────────────────────────── */
 
-#pane-agents .hz-detail {
+#pane-sessions .hz-detail {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
 }
 
-#pane-agents .hz-composer-dock {
+#pane-sessions .hz-composer-dock {
   display: flex;
   flex-direction: column;
   gap: 0.375rem;
   margin-top: 0.25rem;
 }
 
-#pane-agents .hz-modes {
+#pane-sessions .hz-modes {
   display: flex;
   gap: 0.375rem;
 }
 
-#pane-agents .hz-mode-btn {
+#pane-sessions .hz-mode-btn {
   padding: 0.25rem 0.625rem;
   border: 1px solid var(--hz-stroke-secondary);
   border-radius: var(--hz-radius-md);
@@ -342,18 +342,18 @@
   cursor: pointer;
 }
 
-#pane-agents .hz-mode-btn-on {
+#pane-sessions .hz-mode-btn-on {
   border-color: var(--hz-primary);
   color: var(--hz-foreground);
 }
 
-#pane-agents .hz-composer {
+#pane-sessions .hz-composer {
   display: flex;
   gap: 0.5rem;
   align-items: stretch;
 }
 
-#pane-agents .hz-composer-input {
+#pane-sessions .hz-composer-input {
   flex: 1;
   min-width: 0;
   padding: 0.5rem 0.75rem;
@@ -364,27 +364,27 @@
   font-size: 0.875rem;
 }
 
-#pane-agents .hz-composer-input::placeholder {
+#pane-sessions .hz-composer-input::placeholder {
   color: var(--hz-muted);
 }
 
-#pane-agents .hz-composer-input:focus {
+#pane-sessions .hz-composer-input:focus {
   outline: none;
   border-color: var(--hz-primary);
 }
 
-#pane-agents .hz-composer-input:disabled,
-#pane-agents .hz-composer-send:disabled {
+#pane-sessions .hz-composer-input:disabled,
+#pane-sessions .hz-composer-send:disabled {
   opacity: 0.55;
 }
 
-#pane-agents .hz-composer-send {
+#pane-sessions .hz-composer-send {
   flex-shrink: 0;
 }
 
 /* ── t3code-style shell: thread sidebar / conversation / details ─────── */
 
-#pane-agents .hz-shell {
+#pane-sessions .hz-shell {
   display: grid;
   grid-template-columns: 15rem minmax(0, 1fr) 17.5rem;
   gap: 0.75rem;
@@ -392,7 +392,7 @@
   min-width: 0;
 }
 
-#pane-agents .hz-side {
+#pane-sessions .hz-side {
   display: grid;
   gap: 0.5rem;
   align-content: start;
@@ -404,7 +404,7 @@
   padding: 0.75rem;
 }
 
-#pane-agents .hz-new-btn {
+#pane-sessions .hz-new-btn {
   width: 100%;
   padding: 0.5rem 0.625rem;
   border: 1px solid var(--hz-primary);
@@ -417,7 +417,7 @@
   cursor: pointer;
 }
 
-#pane-agents .hz-search {
+#pane-sessions .hz-search {
   width: 100%;
   padding: 0.375rem 0.625rem;
   border: 1px solid var(--hz-stroke-secondary);
@@ -428,20 +428,20 @@
   font-size: 0.8rem;
 }
 
-#pane-agents .hz-picker-label {
+#pane-sessions .hz-picker-label {
   font-size: 0.72rem;
   color: var(--hz-muted);
   white-space: nowrap;
 }
 
-#pane-agents .hz-threads {
+#pane-sessions .hz-threads {
   display: grid;
   gap: 0.125rem;
   max-height: 56vh;
   overflow-y: auto;
 }
 
-#pane-agents .hz-thread {
+#pane-sessions .hz-thread {
   display: grid;
   gap: 0.125rem;
   width: 100%;
@@ -455,21 +455,21 @@
   border-radius: var(--hz-radius-sm);
   cursor: pointer;
 }
-#pane-agents .hz-thread:hover {
+#pane-sessions .hz-thread:hover {
   background: var(--hz-row-hover);
 }
-#pane-agents .hz-thread-on {
+#pane-sessions .hz-thread-on {
   background: var(--hz-accent-soft);
   border-color: var(--hz-stroke-secondary);
 }
-#pane-agents .hz-thread-title {
+#pane-sessions .hz-thread-title {
   font-size: 0.83rem;
   font-weight: 550;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-#pane-agents .hz-thread-meta {
+#pane-sessions .hz-thread-meta {
   font-size: 0.7rem;
   color: var(--hz-muted);
   overflow: hidden;
@@ -477,13 +477,13 @@
   white-space: nowrap;
 }
 
-#pane-agents .hz-main {
+#pane-sessions .hz-main {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
   min-width: 0;
 }
-#pane-agents .hz-thread-head {
+#pane-sessions .hz-thread-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -491,7 +491,7 @@
   flex-wrap: wrap;
 }
 
-#pane-agents .hz-transcript {
+#pane-sessions .hz-transcript {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
@@ -500,7 +500,7 @@
   padding: 0.25rem;
 }
 
-#pane-agents .hz-bubble {
+#pane-sessions .hz-bubble {
   max-width: 85%;
   display: flex;
   gap: 0.375rem;
@@ -510,23 +510,23 @@
   font-size: 0.83rem;
   line-height: 1.45;
 }
-#pane-agents .hz-bubble-user {
+#pane-sessions .hz-bubble-user {
   align-self: flex-end;
   background: var(--hz-secondary);
   border: 1px solid color-mix(in srgb, var(--hz-primary) 25%, transparent);
 }
-#pane-agents .hz-bubble-assistant {
+#pane-sessions .hz-bubble-assistant {
   align-self: flex-start;
   background: var(--hz-card);
   border: 1px solid var(--hz-stroke-nous);
   box-shadow: var(--hz-shadow-nous);
 }
-#pane-agents .hz-bubble-text {
+#pane-sessions .hz-bubble-text {
   white-space: pre-wrap;
   word-break: break-word;
   min-width: 0;
 }
-#pane-agents .hz-bubble-speak {
+#pane-sessions .hz-bubble-speak {
   border: 0;
   background: transparent;
   cursor: pointer;
@@ -535,15 +535,15 @@
   opacity: 0.55;
   flex-shrink: 0;
 }
-#pane-agents .hz-bubble-speak:hover {
+#pane-sessions .hz-bubble-speak:hover {
   opacity: 1;
 }
 
-#pane-agents .hz-chat-notes {
+#pane-sessions .hz-chat-notes {
   display: grid;
   gap: 0.25rem;
 }
-#pane-agents .hz-welcome {
+#pane-sessions .hz-welcome {
   display: grid;
   gap: 0.5rem;
   justify-items: start;
@@ -554,40 +554,40 @@
   box-shadow: var(--hz-shadow-nous);
 }
 
-#pane-agents .hz-details {
+#pane-sessions .hz-details {
   display: grid;
   gap: 0.75rem;
   align-content: start;
   min-width: 0;
 }
-#pane-agents .hz-card > summary {
+#pane-sessions .hz-card > summary {
   cursor: pointer;
   font-size: 0.85rem;
   font-weight: 600;
 }
-#pane-agents .hz-btn-primary {
+#pane-sessions .hz-btn-primary {
   border-color: var(--hz-primary);
   color: var(--hz-primary);
 }
 
 /* Composer dock: the mode row (permission mode, run target) over the input row. */
-#pane-agents .hz-mode-row {
+#pane-sessions .hz-mode-row {
   display: flex;
   gap: 0.5rem;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
 }
-#pane-agents .hz-perm {
+#pane-sessions .hz-perm {
   display: flex;
   gap: 0.375rem;
   align-items: center;
 }
-#pane-agents .hz-perm-label {
+#pane-sessions .hz-perm-label {
   font-size: 0.72rem;
   color: var(--hz-muted);
 }
-#pane-agents .hz-perm-select {
+#pane-sessions .hz-perm-select {
   font: inherit;
   font-size: 0.75rem;
   color: var(--hz-foreground);
@@ -596,7 +596,7 @@
   border-radius: var(--hz-radius-sm);
   padding: 0.1875rem 0.375rem;
 }
-#pane-agents .hz-input {
+#pane-sessions .hz-input {
   flex: 1;
   min-width: 0;
   padding: 0.5rem 0.75rem;
@@ -608,17 +608,17 @@
   font-size: 0.85rem;
   resize: vertical;
 }
-#pane-agents .hz-input::placeholder {
+#pane-sessions .hz-input::placeholder {
   color: var(--hz-muted);
 }
-#pane-agents .hz-input:focus {
+#pane-sessions .hz-input:focus {
   outline: none;
   border-color: var(--hz-primary);
 }
-#pane-agents .hz-input:disabled {
+#pane-sessions .hz-input:disabled {
   opacity: 0.55;
 }
-#pane-agents .hz-mic-btn {
+#pane-sessions .hz-mic-btn {
   flex-shrink: 0;
   width: 2.5rem;
   border: 1px solid var(--hz-stroke-secondary);
@@ -627,7 +627,7 @@
   cursor: pointer;
   font-size: 1rem;
 }
-#pane-agents .hz-mic-on {
+#pane-sessions .hz-mic-on {
   border-color: var(--hz-red);
   background: color-mix(in srgb, var(--hz-red) 10%, #ffffff);
   animation: hz-pulse 1.2s ease-in-out infinite;
@@ -641,7 +641,7 @@
     opacity: 0.55;
   }
 }
-#pane-agents .hz-send-btn {
+#pane-sessions .hz-send-btn {
   flex-shrink: 0;
   padding: 0.5rem 1rem;
   border: 1px solid var(--hz-primary);
@@ -653,24 +653,24 @@
   font-weight: 600;
   cursor: pointer;
 }
-#pane-agents .hz-send-btn:disabled {
+#pane-sessions .hz-send-btn:disabled {
   opacity: 0.55;
   cursor: default;
 }
 
 /* Git workspace card. */
-#pane-agents .hz-git {
+#pane-sessions .hz-git {
   display: grid;
   gap: 0.5rem;
   font-size: 0.8rem;
 }
-#pane-agents .hz-git-branch {
+#pane-sessions .hz-git-branch {
   display: flex;
   gap: 0.375rem;
   align-items: center;
   flex-wrap: wrap;
 }
-#pane-agents .hz-git-files {
+#pane-sessions .hz-git-files {
   margin: 0;
   padding-left: 1.125rem;
   display: grid;
@@ -679,19 +679,19 @@
   color: var(--hz-muted);
   font-family: var(--hz-font-mono, ui-monospace, monospace);
 }
-#pane-agents .hz-git-actions,
-#pane-agents .hz-git-commit {
+#pane-sessions .hz-git-actions,
+#pane-sessions .hz-git-commit {
   display: flex;
   gap: 0.375rem;
   flex-wrap: wrap;
   align-items: center;
 }
-#pane-agents .hz-git-commit .hz-input {
+#pane-sessions .hz-git-commit .hz-input {
   flex: 1;
   min-width: 8rem;
   resize: none;
 }
-#pane-agents .hz-git-confirm {
+#pane-sessions .hz-git-confirm {
   display: flex;
   flex-wrap: wrap;
   gap: 0.375rem;
@@ -701,10 +701,10 @@
   border-radius: var(--hz-radius-sm);
   background: color-mix(in srgb, var(--hz-yellow) 7%, transparent);
 }
-#pane-agents .hz-git-confirm .hz-note {
+#pane-sessions .hz-git-confirm .hz-note {
   flex-basis: 100%;
 }
-#pane-agents .hz-diff {
+#pane-sessions .hz-diff {
   margin: 0;
   padding: 0.5rem;
   background: var(--hz-chrome);
@@ -718,19 +718,19 @@
   overflow: auto;
 }
 
-#pane-agents .hz-pill-warn {
+#pane-sessions .hz-pill-warn {
   background: color-mix(in srgb, var(--hz-yellow) 14%, transparent);
   color: var(--hz-yellow);
 }
 
 /* The provider rail: one pill per agent provider, presence dot inside, the picked one filled. */
-#pane-agents .hz-rail {
+#pane-sessions .hz-rail {
   display: flex;
   flex-wrap: wrap;
   gap: 0.375rem;
   padding: 0 0 0.625rem;
 }
-#pane-agents .hz-rail-pill {
+#pane-sessions .hz-rail-pill {
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
@@ -743,31 +743,31 @@
   font-weight: 600;
   cursor: pointer;
 }
-#pane-agents .hz-rail-pill:hover {
+#pane-sessions .hz-rail-pill:hover {
   border-color: color-mix(in srgb, var(--hz-foreground) 24%, transparent);
 }
-#pane-agents .hz-rail-on {
+#pane-sessions .hz-rail-on {
   background: color-mix(in srgb, var(--hz-primary) 10%, var(--hz-card));
   border-color: color-mix(in srgb, var(--hz-primary) 35%, transparent);
   color: var(--hz-foreground);
 }
-#pane-agents .hz-rail-ver {
+#pane-sessions .hz-rail-ver {
   font-weight: 400;
   font-size: 0.65rem;
   color: var(--hz-muted);
 }
-#pane-agents .hz-dot {
+#pane-sessions .hz-dot {
   width: 0.5rem;
   height: 0.5rem;
   border-radius: 999px;
   background: color-mix(in srgb, var(--hz-foreground) 18%, transparent);
 }
-#pane-agents .hz-dot-on {
+#pane-sessions .hz-dot-on {
   background: var(--hz-green);
 }
 
 /* A failed view: the typed error plus its Retry, stacked in the frame's place. */
-#pane-agents .hz-frame-error {
+#pane-sessions .hz-frame-error {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -776,17 +776,17 @@
 
 /* Narrow windows: the details wrap below the two columns, then the sidebar stacks too. */
 @media (max-width: 1150px) {
-  #pane-agents .hz-shell {
+  #pane-sessions .hz-shell {
     grid-template-columns: 13rem minmax(0, 1fr);
   }
-  #pane-agents .hz-details {
+  #pane-sessions .hz-details {
     grid-column: 1 / -1;
     grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
     align-items: start;
   }
 }
 @media (max-width: 760px) {
-  #pane-agents .hz-shell {
+  #pane-sessions .hz-shell {
     grid-template-columns: minmax(0, 1fr);
   }
 }

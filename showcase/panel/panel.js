@@ -3274,8 +3274,8 @@
     speaking: speakingPage,
     listening: listeningPage,
     shortcuts: shortcutsPage,
-    general: generalPage,
-    agents: () => window.AgentsConsole?.page() ?? [],
+    settings: generalPage,
+    sessions: () => window.AgentsConsole?.page() ?? [],
     whatsnew: whatsNewPage,
   };
   // focusKey: what to focus after (a data-k, or an element id); otherwise whatever had focus keeps it.
@@ -3378,7 +3378,9 @@
       ui.tabs.abilities = name;
       name = 'abilities';
     }
-    if (!PANES[name]) name = name === 'settings' ? 'model' : 'home';
+    // Retired page names still arrive (sidecar state, ?tab= URLs): map them to the new page.
+    const RENAMED_TABS = { agents: 'sessions', general: 'settings' };
+    if (!PANES[name]) name = RENAMED_TABS[name] ?? 'home';
     const changed = name !== tab;
     if (!changed && !focus) return;
     tab = name;

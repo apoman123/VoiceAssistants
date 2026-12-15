@@ -217,7 +217,7 @@ window.AgentsConsole = (() => {
 
   /** Redraws the pane directly when it is the visible one (panel re-renders go through page()). */
   const renderPane = () => {
-    const pane = document.getElementById('pane-agents');
+    const pane = document.getElementById('pane-sessions');
     if (!pane || pane.hidden) return;
     pane.replaceChildren(...page());
   };
@@ -396,7 +396,7 @@ window.AgentsConsole = (() => {
           threadQuery = ev.target.value;
           renderPane();
           // The list was just rebuilt: put the caret back where the user left it.
-          const again = document.querySelector('#pane-agents .hz-search');
+          const again = document.querySelector('#pane-sessions .hz-search');
           if (again) {
             again.focus();
             again.setSelectionRange(again.value.length, again.value.length);
@@ -717,7 +717,7 @@ window.AgentsConsole = (() => {
       el(
         'div',
         { class: 'hz-welcome' },
-        el('h3', { class: 'hz-card-title', text: 'Agents console' }),
+        el('h3', { class: 'hz-card-title', text: 'Sessions' }),
         el('p', {
           class: 'hz-note',
           text: caps
@@ -1205,12 +1205,12 @@ window.AgentsConsole = (() => {
    * Builds the whole Agents page. The panel calls this from its PANES registry on every render;
    * the module's own cache is what makes the data survive those re-renders.
    *
-   * Returns: an array of top-level elements for #pane-agents.
+   * Returns: an array of top-level elements for #pane-sessions.
    */
   const page = () => {
     if (!TAURI) {
       return [
-        el('h2', { class: 'hz-title', text: 'Agents' }),
+        el('h2', { class: 'hz-title', text: 'Sessions' }),
         el('p', {
           class: 'hz-note',
           text: 'Open the VoiceAssistants app to see your agents — the browser preview has no sidecar.',
@@ -1240,7 +1240,7 @@ window.AgentsConsole = (() => {
       el(
         'div',
         { class: 'hz-head' },
-        el('h2', { class: 'hz-title', text: 'Agents' }),
+        el('h2', { class: 'hz-title', text: 'Sessions' }),
         el('span', {
           class: 'hz-sub',
           text: 'The Hermes agent behind one console — talk by voice or text',

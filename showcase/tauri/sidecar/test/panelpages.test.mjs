@@ -60,12 +60,15 @@ const man = aboutJarvis({
 assert.ok(!/and About \(|in About/.test(man), 'the manual has no About page');
 assert.ok(!/Second brain/.test(man), 'the manual has no Second brain page');
 
-// A request for a page that's gone (an old 'about') falls back to Home instead of throwing: run show()'s guard.
-const guard = js.match(/if \(!PANES\[name\]\) name = [^;]+;/)[0];
+// A request for a page that's gone (an old 'about') falls back to Home instead of throwing, and a
+// retired name (agents, general) opens the page it became: run show()'s guard.
+const guard = js.match(/const RENAMED_TABS = \{[^}]+\};\s*if \(!PANES\[name\]\) name = [^;]+;/)[0];
 const show = vm.runInNewContext(`(name) => { ${guard} return name; }`, {
   PANES: Object.fromEntries(PANES.map((k) => [k, 1])),
 });
 assert.equal(show('about'), 'home');
-assert.equal(show('settings'), 'model');
+assert.equal(show('agents'), 'sessions', 'the retired agents name opens Sessions');
+assert.equal(show('general'), 'settings', 'the retired general name opens Settings');
+assert.equal(show('settings'), 'settings', 'settings is a page now, not a redirect to model');
 assert.equal(show('secondbrain'), 'home', 'a request for the removed page falls back to Home');
 console.log('panel pages tests: passed');
