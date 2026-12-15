@@ -68,7 +68,9 @@ From the user (2026-12-14), across three messages:
   browser at the desktop's `/m` route. **Not** a native app; **not** a full PWA (no
   manifest/service worker in `index.html`).
 - `mobileweb/index.html` (62 lines): 5 tabs — Agents (providers), Sessions, Profiles,
-  Cron, Status. `mobileweb/app.js` (1618 lines) render functions: `renderSessions` :307,
+  Cron, Status. *(Planning-time snapshot — since redesigned: the tabs are now Sessions · Profiles
+  · Cron · Status · More, Sessions is the default, and the Agents tab is gone; see §7 "Sessions-first".)*
+  `mobileweb/app.js` (1618 lines) render functions: `renderSessions` :307,
   `renderSessionDetail` :432, `renderChat` :811, `renderProfiles` :912,
   `renderProfileDetail` :969, `renderCron` :1032, `renderCronDetail` :1093,
   `renderStatus` :1184, `renderProviders` :1264, `renderProviderDetail` :1320,
@@ -224,6 +226,15 @@ Mirrors the repo's existing culture (`sidecar/test/` via `npm test` + `test/run.
 Notation: `[ ]` = task. Each phase ends with its tests + a green CI run + push (M6/M7).
 "Verify" lines are the real-tool-output checkpoints.
 
+> **Sessions-first product update (after this plan was drafted).** The bottom nav is now
+> **Sessions · Profiles · Cron · Status · More**, with **Sessions as the default landing view** — the
+> old Agents (providers) tab is gone. The parity pages (Home, Memory, Model, Abilities, Settings,
+> What's-new) live behind the **More** hub. A chat lives inside a session (chat == session): sessions
+> have full CRUD — create from the Sessions list, **rename** and **delete** through inline WebView-safe
+> forms (no `window.prompt` / `window.confirm`) — and open into a voice + text conversation with the
+> active Hermes profile. This supersedes Phase 6.3 ("Home as default") and the original five-tab nav
+> (which led with Agents).
+
 ### Phase 0 — Toolchain & skeleton validation (de-risk the native path first)
 
 Goal: prove a Tauri 2 Mobile project builds to an installable `.apk` (and `.ipa` via CI)
@@ -338,7 +349,8 @@ Goal: every desktop page's data is reachable over the LAN API. Each endpoint: ha
 - [x] **6.1** `renderHome()`: Hermes agent card (gateway state, active profile/model,
   recent sessions) + quick links, mirroring `panel.js home()` :850 / `hermesHomeGroup()`.
 - [x] **6.2** `lib/api.js`: `hermesHome()`.
-- [ ] **6.3** Make Home the default landing view on mobile.
+- [x] **6.3** Make the **Sessions** list the default landing view on mobile *(superseded "Home as
+  default" — see the Sessions-first note in §7)*.
 - [x] **6.4** Tests. ~100%.
 - **Phase 6 verify:** Home matches the desktop Home card. **CI green + pushed.**
 
@@ -369,17 +381,20 @@ Goal: every desktop page's data is reachable over the LAN API. Each endpoint: ha
 
 ### Phase 9 — Native packaging hardening + SideStore flow
 
-- [ ] **9.1 Android signing:** CI debug keystore for test `.apk`s; a release keystore as a
-    CI secret for distribution `.apk`s (document how to generate/store it).
-- [ ] **9.2 iOS `.ipa` for SideStore:** confirm the CI `.ipa` exports in a form SideStore
-    can re-sign (ad-hoc/development export, not App-Store-only). Iterate the export method
-    against a real SideStore install (user-assisted).
-- [ ] **9.3 Release workflow:** on tag `v*`, build `.apk` + `.ipa`, attach to the GitHub
-    release; optionally publish an **AltStore source** (repo JSON) so SideStore can install
-    + auto-refresh.
+- [x] **9.1 Android signing:** the release workflow builds a debug-signed `.apk` (auto debug
+    keystore — installable for sideloading, no CI secrets needed). A release keystore as a CI
+    secret (for Play-Store-style distribution) is optional and intentionally not set up — not
+    needed for sideloading your own build.
+- [x] **9.2 iOS `.ipa` for SideStore:** confirmed the CI `.ipa` (`tauri ios build --no-sign`)
+    exports as an unsigned, re-signable arm64 bundle (not App-Store-only). The real-SideStore
+    install iteration is the 9.4 device walkthrough (user-assisted).
+- [x] **9.3 Release workflow:** `.github/workflows/mobile-release.yml` builds `.apk` + `.ipa` on a
+    `v*` tag (and a rolling `mobile-latest` pre-release on demand), attaches both to the GitHub
+    release, and publishes an **AltStore source** (`sidestore/hermes-source.json`, filled per
+    build) so SideStore can install + auto-refresh.
 - [ ] **9.4 User on-device walkthrough (the final system test):** install `.apk` on
     Android; install `.ipa` via SideStore on iOS; walk every page (Home/Memory/Model/
-    Abilities/Settings/Agents/Sessions/Profiles/Cron/Status/Whatsnew/Connect); confirm
+    Abilities/Settings/Sessions/Profiles/Cron/Status/Whatsnew/Connect); confirm
     parity with desktop minus mouse interactions.
 - **Phase 9 verify:** user confirms both apps install + work; SideStore re-sign/refresh
   documented. **CI green + pushed.**
