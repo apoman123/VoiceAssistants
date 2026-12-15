@@ -6374,6 +6374,47 @@ const lanConfig = {
     saveConfig();
     if (panelOpen) panel();
   },
+  // The General (Settings) page's read/write. readSettings mirrors panelState's derivations so the
+  // phone and the desktop never disagree; setSettings applies the phone-writable subset with the
+  // same functional side effects the desktop menu handlers use (minus their say()/menu() chatter).
+  readSettings: () => ({
+    sound: !!config.sound,
+    allowActions: !!config.allowActions,
+    skipAllow: !!config.skipAllow,
+    learnSkills: config.learnSkills !== false,
+    lite: !!config.lite,
+    notch: notchMode(),
+    notchReal: notchScreen,
+    gameMode: HANDS_OK ? config.gameSidebar !== false : null,
+    login: login.supported ? { on: login.on } : null,
+    sync: {
+      dir: config.syncDir || '',
+      at: syncInfo.at,
+      error: syncInfo.error,
+      paused: !!syncInfo.paused,
+    },
+  }),
+  setSettings: (patch = {}) => {
+    if (patch.sound != null) {
+      config.sound = !!patch.sound;
+      voiceConfig();
+    }
+    if (patch.allowActions != null) {
+      config.allowActions = !!patch.allowActions;
+      agents.setAllow(config.allowActions);
+    }
+    if (patch.skipAllow != null) config.skipAllow = !!patch.skipAllow;
+    if (patch.learnSkills != null) {
+      config.learnSkills = !!patch.learnSkills;
+      if (!config.learnSkills) dropLearn();
+    }
+    if (patch.lite != null) {
+      config.lite = !!patch.lite;
+      agentStale = true;
+    }
+    saveConfig();
+    if (panelOpen) panel();
+  },
 };
 const lanCtl = lanControl({
   dataDir: DATA_DIR,

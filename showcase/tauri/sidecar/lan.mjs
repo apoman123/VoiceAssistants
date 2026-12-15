@@ -48,6 +48,8 @@ const AGENT_ROUTE_RE =
   /^\/api\/agents\/([^/]+)(?:\/(sessions|cron|skills|artifacts|status|profiles|chat|mcps|connectors))(?:\/([^/]+))?$/;
 /** The provider chat write route: /api/agents/<id>/chat (the agents API's only write path). */
 const AGENT_CHAT_RE = /^\/api\/agents\/([^/]+)\/chat$/;
+/** The General (Settings) page's phone-writable settings; any other key is a 400. */
+const SETTINGS_KEYS = new Set(['sound', 'allowActions', 'skipAllow', 'learnSkills', 'lite']);
 /** ProviderError code → HTTP status at the LAN edge. */
 const PROVIDER_ERROR_STATUS = {
   bad_request: 400,
@@ -510,6 +512,25 @@ export function startLanServer(opts = {}) {
         }
         return sendJson(req, res, 200, { updates });
       }
+      // The General (Settings) page: read the desktop's settings, or write the phone-writable
+      // subset. Validation lives here so a typo'd key is a 400, not a silent no-op.
+      if (pathname === '/api/settings') {
+        if (!lanConfig)
+          return sendError(req, res, 501, 'unsupported', 'Settings control is unavailable.');
+        if (req.method === 'POST') {
+          const body = await readJsonBody(req);
+          if (body == null || typeof body !== 'object' || Array.isArray(body))
+            return sendError(req, res, 400, 'bad_request', 'A JSON object is required.');
+          for (const [key, value] of Object.entries(body)) {
+            if (!SETTINGS_KEYS.has(key))
+              return sendError(req, res, 400, 'bad_request', `Unknown setting "${key}".`);
+            if (typeof value !== 'boolean')
+              return sendError(req, res, 400, 'bad_request', `"${key}" must be a boolean.`);
+          }
+          lanConfig.setSettings(body);
+        }
+        return sendJson(req, res, 200, lanConfig.readSettings());
+      }
       // The provider-scoped agent API: /api/agents/providers and /api/agents/<id>/<view>[/<arg>].
       if (pathname === '/api/agents/providers')
         return sendJson(req, res, 200, { providers: await listProviders(agentsOpts()) });
@@ -603,7 +624,8 @@ export function startLanServer(opts = {}) {
           isExecWrite ||
           AGENT_CHAT_RE.test(pathname) ||
           pathname === '/api/backend/profile' ||
-          pathname === '/api/backend/model')
+          pathname === '/api/backend/model' ||
+          pathname === '/api/settings')
       )
     ) {
       return sendError(req, res, 405, 'method_not_allowed');

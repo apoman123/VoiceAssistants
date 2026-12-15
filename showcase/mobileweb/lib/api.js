@@ -236,6 +236,10 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
     modelCatalog: () => request('/model/catalog'),
     /** The What's new change log ({ updates: [{ version, date, items }] }). */
     whatsnew: () => request('/whatsnew'),
+    /** The General (Settings) page: the desktop's current settings. */
+    settings: () => request('/settings'),
+    /** Write the phone-writable settings subset (sound/allowActions/skipAllow/learnSkills/lite). */
+    setSettings: (patch) => request('/settings', { method: 'POST', payload: patch }),
     profiles: () => request('/hermes/profiles'),
     profile: (name) => request(`/hermes/profiles/${encodeURIComponent(String(name))}`),
     sessions: ({ limit, source, profile } = {}) => {
