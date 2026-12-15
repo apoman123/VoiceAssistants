@@ -4974,12 +4974,13 @@ function panelState() {
     fishModel: config.fishModel,
     fishModels: FISH_CHOICES,
     fishFree: tts().id === 'fish' && speech.on && speech.model.endsWith('-free'),
+    fishClonedVoice: config.fishClonedVoice,
     geminiVoice: geminiVoice(),
     geminiVoices: GEMINI_VOICES,
     geminiShared: ttsKeys.gemini === 'shared',
     geminiModel: config.geminiModel,
     geminiModels: GEMINI_CHOICES,
-    studio: tts().local ? studioState() : null,
+    studio: studioState(),
     voice: VOICE_OK
       ? {
           on: !!config.voice,
@@ -5650,7 +5651,13 @@ async function onMenu(id, via) {
   else if (id.startsWith('tts:')) setTts(id.slice(4));
   else if (id.startsWith('geminivoice:')) setGeminiVoice(id.slice(12));
   else if (id.startsWith('studiovoice:')) setStudioVoice(id.slice(12));
-  else if (id.startsWith('speechvolume:')) {
+  else if (id.startsWith('voicepick:')) {
+    // voicepick:<provider>[:<voiceId>] — switch provider and voice atomically for the unified picker.
+    const [, prov, voiceId] = id.split(':');
+    await setTts(prov);
+    if (prov === 'gemini' && voiceId) setGeminiVoice(voiceId);
+    else if (prov === 'voicestudio' && voiceId) setStudioVoice(voiceId);
+  } else if (id.startsWith('speechvolume:')) {
     config.speechVolume = Math.max(0, Math.min(100, Math.round(Number(id.slice(13)) || 0)));
     saveConfig();
     menu();
@@ -6177,7 +6184,7 @@ function obState() {
     geminiVoices: GEMINI_VOICES,
     geminiShared: ttsKeys.gemini === 'shared',
     liveVoice: liveVoiceOf(config, geminiVoice()), // the voice a Live call speaks in (the reply step in Live picks it)
-    studio: tts().local ? studioState() : null,
+    studio: studioState(),
     // The "Your second brain" step: the one saved (its root, or null) and where the default one goes.
     brain: {
       root: migrateBrain(config.secondBrain)?.root || null,
@@ -6486,7 +6493,7 @@ const lanConfig = {
       config.studioSpeak === 'full' || config.studioSpeak === 'medium'
         ? config.studioSpeak
         : 'short',
-    studio: tts().local ? studioState() : null,
+    studio: studioState(),
     voice: VOICE_OK
       ? {
           on: !!config.voice,
