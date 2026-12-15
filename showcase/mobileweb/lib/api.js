@@ -5,6 +5,17 @@
 // - extractTokenFromHash is PURE (no DOM) so it can be unit-tested in node.
 
 export const TOKEN_STORAGE_KEY = 'hermes.mobile.token';
+export const DESKTOP_URL_STORAGE_KEY = 'hermes.mobile.desktopUrl';
+
+/** Read the stored desktop URL (null when unset or blank). Pure given a store; never throws. */
+export function readDesktopUrl(store) {
+  try {
+    const v = store.getItem(DESKTOP_URL_STORAGE_KEY);
+    return v == null || String(v).trim() === '' ? null : String(v).trim();
+  } catch {
+    return null;
+  }
+}
 
 /**
  * PURE: pull a pairing token out of a location hash and return what remains.
@@ -79,9 +90,18 @@ export function defaultStorage() {
 export function createApi({ fetchImpl = null, storage = null, base = null, origin = null } = {}) {
   const doFetch = fetchImpl ?? ((...args) => globalThis.fetch(...args));
   const store = storage ?? defaultStorage();
-  const apiBase =
-    base ??
-    `${origin ?? (typeof location !== 'undefined' ? location.origin : 'http://localhost')}/api`;
+  // An explicit `base` (tests, alternate mounts) pins the API root. Otherwise the base is
+  // resolved per request from the stored desktop URL — the native app's Connect screen sets
+  // it — falling back to the page origin (the LAN web app is served same-origin by desktop).
+  const pinnedBase = base != null ? String(base).replace(/\/+$/, '') : null;
+  const fallbackOrigin =
+    origin ?? (typeof location !== 'undefined' ? location.origin : 'http://localhost');
+  const resolveBase = () => {
+    if (pinnedBase != null) return pinnedBase;
+    const stored = readDesktopUrl(store);
+    if (stored != null) return `${stored.replace(/\/+$/, '')}/api`;
+    return `${fallbackOrigin.replace(/\/+$/, '')}/api`;
+  };
 
   function getToken() {
     try {
@@ -101,6 +121,22 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
     }
   }
 
+  /** The stored desktop URL the API targets (null = same-origin / not connected yet). */
+  function getDesktopUrl() {
+    return readDesktopUrl(store);
+  }
+
+  /** Persist (or clear with null/'') the desktop URL; subsequent requests target it. */
+  function setDesktopUrl(url) {
+    try {
+      const v = url == null ? '' : String(url).trim();
+      if (v === '') store.removeItem(DESKTOP_URL_STORAGE_KEY);
+      else store.setItem(DESKTOP_URL_STORAGE_KEY, v);
+    } catch {
+      /* storage unavailable: the URL simply won't persist */
+    }
+  }
+
   /**
    * Request json (GET by default; the chat route POSTs a JSON body). Resolves with the parsed
    * body on 2xx.
@@ -111,7 +147,7 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
    *   - 2xx with unparseable body                       -> 'bad_response'
    */
   async function request(path, { method = 'GET', payload = null, signal } = {}) {
-    const url = `${apiBase}${path.startsWith('/') ? path : `/${path}`}`;
+    const url = `${resolveBase()}${path.startsWith('/') ? path : `/${path}`}`;
     const headers = { Accept: 'application/json' };
     const token = getToken();
     if (token != null) headers.Authorization = `Bearer ${token}`;
@@ -179,6 +215,8 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
   return {
     getToken,
     setToken,
+    getDesktopUrl,
+    setDesktopUrl,
     status: () => request('/status'),
     profiles: () => request('/hermes/profiles'),
     profile: (name) => request(`/hermes/profiles/${encodeURIComponent(String(name))}`),
@@ -246,4 +284,32 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
         payload: { text, sessionId, execMode, profile },
       }),
   };
+}
+
+/**
+ * Validate a candidate desktop address + pairing token without persisting them: a throwaway
+ * client pinned to the candidate fetches /api/status. Rejects with a typed { code, message }
+ * on a blank address (bad_url), an unreachable host (network), a rejected token (the server's
+ * own code, e.g. unauthorized), or a reply that is not the desktop server (bad_shape). Resolves
+ * with the status body on success. `fetchImpl` is injectable for tests.
+ */
+export async function validateConnection({ url, token, fetchImpl = null } = {}) {
+  const clean = String(url ?? '').trim().replace(/\/+$/, '');
+  if (clean === '') {
+    const e = new Error('Enter the desktop address, for example http://192.168.1.50:8742.');
+    e.code = 'bad_url';
+    throw e;
+  }
+  const tempStore = {
+    getItem: (k) => (k === TOKEN_STORAGE_KEY && token ? String(token) : null),
+    setItem: () => {},
+    removeItem: () => {},
+  };
+  const body = await createApi({ base: `${clean}/api`, storage: tempStore, fetchImpl }).status();
+  if (body == null || typeof body !== 'object') {
+    const e = new Error('That address did not answer like the Hermes desktop server.');
+    e.code = 'bad_shape';
+    throw e;
+  }
+  return body;
 }

@@ -2,7 +2,7 @@
 // Hash routing (#/sessions #/profiles #/cron #/status) renders the four console views over the
 // desktop LAN API; the pairing token travels in the URL fragment and is absorbed on load.
 
-import { createApi, extractTokenFromHash } from './lib/api.js';
+import { createApi, extractTokenFromHash, validateConnection } from './lib/api.js';
 import { relativeTime, formatSchedule, truncate } from './lib/format.js';
 import { extractPhoneRunBlocks, formatExecFeedback, runPhoneSandbox } from './lib/phoneexec.js';
 import { createNotifier } from './lib/notify.js';
@@ -122,6 +122,8 @@ const state = {
   voice: { listening: false, error: null },
   // Transient note while the phone runs the agent's snippets ({ key, text } | null).
   execNote: null,
+  // Connect view (native pairing): the form's in-progress values + validation phase.
+  connect: { url: '', token: '', phase: 'idle', error: null },
 };
 
 /** Monotonic render counter: a render commits only while its sequence is still the newest. */
@@ -199,6 +201,7 @@ const VIEW_TITLES = {
   cron: 'Cron',
   status: 'Status',
   chat: 'Chat',
+  connect: 'Connect',
 };
 
 /** Applies one reducer action to a view's state machine (lib/state.js). */
@@ -299,6 +302,97 @@ function kvRow(label, value) {
 /** Whether an error means the pairing token is missing or was rejected. */
 function isUnauthorized(err) {
   return err != null && (err.code === 'unauthorized' || err.status === 401);
+}
+
+// ── Connect view (native app pairing) ─────────────────────────────────
+
+/** The Connect button: validate, persist the desktop URL + token, then leave the Connect view. */
+async function doConnect(urlInput, tokenInput) {
+  state.connect.url = urlInput.value;
+  state.connect.token = tokenInput.value;
+  state.connect.phase = 'connecting';
+  state.connect.error = null;
+  render();
+  try {
+    await validateConnection({ url: state.connect.url, token: state.connect.token });
+    api.setDesktopUrl(state.connect.url);
+    if (String(state.connect.token).trim() !== '') api.setToken(state.connect.token);
+    state.connect.phase = 'idle';
+    window.location.hash = buildHash(DEFAULT_VIEW); // the hashchange listener renders the app
+  } catch (err) {
+    state.connect.phase = 'error';
+    state.connect.error = normalizeError(err);
+    render();
+  }
+}
+
+/**
+ * The Connect view (#/connect): the native app's pairing screen. Enter the desktop's LAN address
+ * and pairing token, validate them, and persist them so every later request targets that desktop.
+ * The LAN web app is served same-origin and never needs this screen, but the route stays
+ * reachable for re-pointing the app at a different desktop.
+ */
+async function renderConnect() {
+  const c = state.connect;
+  if (c.phase === 'connecting') return loadingBlock('Connecting…');
+  const urlInput = el('input', {
+    class: 'search-field',
+    type: 'url',
+    value: c.url || api.getDesktopUrl() || '',
+    placeholder: 'http://192.168.1.50:8742',
+    'aria-label': 'Desktop address',
+    autocomplete: 'off',
+    autocapitalize: 'off',
+    spellcheck: 'false',
+    oninput: (e) => {
+      c.url = e.target.value;
+    },
+  });
+  const tokenInput = el('input', {
+    class: 'search-field',
+    type: 'text',
+    value: c.token || api.getToken() || '',
+    placeholder: 'pairing token (empty on the desktop itself)',
+    'aria-label': 'Pairing token',
+    autocomplete: 'off',
+    oninput: (e) => {
+      c.token = e.target.value;
+    },
+  });
+  return el(
+    'div',
+    {},
+    el('div', { class: 'view-heading' }, el('h2', { text: 'Connect to your desktop' })),
+    el(
+      'div',
+      { class: 'group', style: 'padding: 0.875rem; display: grid; gap: 0.75rem' },
+      el(
+        'label',
+        { style: 'display: grid; gap: 0.25rem' },
+        el('span', { text: 'Desktop address' }),
+        urlInput,
+      ),
+      el(
+        'label',
+        { style: 'display: grid; gap: 0.25rem' },
+        el('span', { text: 'Pairing token' }),
+        tokenInput,
+      ),
+      el('button', {
+        class: 'state-action',
+        type: 'button',
+        text: 'Connect',
+        onclick: () => doConnect(urlInput, tokenInput),
+      }),
+    ),
+    c.phase === 'error' && c.error != null
+      ? errorBlock(c.error, () => doConnect(urlInput, tokenInput))
+      : null,
+    el('div', {
+      class: 'refresh-note',
+      text: 'On the desktop, Settings → General → "Allow phone connection" shows this address and token.',
+    }),
+  );
 }
 
 // ── Sessions view ─────────────────────────────────────────────────────
@@ -1480,6 +1574,7 @@ const RENDERERS = {
   cron: renderCron,
   status: renderStatus,
   chat: renderChat,
+  connect: renderConnect,
 };
 
 /** Renders the current hash route: title, tab highlight, then the view node (sequence-guarded). */
@@ -1545,7 +1640,28 @@ window.addEventListener('hashchange', () => {
   render();
 });
 
-render();
+/**
+ * Land on the Connect view when the app cannot tell that it is connected: no desktop URL is
+ * stored and the same-origin server (the LAN web app's case) does not answer. The native app's
+ * first run hits this and pairs; the LAN web app passes the probe and renders straight away.
+ */
+async function boot() {
+  if (parseHash(window.location.hash).view !== 'connect' && api.getDesktopUrl() == null) {
+    let reachable = false;
+    try {
+      await api.status();
+      reachable = true;
+    } catch {
+      reachable = false;
+    }
+    if (!reachable) {
+      window.location.hash = buildHash('connect');
+      return; // the hashchange listener renders Connect
+    }
+  }
+  render();
+}
+boot();
 
 // ── Phone-exec claim loop ─────────────────────────────────────────────
 

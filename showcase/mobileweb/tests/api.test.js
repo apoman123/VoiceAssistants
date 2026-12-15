@@ -2,7 +2,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { TOKEN_STORAGE_KEY, createApi, extractTokenFromHash } from '../lib/api.js';
+import {
+  DESKTOP_URL_STORAGE_KEY,
+  TOKEN_STORAGE_KEY,
+  createApi,
+  extractTokenFromHash,
+  readDesktopUrl,
+  validateConnection,
+} from '../lib/api.js';
 
 // ── Fixtures ──────────────────────────────────────────────────────────
 
@@ -377,5 +384,95 @@ test('exec relay failures keep the server error code', async () => {
       assert.equal(err.status, 409);
       return true;
     },
+  );
+});
+
+// ── Desktop URL storage + dynamic base (native app pairing) ───────────
+
+test('readDesktopUrl returns the stored URL, trimmed, null when unset or blank', () => {
+  const storage = fakeStorage();
+  assert.equal(readDesktopUrl(storage), null);
+  storage.setItem(DESKTOP_URL_STORAGE_KEY, '  http://192.168.1.50:8742  ');
+  assert.equal(readDesktopUrl(storage), 'http://192.168.1.50:8742');
+  storage.setItem(DESKTOP_URL_STORAGE_KEY, '   ');
+  assert.equal(readDesktopUrl(storage), null);
+});
+
+test('setDesktopUrl stores and trims via storage; getDesktopUrl reads it back', () => {
+  const fx = fixtureFetch(fakeRes(200, {}));
+  const { api, storage } = makeApi(fx);
+  api.setDesktopUrl('  http://192.168.1.50:8742  ');
+  assert.equal(storage.getItem(DESKTOP_URL_STORAGE_KEY), 'http://192.168.1.50:8742');
+  assert.equal(api.getDesktopUrl(), 'http://192.168.1.50:8742');
+  api.setDesktopUrl(null);
+  assert.equal(storage.getItem(DESKTOP_URL_STORAGE_KEY), null);
+  assert.equal(api.getDesktopUrl(), null);
+});
+
+test('the base resolves from the stored desktop URL when none is pinned', async () => {
+  const fx = fixtureFetch(fakeRes(200, {}));
+  const storage = fakeStorage();
+  const api = createApi({ fetchImpl: fx.fn, storage });
+  storage.setItem(DESKTOP_URL_STORAGE_KEY, 'http://192.168.1.50:8742');
+  await api.status();
+  assert.equal(fx.calls[0].url, 'http://192.168.1.50:8742/api/status');
+});
+
+test('a pinned base wins over the stored desktop URL, and trailing slashes trim', async () => {
+  const fx = fixtureFetch(fakeRes(200, {}), fakeRes(200, {}));
+  const storage = fakeStorage();
+  storage.setItem(DESKTOP_URL_STORAGE_KEY, 'http://stored.local:8742///');
+  const pinned = createApi({ fetchImpl: fx.fn, storage, base: 'http://pinned.local/api' });
+  await pinned.status();
+  assert.equal(fx.calls[0].url, 'http://pinned.local/api/status');
+  const dynamic = createApi({ fetchImpl: fx.fn, storage });
+  await dynamic.status();
+  assert.equal(fx.calls[1].url, 'http://stored.local:8742/api/status');
+});
+
+// ── validateConnection (Connect screen) ───────────────────────────────
+
+test('validateConnection rejects a blank address with bad_url and never fetches', async () => {
+  const fx = fixtureFetch(fakeRes(200, {}));
+  await assert.rejects(
+    () => validateConnection({ url: '   ', token: '', fetchImpl: fx.fn }),
+    (err) => err.code === 'bad_url',
+  );
+  assert.equal(fx.calls.length, 0);
+});
+
+test('validateConnection resolves with the status body and sends the token', async () => {
+  const fx = fixtureFetch(fakeRes(200, { ok: true, version: '0.4.0' }));
+  const body = await validateConnection({
+    url: 'http://192.168.1.50:8742/',
+    token: 'secret',
+    fetchImpl: fx.fn,
+  });
+  assert.deepEqual(body, { ok: true, version: '0.4.0' });
+  assert.equal(fx.calls[0].url, 'http://192.168.1.50:8742/api/status');
+  assert.equal(fx.calls[0].init.headers.Authorization, 'Bearer secret');
+});
+
+test('validateConnection surfaces an unreachable host as network', async () => {
+  const fx = fixtureFetch(new Error('connect ECONNREFUSED'));
+  await assert.rejects(
+    () => validateConnection({ url: 'http://192.168.1.50:8742', token: '', fetchImpl: fx.fn }),
+    (err) => err.code === 'network',
+  );
+});
+
+test('validateConnection surfaces a rejected token as the server code', async () => {
+  const fx = fixtureFetch(fakeRes(401, { error: { code: 'unauthorized', message: 'bad token' } }));
+  await assert.rejects(
+    () => validateConnection({ url: 'http://x.local:8742', token: 'wrong', fetchImpl: fx.fn }),
+    (err) => err.code === 'unauthorized',
+  );
+});
+
+test('validateConnection rejects a non-object reply with bad_shape', async () => {
+  const fx = fixtureFetch(fakeRes(200, '"a plain string, not an object"'));
+  await assert.rejects(
+    () => validateConnection({ url: 'http://x.local:8742', token: '', fetchImpl: fx.fn }),
+    (err) => err.code === 'bad_shape',
   );
 });
