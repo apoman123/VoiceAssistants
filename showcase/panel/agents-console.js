@@ -476,6 +476,10 @@ window.AgentsConsole = (() => {
       text: voiceMode ? '🔊 Voice on' : '🔊 Voice',
       onclick: () => {
         voiceMode = !voiceMode;
+        // A voice conversation needs a session to live in. With none open (the
+        // welcome screen), start a new chat so the first turn creates and binds a
+        // session and later turns reuse it, until the user picks another thread.
+        if (voiceMode && !thread) thread = 'new';
         renderPane();
       },
     });
