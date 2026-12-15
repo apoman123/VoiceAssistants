@@ -13,6 +13,13 @@ import {
   normalizeMode,
 } from './lib/perm.js';
 import { createDictation, hasDictation, speakText } from './lib/voice.js';
+import { render as renderHome } from './views/home.js';
+import { render as renderMemory } from './views/memory.js';
+import { render as renderModel } from './views/model.js';
+import { render as renderAbilities } from './views/abilities.js';
+import { render as renderSettings } from './views/settings.js';
+import { render as renderWhatsnew } from './views/whatsnew.js';
+import { render as renderMore } from './views/more.js';
 import {
   applyChatReply,
   buildHash,
@@ -202,6 +209,13 @@ const VIEW_TITLES = {
   status: 'Status',
   chat: 'Chat',
   connect: 'Connect',
+  home: 'Home',
+  memory: 'Memory',
+  model: 'Model',
+  abilities: 'Abilities',
+  settings: 'Settings',
+  whatsnew: "What's new",
+  more: 'More',
 };
 
 /** Applies one reducer action to a view's state machine (lib/state.js). */
@@ -1575,7 +1589,17 @@ const RENDERERS = {
   status: renderStatus,
   chat: renderChat,
   connect: renderConnect,
+  home: renderHome,
+  memory: renderMemory,
+  model: renderModel,
+  abilities: renderAbilities,
+  settings: renderSettings,
+  whatsnew: renderWhatsnew,
+  more: renderMore,
 };
+
+/** Views reached through the More hub; while one is open the More tab stays lit. */
+const HUB_VIEWS = new Set(['home', 'memory', 'model', 'abilities', 'settings', 'whatsnew', 'more']);
 
 /** Renders the current hash route: title, tab highlight, then the view node (sequence-guarded). */
 async function render() {
@@ -1590,8 +1614,9 @@ async function render() {
   }
 
   $title.textContent = VIEW_TITLES[view] ?? 'Hermes';
+  const tabView = HUB_VIEWS.has(view) ? 'more' : view;
   for (const tab of document.querySelectorAll('.tab')) {
-    if (tab.dataset.view === view) tab.setAttribute('aria-current', 'page');
+    if (tab.dataset.view === tabView) tab.setAttribute('aria-current', 'page');
     else tab.removeAttribute('aria-current');
   }
 

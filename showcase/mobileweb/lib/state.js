@@ -1,7 +1,22 @@
 // Pure state logic: routing, per-view load state, session filtering/sorting.
 // No DOM, no fetch — every function is deterministic and unit-testable.
 
-export const VIEWS = ['providers', 'profiles', 'sessions', 'cron', 'status', 'chat', 'connect'];
+export const VIEWS = [
+  'providers',
+  'profiles',
+  'sessions',
+  'cron',
+  'status',
+  'chat',
+  'connect',
+  'home',
+  'memory',
+  'model',
+  'abilities',
+  'settings',
+  'whatsnew',
+  'more',
+];
 export const DEFAULT_VIEW = 'sessions';
 
 /**
