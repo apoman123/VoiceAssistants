@@ -9,6 +9,7 @@ import {
   cronRuns,
   cronStatus,
   deleteSession,
+  deleteSessionAnywhere,
   exportSession,
   exportSessionAnywhere,
   hermesBin,
@@ -494,6 +495,77 @@ const fakeRun = (output) => {
     return '';
   };
   await assert.rejects(exportSessionAnywhere('local-x', { run }), /session not found/);
+}
+
+// ---------- deleteSessionAnywhere: verify the delete landed, then scan for the id ----------
+{
+  // Fast path: the active profile holds it — one delete call, nothing else is searched.
+  const { calls, run } = fakeRun("Deleted session 'local-abc'.");
+  const got = await deleteSessionAnywhere('local-abc', { run });
+  assert.equal(got.profile, null, 'a delete on the active profile reports no named profile');
+  assert.equal(calls.length, 1, 'a hit on the fast path scans nothing');
+}
+{
+  // A named profile that holds it: the hint pins the first attempt and is reported back.
+  const { calls, run } = fakeRun("Deleted session 'local-abc'.");
+  const got = await deleteSessionAnywhere('local-abc', { profile: 'karen', run });
+  assert.equal(got.profile, 'karen');
+  assert.deepEqual(calls[0].slice(0, 2), ['-p', 'karen'], 'the hint pins the first attempt');
+  assert.equal(calls.length, 1, 'a hit on the named profile scans nothing');
+}
+{
+  // The id lives in karen: the active-profile delete prints "No session" but exits 0, so the old
+  // deleteSession reported success while the session survived. The scan finds it and re-deletes.
+  const calls = [];
+  const run = async (args) => {
+    calls.push(args);
+    if (args[0] === 'profile') return PROFILE_LIST;
+    const p = args.includes('-p') ? args[args.indexOf('-p') + 1] : null;
+    if (args.includes('delete'))
+      return p === 'karen'
+        ? "Deleted session 'local-abc'."
+        : "No session 'local-abc'. Run: hermes sessions list to find the id.";
+    if (p === 'karen')
+      return [
+        'Title    Workspace    Last Active    ID',
+        '──────────────────────────────────────',
+        'A session    —    1h ago    local-abc',
+      ].join('\n');
+    return '';
+  };
+  const got = await deleteSessionAnywhere('local-abc', { run });
+  assert.equal(got.profile, 'karen', 'the scan finds the session in karen');
+  const lastDel = calls.filter((c) => c.includes('delete')).pop();
+  assert.deepEqual(
+    lastDel.slice(0, 3),
+    ['-p', 'karen', 'sessions'],
+    'the re-delete names the profile that holds the session',
+  );
+}
+{
+  // Found nowhere: every profile prints "No session" and the scan comes up empty — a typed
+  // not_found, never a silent success.
+  const run = async (args) => {
+    if (args[0] === 'profile') return PROFILE_LIST;
+    if (args.includes('delete'))
+      return "No session 'local-x'. Run: hermes sessions list to find the id.";
+    return '';
+  };
+  await assert.rejects(
+    () => deleteSessionAnywhere('local-x', { run }),
+    (error) => error instanceof HermesCliError && error.code === 'not_found',
+    'a session in no profile is a not_found error, never a silent success',
+  );
+}
+{
+  // A blank id never spawns the CLI.
+  const { calls, run } = fakeRun('');
+  await assert.rejects(
+    () => deleteSessionAnywhere('  ', { run }),
+    (error) => error instanceof HermesCliError,
+    'a blank id is rejected before any call',
+  );
+  assert.equal(calls.length, 0, 'the rejected blank id made no call');
 }
 
 // ---------- chatSend: the write path ----------

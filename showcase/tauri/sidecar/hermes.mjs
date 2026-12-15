@@ -29,7 +29,7 @@ const EM_DASH = '—';
 
 /** A CLI failure with a stable code, so the UI can tell "hermes missing" from "command failed". */
 export class HermesCliError extends Error {
-  /** @param {string} code One of hermes_missing, hermes_timeout, hermes_failed. @param {string} message Human detail. */
+  /** @param {string} code One of hermes_missing, hermes_timeout, hermes_failed, not_found. @param {string} message Human detail. */
   constructor(code, message) {
     super(message);
     this.name = 'HermesCliError';
@@ -465,6 +465,40 @@ export async function deleteSession(id, { profile, env, run = runHermes } = {}) 
     throw new HermesCliError('hermes_failed', 'deleteSession needs a session id.');
   const args = [...(profile ? ['-p', profile] : []), 'sessions', 'delete', id, '--yes'];
   return run(args, { env });
+}
+/**
+ * Delete one session by id wherever it lives: the named (or CLI-active) profile first, then a
+ * scan of every other profile's sessions for the id.
+ *
+ * `hermes sessions delete` exits 0 even when the id is not in the targeted store — it just prints
+ * "No session" — so a delete that names the wrong (or no) profile would otherwise report success
+ * while leaving the session behind. This checks the CLI actually said "Deleted", and when it did
+ * not, finds the session's real profile and deletes it there. Mirrors exportSessionAnywhere.
+ *
+ * Args:
+ *   id: the session id. opts.profile: a hint — try that store first, then scan the rest.
+ *
+ * Returns: { profile: the profile it was deleted from (null when the active one had it), output }.
+ * Raises: HermesCliError — 'hermes_failed' for a blank id, 'not_found' when no profile has it.
+ */
+export async function deleteSessionAnywhere(id, { profile, env, run = runHermes } = {}) {
+  if (typeof id !== 'string' || !id.trim())
+    throw new HermesCliError('hermes_failed', 'deleteSessionAnywhere needs a session id.');
+  const first = await deleteSession(id, { profile, env, run });
+  if (/deleted session/i.test(first ?? '')) return { profile: profile ?? null, output: first };
+  const profiles = await listProfiles({ env, run });
+  for (const p of profiles) {
+    if (p.name === profile) continue; // the first attempt already covered this store
+    try {
+      const list = await listSessions({ profile: p.name, limit: 200, env, run });
+      if (!list.some((s) => s.id === id)) continue;
+      const out = await deleteSession(id, { profile: p.name, env, run });
+      if (/deleted session/i.test(out ?? '')) return { profile: p.name, output: out };
+    } catch {
+      continue; // a profile that fails to list or delete must not hide the others
+    }
+  }
+  throw new HermesCliError('not_found', `No session '${id}' in any profile.`);
 }
 
 /**

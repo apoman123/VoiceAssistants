@@ -8,7 +8,7 @@
 
 import { listJobs, nextJobDue } from './jobs.mjs';
 import { listSkills } from './skills.mjs';
-import { HermesCliError, deleteSession } from './hermes.mjs';
+import { HermesCliError, deleteSessionAnywhere } from './hermes.mjs';
 import { PhoneExecError } from './phoneexec.mjs';
 import { ProviderError } from './agenterror.mjs';
 import { agentView, listProviders } from './agentregistry.mjs';
@@ -169,11 +169,12 @@ async function viewData(viewName, msg, opts) {
           )
         : noGit();
     case 'sessionDelete': {
-      // A write, handled here like the git writes: delete one session by id. The profile pins the
-      // store the id lives in; a blank id is a bad request, and a CLI failure stays a typed error.
+      // A write, handled here like the git writes: delete one session by id. The profile is only a
+      // hint — deleteSessionAnywhere verifies it and scans every profile when the id is not there,
+      // so a stale or missing profile can no longer turn the delete into a silent no-op.
       if (!msg.sessionId) return { error: { code: 'bad_request', message: 'Missing session id.' } };
-      await deleteSession(msg.sessionId, { profile: msg.profile || undefined });
-      return { ok: true, sessionId: msg.sessionId };
+      const res = await deleteSessionAnywhere(msg.sessionId, { profile: msg.profile || undefined });
+      return { ok: true, sessionId: msg.sessionId, profile: res.profile };
     }
     default: {
       // A provider view: the registry routes it, capability-gated, to the provider's adapter.

@@ -15,7 +15,7 @@ import {
   chatSend,
   cronRuns,
   cronStatus,
-  deleteSession,
+  deleteSessionAnywhere,
   exportSessionAnywhere,
   hermesPresence,
   listAllSessions,
@@ -439,7 +439,7 @@ export function startLanServer(opts = {}) {
     const opts = { ...hermes };
     if (body != null && typeof body.profile === 'string' && body.profile)
       opts.profile = body.profile;
-    await deleteSession(id, opts);
+    await deleteSessionAnywhere(id, opts);
     return sendJson(req, res, 200, { ok: true });
   };
 
