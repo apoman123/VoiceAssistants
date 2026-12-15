@@ -2579,6 +2579,74 @@
     );
   }
 
+  // The one voice list across all three sources: pick any voice and Jarvis switches to that
+  // provider and speaks with it. Fish offers the cloned voice (or the look's), Gemini its 30
+  // presets, and VoiceStudio the voices saved in that app plus its engine default.
+  function unifiedVoiceRow() {
+    const tts = TTS_NAMES[state.tts] ? state.tts : 'fish',
+      groups = [
+        [
+          'Fish Audio',
+          [['voicepick:fish', state.fishClonedVoice ? 'Your cloned voice' : "The look's voice"]],
+        ],
+      ];
+    const gemini = (state.geminiVoices ?? []).map((g) => [
+      `voicepick:gemini:${g.id}`,
+      `${g.id} · ${g.style}`,
+    ]);
+    if (gemini.length) groups.push(['Gemini', gemini]);
+    const studio = [['voicepick:voicestudio:default', 'Engine default']];
+    for (const v of state.studio?.voices ?? [])
+      studio.push([`voicepick:voicestudio:${v.id}`, v.name ?? v.id]);
+    groups.push(['VoiceStudio', studio]);
+    let current = '';
+    if (tts === 'fish') current = 'voicepick:fish';
+    else if (tts === 'gemini') current = `voicepick:gemini:${state.geminiVoice}`;
+    else if (tts === 'voicestudio')
+      current = state.studio?.voice
+        ? `voicepick:voicestudio:${state.studio.voice}`
+        : 'voicepick:voicestudio:default';
+    return el(
+      'div',
+      { className: 'reveal', 'data-anim': 'voicepick' },
+      el('p', {
+        className: 'sub',
+        textContent: `Voice for ${hermesProfileName() || state.name}`,
+      }),
+      el(
+        'span',
+        { className: 'px field select' },
+        el(
+          'select',
+          {
+            'aria-label': 'Choose a voice',
+            'data-k': 'voicepick',
+            on: {
+              change: (e) => {
+                const value = e.target.value,
+                  prov = value.split(':')[1];
+                if (prov !== 'voicestudio' && !state[`${prov}Key`]) {
+                  ui.key = prov;
+                  note(`Add a ${TTS_NAMES[prov]} key to use that voice.`);
+                }
+                act(value);
+              },
+            },
+          },
+          groups.map(([label, options]) =>
+            el(
+              'optgroup',
+              { label },
+              options.map(([val, text]) =>
+                el('option', { value: val, textContent: text, selected: val === current }),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   function speakingPage() {
     // The service that speaks, each with its own key: Fish Audio's voice is the look's and it has models to pick
     // from; Gemini has a list of voices and two models; VoiceStudio runs on this computer and needs no key.
@@ -2634,29 +2702,9 @@
             voice: `I say my answers out loud too, in the voice below${hasKey ? '' : `. Needs a ${T} key`}.`,
           },
         ),
-        el('p', { className: 'sub', textContent: 'Voice provider' }),
-        picks(
-          'Voice provider',
-          Object.entries(TTS_NAMES),
-          tts,
-          (x) => {
-            if (x !== 'voicestudio' && !state[`${x}Key`]) {
-              ui.key = x;
-              note(`Add a ${TTS_NAMES[x]} key to hear me talk.`);
-            } // its key field opens with it
-            act(`tts:${x}`);
-          },
-          'tts',
-          {
-            fish: 'A voice for each look, acted out with feeling. Billed to your Fish Audio account.',
-            gemini: "Google's voices: pick one of 30. Billed to your Google AI Studio account.",
-            voicestudio:
-              'The free VoiceStudio app on this computer, in the engine and voices you set up there. Nothing leaves your computer.',
-          },
-        ),
+        unifiedVoiceRow(),
         volumeRow(),
         cloneVoiceRow(),
-        local ? el('div', { className: 'reveal', 'data-anim': 'studio' }, studioRows()) : null,
         local
           ? el(
               'div',
@@ -2677,35 +2725,6 @@
                 className: 'why wrap',
                 textContent: 'VoiceStudio is slow. The full answer always shows as text.',
               }),
-            )
-          : null,
-        tts === 'gemini' && hasKey && state.geminiVoices?.length
-          ? el(
-              'div',
-              { className: 'reveal', 'data-anim': 'gemini-voice' },
-              el('p', {
-                className: 'sub',
-                textContent: `Voice for ${hermesProfileName() || state.name}`,
-              }),
-              el(
-                'span',
-                { className: 'px field select' },
-                el(
-                  'select',
-                  {
-                    'aria-label': 'Gemini voice',
-                    'data-k': 'geminivoice',
-                    on: { change: (e) => act(`geminivoice:${e.target.value}`) },
-                  },
-                  state.geminiVoices.map((g) =>
-                    el('option', {
-                      value: g.id,
-                      textContent: `${g.id} · ${g.style}`,
-                      selected: g.id === state.geminiVoice,
-                    }),
-                  ),
-                ),
-              ),
             )
           : null,
         tts === 'gemini' && hasKey && state.geminiModels?.length
