@@ -215,6 +215,40 @@ No App Store account, no provisioning certificates — Sidestore re-signs the ap
 Details, security model and troubleshooting: [mobile/README.md](mobile/README.md) ·
 [showcase/mobileweb/README.md](showcase/mobileweb/README.md)
 
+## Mobile app
+
+The same phone UI ships as a native **Tauri 2 mobile app** (`showcase/mobile-tauri/`, the
+`showcase/mobileweb/` frontend in an Android/iOS shell). You don't build it yourself — GitHub
+Actions does, and the artifacts land on the [releases page](https://github.com/apoman123/VoiceAssistants/releases):
+
+- **Android** — `hermes-mobile.apk`, debug-signed. Sideload it: open the file on the phone
+  (allow "unknown sources") or `adb install hermes-mobile.apk`.
+- **iOS** — `hermes-mobile.ipa`, unsigned, plus `hermes-source.json`, an AltStore/SideStore
+  source. You install it with **SideStore**, which re-signs the .ipa with your own free Apple
+  ID — no Mac, no developer account, no certificates.
+
+The **Mobile Release** workflow builds both on a `v*` tag (joining the desktop release as a
+draft — publish it first, SideStore can only download from published releases) or on a manual
+**Run workflow** (a rolling `mobile-latest` pre-release, published immediately).
+
+### SideStore quick-start (iOS)
+
+1. Get a build: Actions → **Mobile Release** → **Run workflow** (rolling `mobile-latest`), or
+   push a `v*` tag and publish the draft release.
+2. In SideStore: **Sources** tab → **+** → paste the source URL:
+
+       https://github.com/apoman123/VoiceAssistants/releases/download/mobile-latest/hermes-source.json
+
+   (for a tagged release, replace `mobile-latest` with the tag, e.g. `v0.1.0`).
+3. **My Apps** → Hermes → install. SideStore re-signs the unsigned .ipa with your Apple ID.
+4. Free Apple IDs expire after **7 days** — keep SideStore's **Auto Refresh** on (Settings →
+   Auto Refresh; the phone needs to reach a paired computer or a refresh partner on the same
+   Wi-Fi) or refresh manually before it expires.
+
+New builds show up as updates automatically when the source JSON's version/date is newer.
+Full details (including the Android sideload and the source-JSON schema):
+[sidestore/README.md](sidestore/README.md).
+
 ## Safety
 
 Risky things start off. Defaults:
@@ -252,6 +286,7 @@ Risky things start off. Defaults:
 - [docs/HERMES_CONSOLE_PLAN.md](docs/HERMES_CONSOLE_PLAN.md) — requirements and design rationale
 - [mobile/README.md](mobile/README.md) — Expo app: pairing, security model, native builds
 - [showcase/mobileweb/README.md](showcase/mobileweb/README.md) — the phone web UI
+- [sidestore/README.md](sidestore/README.md) — SideStore source + installing the mobile apps
 - [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [PRIVACY.md](PRIVACY.md)
 
 ---
