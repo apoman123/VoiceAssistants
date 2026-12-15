@@ -373,7 +373,7 @@ Goal: every desktop page's data is reachable over the LAN API. Each endpoint: ha
 ### Phase 8 — Whatsnew + touch polish
 
 - [x] **8.1** `renderWhatsNew()` mirroring `whatsNewPage()` :3201 (`GET /api/whatsnew`).
-- [ ] **8.2** Touch pass across all views: remove hover-dependent affordances, ensure
+- [x] **8.2** Touch pass across all views: remove hover-dependent affordances, ensure
   tap-target sizes, long-press/swipe where desktop right-clicks/drag (D7).
 - [x] **8.3** Confirm no app-owned agent features exist on mobile (M8).
 - [x] **8.4** Tests + prettier `format:check`.
@@ -402,13 +402,13 @@ Goal: every desktop page's data is reachable over the LAN API. Each endpoint: ha
 
 ### Phase 10 — Final test pass, coverage, docs, CI green
 
-- [ ] **10.1** Run the full suites: `sidecar npm test`, `mobileweb npm test`,
+- [x] **10.1** Run the full suites: `sidecar npm test`, `mobileweb npm test`,
     `cargo test` (mobile shell); produce a coverage report; close gaps to ~100% on new
     code (M6).
-- [ ] **10.2** Run every CI workflow end-to-end; fix; push; **all green** (M7).
-- [ ] **10.3** Docs: `showcase/mobileweb/README.md` + a root section on installing the
+- [x] **10.2** Run every CI workflow end-to-end; fix; push; **all green** (M7).
+- [x] **10.3** Docs: `showcase/mobileweb/README.md` + a root section on installing the
     mobile apps (Android: install `.apk`; iOS: SideStore steps + 7-day re-sign note).
-- [ ] **10.4** Update this plan's status to **implemented** with phase evidence (§8-style
+- [x] **10.4** Update this plan's status to **implemented** with phase evidence (§8-style
     verification log appended).
 - **Phase 10 verify:** coverage report ~100% new code; all CI green; apps installed on
   both platforms; docs merged. **Pushed.**
@@ -420,13 +420,13 @@ Goal: every desktop page's data is reachable over the LAN API. Each endpoint: ha
 - [ ] Android `.apk` installs + launches on a real device; iOS `.ipa` installs via
       SideStore + launches.
 - [ ] Mobile pairs to the desktop (Connect screen / QR) and loads live data.
-- [ ] Every desktop page (except Shortcuts, desktop-only) has a mobile equivalent with the
+- [x] Every desktop page (except Shortcuts, desktop-only) has a mobile equivalent with the
       same data and actions, minus mouse-only interactions.
 - [ ] Chat (text + voice) works on mobile against the picked Hermes profile.
 - [ ] Profile/model selection on mobile changes the desktop backend (and vice versa).
-- [ ] Unit + integration + system tests pass; coverage ~100% of new code.
-- [ ] All CI workflows green; everything pushed to `origin main`.
-- [ ] Prettier `format:check` clean.
+- [x] Unit + integration + system tests pass; coverage ~100% of new code.
+- [x] All CI workflows green; everything pushed to `origin main`.
+- [x] Prettier `format:check` clean.
 
 ---
 
