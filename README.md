@@ -53,8 +53,7 @@ not an agent itself — on the desktop and in your pocket.
 - **Build output directory** — `./build.sh --output-dir DIR` copies the finished artifacts (the
   release installers plus the binary, or the debug binary) into DIR.
 
-Guide: [docs/AGENT_CONSOLE.md](docs/AGENT_CONSOLE.md) · design rationale:
-[docs/AGENT_MIDDLEWARE_PLAN.md](docs/AGENT_MIDDLEWARE_PLAN.md) · Hermes-console history:
+Guide: [docs/AGENT_CONSOLE.md](docs/AGENT_CONSOLE.md) · Hermes-console history:
 [docs/HERMES_CONSOLE.md](docs/HERMES_CONSOLE.md)
 
 ## Install
@@ -281,9 +280,7 @@ Risky things start off. Defaults:
 ## Docs
 
 - [docs/AGENT_CONSOLE.md](docs/AGENT_CONSOLE.md) — the agents middleware console: providers, voice, phone
-- [docs/AGENT_MIDDLEWARE_PLAN.md](docs/AGENT_MIDDLEWARE_PLAN.md) — requirements, evidence and design rationale
 - [docs/HERMES_CONSOLE.md](docs/HERMES_CONSOLE.md) — console, chat and phone setup guide
-- [docs/HERMES_CONSOLE_PLAN.md](docs/HERMES_CONSOLE_PLAN.md) — requirements and design rationale
 - [mobile/README.md](mobile/README.md) — Expo app: pairing, security model, native builds
 - [showcase/mobileweb/README.md](showcase/mobileweb/README.md) — the phone web UI
 - [sidestore/README.md](sidestore/README.md) — SideStore source + installing the mobile apps
