@@ -1631,7 +1631,16 @@ const RENDERERS = {
 };
 
 /** Views reached through the More hub; while one is open the More tab stays lit. */
-const HUB_VIEWS = new Set(['home', 'memory', 'model', 'abilities', 'settings', 'whatsnew', 'more']);
+const HUB_VIEWS = new Set([
+  'memory',
+  'model',
+  'abilities',
+  'settings',
+  'whatsnew',
+  'cron',
+  'status',
+  'more',
+]);
 
 /** Renders the current hash route: title, tab highlight, then the view node (sequence-guarded). */
 async function render() {

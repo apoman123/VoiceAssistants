@@ -144,7 +144,7 @@ test('the agents API carries the Bearer token like every route', async () => {
 
 test('providers is a routable view', () => {
   assert.ok(VIEWS.includes('providers'), 'VIEWS declares providers');
-  assert.equal(DEFAULT_VIEW, 'sessions', 'the default route is unchanged');
+  assert.equal(DEFAULT_VIEW, 'home', 'the default landing view is Home');
   assert.deepEqual(parseHash('#/providers'), { view: 'providers', param: null });
   assert.deepEqual(parseHash('#/providers/codex'), { view: 'providers', param: 'codex' });
   assert.equal(buildHash('providers'), '#/providers');

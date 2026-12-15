@@ -17,7 +17,7 @@ export const VIEWS = [
   'whatsnew',
   'more',
 ];
-export const DEFAULT_VIEW = 'sessions';
+export const DEFAULT_VIEW = 'home';
 
 /**
  * Parse a location hash into { view, param }.

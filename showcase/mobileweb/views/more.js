@@ -1,9 +1,10 @@
-// The More hub: the desktop-parity views that do not fit in the bottom tab bar. Each row is a hash
-// link to its view; the router renders the target view when it is tapped.
+// The More hub: the views that do not fit in the bottom tab bar (Cron and Status live here too).
+// Each row is a hash link to its view; the router renders the target view when it is tapped.
 import { el, group } from '../lib/ui.js';
 
 const ITEMS = [
-  { view: 'home', glyph: '🏠', label: 'Home', desc: 'Hermes at a glance' },
+  { view: 'cron', glyph: '⏱', label: 'Cron', desc: 'Scheduled jobs and next runs' },
+  { view: 'status', glyph: '⚡', label: 'Status', desc: 'Desktop server and Hermes health' },
   { view: 'memory', glyph: '🧠', label: 'Memory', desc: 'Facts and commitments' },
   { view: 'model', glyph: '🎛️', label: 'Model', desc: 'Backend, profile and model' },
   { view: 'abilities', glyph: '🔌', label: 'Abilities', desc: 'MCP servers and connectors' },
