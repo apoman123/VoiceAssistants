@@ -1024,7 +1024,7 @@ async function getChecked(url, { fetchImpl = fetch, max, accept }) {
     const v = checkUrl(at);
     if (v.level === 'block') throw new Error(`Blocked for safety: ${v.reason}`);
     res = await fetchImpl(at, {
-      headers: { 'user-agent': 'Jarvis-Sidekick', accept },
+      headers: { 'user-agent': 'VoiceAssistants-Sidekick', accept },
       redirect: 'manual',
       signal: AbortSignal.timeout(10_000),
     });

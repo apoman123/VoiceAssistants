@@ -10,7 +10,7 @@ import { BEATS } from '../speaker.mjs';
 import { createSecrets } from '../secrets.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const HANDS = process.env.JARVIS_HANDS || '/Applications/Jarvis.app/Contents/MacOS/jarvis-hands';
+const HANDS = process.env.VOICEASSISTANTS_HANDS || '/Applications/VoiceAssistants.app/Contents/MacOS/voiceassistants-hands';
 const MODELS = ['drama-3', 's2.1-pro'], RATE = 24000;
 // Every look's voice, from the LOOKS table in sidekick.mjs (the default one is DEFAULT_VOICE).
 const LOOK_VOICES = [DEFAULT_VOICE, ...new Set([...fs.readFileSync(path.join(HERE, '..', 'sidekick.mjs'), 'utf8').matchAll(/\['\w+', '[^']+', '([0-9a-f]{32})'\]/g)].map((m) => m[1]))];

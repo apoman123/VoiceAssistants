@@ -2,19 +2,19 @@
 // controls and work them. Same commands, same JSON: one command per run, one JSON object on stdout, live progress as
 // "@"-prefixed JSON lines on stderr.
 //
-//   jarvis-hands windows                      visible windows, front to back
-//   jarvis-hands front                        the app, window title and (for a browser) address in front
-//   jarvis-hands capture <out.jpg> front|app:<name>|window:<id>|screen [max] [thumb thumbMax]
-//   jarvis-hands locate front|app:<name>|window:<id>|screen
-//   jarvis-hands select <out.png>             drag to choose an area (Esc cancels)
-//   jarvis-hands ui front|app:<name>|window:<id> [controls]
-//   jarvis-hands locate-control <target> <id>
-//   jarvis-hands find-text <target> <text> [scroll]
-//   jarvis-hands ocr-find <target> <text> [all]
-//   jarvis-hands refine '[[x,y,w,h],…]' [window:<id>]
-//   jarvis-hands act <json>                   {"app":"Notepad","steps":[{"do":"fill","field":"Text editor","text":"hi"}]}
-//   jarvis-hands --self-test                  the logic checks (no windows needed)
-//   jarvis-hands --smoke                      a real run against Notepad (CI)
+//   voiceassistants-hands windows                      visible windows, front to back
+//   voiceassistants-hands front                        the app, window title and (for a browser) address in front
+//   voiceassistants-hands capture <out.jpg> front|app:<name>|window:<id>|screen [max] [thumb thumbMax]
+//   voiceassistants-hands locate front|app:<name>|window:<id>|screen
+//   voiceassistants-hands select <out.png>             drag to choose an area (Esc cancels)
+//   voiceassistants-hands ui front|app:<name>|window:<id> [controls]
+//   voiceassistants-hands locate-control <target> <id>
+//   voiceassistants-hands find-text <target> <text> [scroll]
+//   voiceassistants-hands ocr-find <target> <text> [all]
+//   voiceassistants-hands refine '[[x,y,w,h],…]' [window:<id>]
+//   voiceassistants-hands act <json>                   {"app":"Notepad","steps":[{"do":"fill","field":"Text editor","text":"hi"}]}
+//   voiceassistants-hands --self-test                  the logic checks (no windows needed)
+//   voiceassistants-hands --smoke                      a real run against Notepad (CI)
 //
 // Coordinates are screen points: physical pixels ÷ the scale of the monitor they're on, which is how the overlays
 // place things (each overlay's origin is its monitor's position ÷ its scale; see safe_js in src/main.rs). Window ids
@@ -299,7 +299,7 @@ mod smoke {
             println!("{} {name}{}", if ok { "ok" } else { "FAIL" }, if ok || detail.is_empty() { String::new() } else { format!(" ({detail})") });
             bad += usize::from(!ok);
         };
-        let phrase = "Jarvis smoke 4711 Grüße \u{1F600}";
+        let phrase = "VoiceAssistants smoke 4711 Grüße \u{1F600}";
         let _ = Command::new("notepad.exe").spawn();
         let is_notepad = |w: &Value| app_matches(w["app"].as_str().unwrap_or(""), "", "notepad") || w["title"].as_str().unwrap_or("").contains("Notepad");
         let Some(win) = wait_window(is_notepad) else {
@@ -313,7 +313,7 @@ mod smoke {
         let loc = hands(&["locate", "app:Notepad"]);
         check("locate app:Notepad finds it", loc["window"]["id"].as_i64() == Some(id), loc.to_string());
 
-        let file = std::env::temp_dir().join(format!("jarvis-smoke-{}.jpg", std::process::id()));
+        let file = std::env::temp_dir().join(format!("voiceassistants-smoke-{}.jpg", std::process::id()));
         let file_s = file.to_string_lossy().to_string();
         let cap = hands(&["capture", &file_s, &target, "1568"]);
         let size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
@@ -343,8 +343,8 @@ mod smoke {
         }
 
         // A terminal is never typed in.
-        let mut term = Command::new("cmd.exe").args(["/k", "title JarvisSmoke"]).spawn().ok();
-        match wait_window(|w| w["title"].as_str().unwrap_or("").contains("JarvisSmoke")) {
+        let mut term = Command::new("cmd.exe").args(["/k", "title VoiceAssistantsSmoke"]).spawn().ok();
+        match wait_window(|w| w["title"].as_str().unwrap_or("").contains("VoiceAssistantsSmoke")) {
             Some(t) => {
                 let plan = json!({ "window": t["id"], "steps": [{ "do": "type", "text": "echo hi" }] }).to_string();
                 let r = hands(&["act", &plan]);

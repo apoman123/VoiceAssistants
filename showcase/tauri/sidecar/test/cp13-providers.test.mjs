@@ -9,12 +9,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-cp13-')));
+const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'voiceassistants-cp13-')));
 process.env.HOME = process.env.USERPROFILE = tmp;
-process.env.JARVIS_DATA_DIR = path.join(tmp, 'data');
+process.env.VOICEASSISTANTS_DATA_DIR = path.join(tmp, 'data');
 process.env.FAKE_CODEX_LOG = path.join(tmp, 'codex.log');
 process.env.FAKE_CLAUDE_STATE = path.join(tmp, 'claude-signed-in');
-delete process.env.JARVIS_FAKE_AGENT;
+delete process.env.VOICEASSISTANTS_FAKE_AGENT;
 delete process.env.FAKE_CODEX_SIGNED_OUT;
 delete process.env.FAKE_CLAUDE_MODE;
 const fakeClaude = fileURLToPath(new URL('./cp13-fakeclaude.mjs', import.meta.url));

@@ -1248,5 +1248,5 @@ body {
 
 /* Arabic and Hebrew in a list (dir=auto on the text): the Arabic font first, for its own word spacing. */
 .item .text:dir(rtl) {
-  font-family: 'Jarvis Arabic RTL', var(--mono);
+  font-family: 'VoiceAssistants Arabic RTL', var(--mono);
 }

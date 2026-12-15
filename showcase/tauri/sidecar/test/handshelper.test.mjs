@@ -38,8 +38,8 @@ if (process.platform !== 'darwin' || spawnSync('swiftc', ['--version']).status !
     .filter((f) => f.endsWith('.swift') && f !== 'main.swift')
     .sort()
     .map((f) => path.join(root, 'hands', f));
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-hands-'));
-  const bin = path.join(dir, 'jarvis-hands');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voiceassistants-hands-'));
+  const bin = path.join(dir, 'voiceassistants-hands');
   const arch = process.arch === 'arm64' ? 'arm64' : 'x86_64';
   try {
     const c = spawnSync(

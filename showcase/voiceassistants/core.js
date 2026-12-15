@@ -771,7 +771,9 @@
   // (Martian Mono's space is a whole monospace cell). Other text keeps the font it was given.
   /** A canvas font suited to right-to-left text. */
   R.rtlFont = (s, font) =>
-    R.rtl(s) ? String(font).replace('"Martian Mono"', '"Jarvis Arabic RTL", "Martian Mono"') : font;
+    R.rtl(s)
+      ? String(font).replace('"Martian Mono"', '"VoiceAssistants Arabic RTL", "Martian Mono"')
+      : font;
   /** Samples the box and returns the rectangles covering where test is true. */
   R.hitRects = (test, box, cell = 12, pad = 8) => {
     const out = [];

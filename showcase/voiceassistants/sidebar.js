@@ -38,7 +38,7 @@
   function set(on) {
     if (on === S.on) return;
     S.on = on;
-    document.documentElement.classList.toggle('jarvis-sidebar', on);
+    document.documentElement.classList.toggle('voiceassistants-sidebar', on);
     R.ink?.sidebarChanged?.();
   }
   R.sidebar = {

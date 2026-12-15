@@ -108,7 +108,7 @@ console.log('providers ok');
   const fs = await import('node:fs/promises');
   const os = await import('node:os');
   const path = await import('node:path');
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jarvis-auth-'));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'voiceassistants-auth-'));
   const auth = new AuthStorage(path.join(dir, 'auth.json'));
   const creds = { accessToken: 'k', refreshToken: '', expiresAt: Date.now() + 864e5 };
   const apiProviders = AUTH_PROVIDERS.filter((x) => x.methods.includes('apikey'));
@@ -172,7 +172,7 @@ for (const p of AUTH_PROVIDERS.map((x) => x.value)) {
   const fs = await import('node:fs/promises');
   const os = await import('node:os');
   const path = await import('node:path');
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jarvis-auth-'));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'voiceassistants-auth-'));
   const auth = openAuth(path.join(dir, 'missing', '.gg', 'auth.json'));
   await auth.setCredentials('openrouter', {
     accessToken: 'k',

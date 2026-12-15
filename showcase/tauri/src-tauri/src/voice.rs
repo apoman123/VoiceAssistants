@@ -22,7 +22,7 @@ thread_local! {
 }
 
 pub(crate) fn voice_binary() -> Option<PathBuf> {
-    helper_binary("jarvis-voice")
+    helper_binary("voiceassistants-voice")
 }
 
 pub(crate) fn start_voice(app: &AppHandle) {
@@ -44,9 +44,9 @@ pub(crate) fn start_voice(app: &AppHandle) {
     if let Some(dir) = app.state::<VoiceModel>().0.lock().unwrap().clone() {
         cmd.arg("--model").arg(dir);
     }
-    // Debug builds: JARVIS_TEST_AUDIO=<wav> stands in for the microphone, to test talking with no mic (CI, Docker).
+    // Debug builds: VOICEASSISTANTS_TEST_AUDIO=<wav> (or JARVIS_TEST_AUDIO) stands in for the microphone, to test talking with no mic (CI, Docker).
     #[cfg(debug_assertions)]
-    if let Some(wav) = std::env::var_os("JARVIS_TEST_AUDIO") {
+    if let Some(wav) = std::env::var_os("VOICEASSISTANTS_TEST_AUDIO").or_else(|| std::env::var_os("JARVIS_TEST_AUDIO")) {
         cmd.arg("--test-audio").arg(wav);
     }
     let mut child = match hide_console(&mut cmd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(log_stdio("sidekick-voice.log")).spawn() {
@@ -182,7 +182,7 @@ pub(crate) fn set_hotkey(slot: usize, accel: &str) -> Result<(), String> {
             return Ok(());
         }
         if keys.iter().enumerate().any(|(i, k)| i != slot && k.map(|c| c.id()) == Some(new.id())) {
-            return Err("already used by the other Jarvis shortcut".to_string());
+            return Err("already used by the other VoiceAssistants shortcut".to_string());
         }
         if let Some(old) = current {
             let _ = manager.unregister(old);

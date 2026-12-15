@@ -1,5 +1,5 @@
 // A stand-in for the Codex CLI (`codex exec --json …`), in Node so it runs on Windows CI too. It starts the MCP server
-// it was given with -c mcp_servers.jarvis={…} the way Codex does, calls our tools through it, and prints --json events.
+// it was given with -c mcp_servers.voiceassistants={…} the way Codex does, calls our tools through it, and prints --json events.
 // The model picks the script: 'gpt-5.5' plans and finishes, 'gpt-nope' is refused, 'gpt-slow' works until stopped,
 // 'gpt-twoturn' ends its first turn once FAKE_CODEX_GO exists and finishes on the next.
 // `--version`, `login status` and `debug models` answer like the real one (FAKE_CODEX_NO_MODELS=1: no catalog); FAKE_CODEX_SIGNED_OUT=1 makes it signed out.
@@ -66,7 +66,9 @@ if (model === 'gpt-nope') {
 }
 
 // The MCP server from the -c override, started as Codex starts a stdio server.
-const cfg = argv.find((a, i) => argv[i - 1] === '-c' && a.startsWith('mcp_servers.jarvis='));
+const cfg = argv.find(
+  (a, i) => argv[i - 1] === '-c' && a.startsWith('mcp_servers.voiceassistants='),
+);
 const command = JSON.parse(cfg.match(/command=("(?:[^"\\]|\\.)*")/)[1]);
 const args = JSON.parse(cfg.match(/args=(\[.*?\])(?=,\w+=|})/)[1]);
 const mcp = spawn(command, args, { stdio: ['pipe', 'pipe', 'inherit'] });
@@ -102,7 +104,7 @@ const call = async (tool, args) => {
   const item = {
     id: `item_${++n}`,
     type: 'mcp_tool_call',
-    server: 'jarvis',
+    server: 'voiceassistants',
     tool,
     arguments: args,
     status: 'in_progress',

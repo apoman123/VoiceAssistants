@@ -9,10 +9,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-cp14-test-'));
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'voiceassistants-cp14-test-'));
 process.env.HOME = TMP;
 process.env.USERPROFILE = TMP;
-delete process.env.JARVIS_DATA_DIR;
+delete process.env.VOICEASSISTANTS_DATA_DIR;
 process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
 const SIDECAR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -30,7 +30,7 @@ if (a[0] === 'ui') o = { ok: true, window: win, controls: [], texts: [], note: '
 console.log(JSON.stringify(o));
 `,
 );
-process.env.JARVIS_HANDS = handsFake;
+process.env.VOICEASSISTANTS_HANDS = handsFake;
 
 const { startFakeMcp } = await import('./fakemcpserver.mjs');
 const { createMcp, createMcpTools } = await import('../mcp.mjs');
@@ -272,16 +272,16 @@ if (process.platform !== 'win32') {
 
 // ---------- CP-14 voice config and computer control: the real sidecar, its stdin protocol, a throwaway HOME ----------
 function startSidekick(home) {
-  // JARVIS_DATA_DIR keeps keys in a test file (never the real keychain, keyring or DPAPI), and no hands helper or
+  // VOICEASSISTANTS_DATA_DIR keeps keys in a test file (never the real keychain, keyring or DPAPI), and no hands helper or
   // real API key from the runner's environment reaches it.
   const env = {
     ...process.env,
     HOME: home,
     USERPROFILE: home,
-    JARVIS_DATA_DIR: path.join(home, 'data'),
+    VOICEASSISTANTS_DATA_DIR: path.join(home, 'data'),
   };
   for (const k of Object.keys(env))
-    if (/_API_KEY$|^JARVIS_HANDS$|^JARVIS_AGENT$/.test(k)) delete env[k];
+    if (/_API_KEY$|^VOICEASSISTANTS_HANDS$|^VOICEASSISTANTS_AGENT$/.test(k)) delete env[k];
   const p = spawn(process.execPath, [path.join(SIDECAR, 'sidekick.mjs')], {
     cwd: SIDECAR,
     env,
@@ -370,7 +370,7 @@ function startSidekick(home) {
 
   // Computer control: "Allow File Edits & Commands" from the menu is saved, and the hands helper runs only with it on.
   sk.send({ type: 'set_actions', on: true });
-  const cfgPath = path.join(home, 'data', 'Jarvis', 'Data', 'settings.json');
+  const cfgPath = path.join(home, 'data', 'VoiceAssistants', 'Data', 'settings.json');
   for (
     let i = 0;
     i < 100 &&

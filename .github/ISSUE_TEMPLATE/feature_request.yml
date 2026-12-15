@@ -1,11 +1,11 @@
 name: Feature request
-description: Suggest an idea for Jarvis.
+description: Suggest an idea for VoiceAssistants.
 labels: [enhancement]
 body:
   - type: textarea
     id: problem
     attributes:
-      label: What would you like Jarvis to do?
+      label: What would you like VoiceAssistants to do?
     validations:
       required: true
   - type: textarea

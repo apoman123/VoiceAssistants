@@ -58,11 +58,11 @@ const base = `http://127.0.0.1:${server.address().port}`;
   // The address: loopback only, the default otherwise.
   assert.equal(studioUrl({}), STUDIO_DEFAULT_URL);
   assert.equal(
-    studioUrl({ JARVIS_VOICESTUDIO_URL: 'http://localhost:4900/x' }),
+    studioUrl({ VOICEASSISTANTS_VOICESTUDIO_URL: 'http://localhost:4900/x' }),
     'http://localhost:4900',
   );
   assert.equal(
-    studioUrl({ JARVIS_VOICESTUDIO_URL: 'http://example.com:3900' }),
+    studioUrl({ VOICEASSISTANTS_VOICESTUDIO_URL: 'http://example.com:3900' }),
     STUDIO_DEFAULT_URL,
     'never a remote host',
   );

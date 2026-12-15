@@ -125,7 +125,7 @@ const REASONS = [
 ];
 /** The short reason code for an error message, or 'error'. */
 const reasonOf = (msg) => REASONS.find(([re]) => re.test(msg))?.[1] ?? 'error';
-// The tools whose error wording is Jarvis's own, with what came off the screen or from the model always in quotes.
+// The tools whose error wording is VoiceAssistants's own, with what came off the screen or from the model always in quotes.
 // Not run_command or the web tools: their errors carry command output and page text.
 /** The tools whose error wording is Jarvis’s own, safe to log with quotes taken out. */
 const SCREEN_TOOLS = new Set([

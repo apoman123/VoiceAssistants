@@ -1,4 +1,4 @@
-// The overlay's click-through (showcase/jarvis/host.js): a button that appears under a cursor that isn't moving takes
+// The overlay's click-through (showcase/voiceassistants/host.js): a button that appears under a cursor that isn't moving takes
 // the click without the mouse having to move first. Regression: "Don't install" needed three presses while the
 // reply was still being spoken. Run: npm test
 import assert from 'node:assert/strict';
@@ -56,7 +56,7 @@ const ctx = {
   innerHeight: 982,
 };
 vm.runInNewContext(
-  fs.readFileSync(new URL('../../../jarvis/host.js', import.meta.url), 'utf8'),
+  fs.readFileSync(new URL('../../../voiceassistants/host.js', import.meta.url), 'utf8'),
   ctx,
 );
 const hot = () => calls.filter(([c]) => c === 'set_hot').map(([, a]) => a.hot);

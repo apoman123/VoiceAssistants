@@ -38,7 +38,7 @@ export const sizeLabel = (model = MODEL) => `${Math.round(totalBytes(model) / 1e
 /** The folder the model files are downloaded into and read from. */
 export function modelDir(model = MODEL) {
   const root = process.env.LOCALAPPDATA
-    ? path.join(process.env.LOCALAPPDATA, 'Jarvis')
+    ? path.join(process.env.LOCALAPPDATA, 'VoiceAssistants')
     : dataPaths().dir;
   return path.join(root, 'models', model.id);
 }

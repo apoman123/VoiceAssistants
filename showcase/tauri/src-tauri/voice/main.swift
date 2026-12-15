@@ -68,7 +68,7 @@ func log(_ s: String) {
 private let clock: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HH:mm:ss"; return f }()
 func wakeLog(_ s: String) { log("wake \(clock.string(from: Date())): \(s)") }
 
-let dryRun = ProcessInfo.processInfo.environment["JARVIS_VOICE_DRYRUN"] == "1"
+let dryRun = ProcessInfo.processInfo.environment["VOICEASSISTANTS_VOICE_DRYRUN"] == "1"
 
 // --test-live <wav>: the recording stands in for the room, played in real time to whatever is listening (wake or a
 // take), with the wake word on and nothing muted. Runs the real paths end to end; exits 15 s after the recording ends.
@@ -849,7 +849,7 @@ final class Voice {
     // whether it's on something that does something, so the drawing goes with the screen it was about. A global
     // monitor, not the button state, so a tap-to-click (shorter than a frame) isn't missed.
     private var clickMonitor: Any?
-    private let clickQueue = DispatchQueue(label: "jarvis.voice.clicks")
+    private let clickQueue = DispatchQueue(label: "voiceassistants.voice.clicks")
     var watchClicks = false {
         didSet {
             guard watchClicks != oldValue else { return }
@@ -980,8 +980,8 @@ final class Voice {
         // The drawing layer first (highlight only): starting the mic below holds this thread for a moment (longer
         // with Bluetooth), and a drag begun in that moment would otherwise land in the app underneath.
         if highlight { ink.setArmed(true) }
-        // JARVIS_VOICE_DRYRUN_TEXT: what a dry run "hears", to test what goes out with the words (like pen marks).
-        if dryRun { best = ProcessInfo.processInfo.environment["JARVIS_VOICE_DRYRUN_TEXT"] ?? ""; return }
+        // VOICEASSISTANTS_VOICE_DRYRUN_TEXT: what a dry run "hears", to test what goes out with the words (like pen marks).
+        if dryRun { best = ProcessInfo.processInfo.environment["VOICEASSISTANTS_VOICE_DRYRUN_TEXT"] ?? ""; return }
         if liveMode { return } // the call's mic is opened by live_capture, not by the chord
         // Already allowed: start the mic now so the first word isn't lost. Otherwise wait until
         // the press is clearly a talk (hold or tap), so shortcuts like ⌃⌥S never trigger a prompt.

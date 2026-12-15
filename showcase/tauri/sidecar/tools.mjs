@@ -135,11 +135,11 @@ export const run = (cmd, args, { onLine, ...opts } = {}) =>
 // are found by their Start menu name and started through shell:AppsFolder.
 /** The PowerShell snippet behind Windows "open": starts a target (or the app for it) from environment variables, else by Start menu name. */
 const WIN_OPEN =
-  "try { if ($env:JARVIS_OPEN_APP) { Start-Process -FilePath $env:JARVIS_OPEN_APP -ArgumentList ('\"' + $env:JARVIS_OPEN + '\"') -ErrorAction Stop } else { Start-Process -FilePath $env:JARVIS_OPEN -ErrorAction Stop } } catch { $e = $_; $n = $env:JARVIS_OPEN; $a = $null; if (-not $env:JARVIS_OPEN_APP -and $n -notmatch '[\\\\/:]') { $w = [WildcardPattern]::Escape($n); $all = @(Get-StartApps -ErrorAction SilentlyContinue); $a = $all | Where-Object { $_.Name -eq $n } | Select-Object -First 1; if (-not $a) { $a = $all | Where-Object { $_.Name -like ($w + '*') } | Select-Object -First 1 }; if (-not $a) { $a = $all | Where-Object { $_.Name -like ('*' + $w + '*') } | Select-Object -First 1 } }; if ($a) { Start-Process -FilePath ('shell:AppsFolder\\' + $a.AppID) } else { [Console]::Error.WriteLine('Unable to find application: ' + $e.Exception.Message); exit 1 } }";
+  "try { if ($env:VOICEASSISTANTS_OPEN_APP) { Start-Process -FilePath $env:VOICEASSISTANTS_OPEN_APP -ArgumentList ('\"' + $env:VOICEASSISTANTS_OPEN + '\"') -ErrorAction Stop } else { Start-Process -FilePath $env:VOICEASSISTANTS_OPEN -ErrorAction Stop } } catch { $e = $_; $n = $env:VOICEASSISTANTS_OPEN; $a = $null; if (-not $env:VOICEASSISTANTS_OPEN_APP -and $n -notmatch '[\\\\/:]') { $w = [WildcardPattern]::Escape($n); $all = @(Get-StartApps -ErrorAction SilentlyContinue); $a = $all | Where-Object { $_.Name -eq $n } | Select-Object -First 1; if (-not $a) { $a = $all | Where-Object { $_.Name -like ($w + '*') } | Select-Object -First 1 }; if (-not $a) { $a = $all | Where-Object { $_.Name -like ('*' + $w + '*') } | Select-Object -First 1 } }; if ($a) { Start-Process -FilePath ('shell:AppsFolder\\' + $a.AppID) } else { [Console]::Error.WriteLine('Unable to find application: ' + $e.Exception.Message); exit 1 } }";
 /** Opens a target on Windows through Start-Process, saying "Unable to find application" when there is none. */
 export const winOpen = (target, app = '') =>
   run('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_OPEN], {
-    env: { ...process.env, JARVIS_OPEN: target, JARVIS_OPEN_APP: app },
+    env: { ...process.env, VOICEASSISTANTS_OPEN: target, VOICEASSISTANTS_OPEN_APP: app },
   });
 // run_command's shell. Windows: cmd /d /s /c "…" passed as is (what Node's shell: true does); handed over as a plain
 // argument, Node escaped its quotes as \" which cmd doesn't read, so any command with quotes in it broke.
@@ -305,8 +305,8 @@ const actionsOff = `File edits and commands are switched off. Tell the user to t
 
 // "hands": the bundled helper that captures one window or area and reads/controls other apps (hands/main.swift on
 // macOS, hands-win on Windows; same commands and JSON). A .mjs one (a test's fake) runs on this Node.
-/** The hands helper's path: JARVIS_HANDS, else empty (no helper). */
-const HANDS = process.env.JARVIS_HANDS || '';
+/** The hands helper's path: VOICEASSISTANTS_HANDS, else empty (no helper). */
+const HANDS = process.env.VOICEASSISTANTS_HANDS || '';
 /** Runs the hands helper with args, through this Node when it's a .mjs script. */
 const runHands = (args, opts) =>
   HANDS.endsWith('.mjs') ? run(process.execPath, [HANDS, ...args], opts) : run(HANDS, args, opts);
@@ -329,7 +329,7 @@ async function launchApp(name, hands) {
   const r =
     process.platform === 'win32'
       ? await winOpen(n)
-      : await run('open', [...(process.env.JARVIS_BG !== '0' ? ['-g'] : []), '-a', n]);
+      : await run('open', [...(process.env.VOICEASSISTANTS_BG !== '0' ? ['-g'] : []), '-a', n]);
   if (r.err && /Unable to find application/i.test(r.stderr))
     throw new Error(
       `There's no app called "${n}" on ${THIS_COMPUTER} (not installed, or it has another name). Don't look for it another way; say so and carry on with the rest.`,
@@ -551,7 +551,7 @@ export function createTools({
   jobs = null,
   skills = null,
 }) {
-  // Relative paths (and run_command) start in workdir: ~/Jarvis for the chat, its own folder for an agent.
+  // Relative paths (and run_command) start in workdir: ~/VoiceAssistants for the chat, its own folder for an agent.
   // fileDir: where the file tools' relative paths and run_command start instead, when set (the chat's second brain,
   // secondbrain.mjs), so `grep x _context/…` finds the same notes read_file does. Its read-only folders still hold.
   // readOnly: folders write_file and run_command never change (the second brain's _raw, safety.mjs).
@@ -753,7 +753,7 @@ export function createTools({
         '$s=[Math]::Min(1.0,1568.0/[Math]::Max($b.Width,$b.Height))',
         '$o=New-Object System.Drawing.Bitmap ([int]($b.Width*$s)),([int]($b.Height*$s))',
         "$g=[System.Drawing.Graphics]::FromImage($o);$g.InterpolationMode='HighQualityBicubic';$g.DrawImage($i,0,0,$o.Width,$o.Height)",
-        '$o.Save($env:JARVIS_SHOT,[System.Drawing.Imaging.ImageFormat]::Jpeg)',
+        '$o.Save($env:VOICEASSISTANTS_SHOT,[System.Drawing.Imaging.ImageFormat]::Jpeg)',
         // Physical size, the image size and the screen's scale, so draw can turn its pixels into overlay points.
         "Write-Output ('{0} {1} {2} {3} {4}' -f $b.Width,$b.Height,$o.Width,$o.Height,([System.Drawing.Graphics]::FromHwnd([IntPtr]::Zero).DpiX/96))",
       ].join(';');
@@ -766,7 +766,7 @@ export function createTools({
           '-EncodedCommand',
           Buffer.from(ps, 'utf16le').toString('base64'),
         ],
-        { env: { ...process.env, JARVIS_SHOT: file } },
+        { env: { ...process.env, VOICEASSISTANTS_SHOT: file } },
       );
       if (r.err) throw new Error('Screen capture failed.');
       const [pw, ph, iw, ih, sc] = r.stdout.trim().split(/\s+/).map(Number);

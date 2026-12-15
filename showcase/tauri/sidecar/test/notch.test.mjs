@@ -1,5 +1,5 @@
 // The notch capsule (#86): off unless picked, only on a Mac with a notched screen (notch.mjs), and in the overlay
-// (showcase/jarvis/notch.js) it takes clicks only with something to act on and tells screen readers the whole reply
+// (showcase/voiceassistants/notch.js) it takes clicks only with something to act on and tells screen readers the whole reply
 // once, not every streamed word. Run: npm test
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -136,7 +136,7 @@ const ctx = {
 };
 ctx.window.Jarvis = { safe: { top: 38, notch: { x: 666, w: 180, h: 38 } }, wake: noop };
 vm.runInNewContext(
-  fs.readFileSync(new URL('../../../jarvis/notch.js', import.meta.url), 'utf8'),
+  fs.readFileSync(new URL('../../../voiceassistants/notch.js', import.meta.url), 'utf8'),
   ctx,
 );
 const R = ctx.window.Jarvis;

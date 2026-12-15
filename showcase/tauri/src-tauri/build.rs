@@ -1,5 +1,5 @@
 // On macOS, compiles the Swift helpers into the sidecar paths Tauri bundles (externalBin):
-// jarvis-voice (talk chord + speech) and jarvis-hands (window capture, reading and controlling apps).
+// voiceassistants-voice (talk chord + speech) and voiceassistants-hands (window capture, reading and controlling apps).
 fn main() {
     #[cfg(target_os = "macos")]
     {
@@ -19,7 +19,7 @@ fn build_swift_helper(name: &str) {
     let arch = if target.starts_with("aarch64") { "arm64" } else { "x86_64" };
     let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets this")).join("binaries");
     std::fs::create_dir_all(&dir).expect("create binaries dir");
-    let out = dir.join(format!("jarvis-{name}-{target}"));
+    let out = dir.join(format!("voiceassistants-{name}-{target}"));
     let status = Command::new("swiftc")
         .args(["-O", "-swift-version", "5", "-target", &format!("{arch}-apple-macos11.0")])
         // Newer than macOS 11: loaded only where it exists (used behind #available).

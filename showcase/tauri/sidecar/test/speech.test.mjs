@@ -386,7 +386,7 @@ console.log('speech early and cap tests: passed');
   assert.equal(cueFeel('No cue here.'), null);
   assert.equal(cueFeel('[narrator] Once.'), null);
   const agent = (await import('node:fs')).readFileSync(
-    new URL('../../../jarvis/agent.js', import.meta.url),
+    new URL('../../../voiceassistants/agent.js', import.meta.url),
     'utf8',
   );
   const drawn = agent.slice(

@@ -185,7 +185,9 @@ assert.deepEqual(toolsFor('hacker', all), [], 'an unknown type gets nothing');
 
 // finish: short words, real files inside its own folder.
 {
-  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-agents-')));
+  const root = fs.realpathSync.native(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'voiceassistants-agents-')),
+  );
   const dir = path.join(root, 'job'),
     out = path.join(root, 'Desktop');
   fs.mkdirSync(path.join(dir, 'files'), { recursive: true });
@@ -672,7 +674,9 @@ assert.match(
 }
 // The manager, with a fake fork: folders, states, limits, yes/no, finishing, stopping.
 {
-  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-agentmgr-')));
+  const home = fs.realpathSync.native(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'voiceassistants-agentmgr-')),
+  );
   const root = path.join(home, 'Jarvis');
   let T = new Date(2026, 10, 13, 14, 5).getTime();
   const children = [],
@@ -997,7 +1001,7 @@ assert.match(
     mgr.start({ type: 'maker', title: 'x', brief: 'x', deliver_to: '~/.ssh' }),
     /Can't deliver/,
   );
-  // Next launch: one still marked working was cut off when Jarvis closed.
+  // Next launch: one still marked working was cut off when VoiceAssistants closed.
   const live = await mgr.start({ type: 'maker', title: 'Cut off', brief: 'x' });
   mgr.stopAll();
   await tick();
@@ -1009,7 +1013,7 @@ assert.match(
   const again = mk();
   await again.loaded;
   assert.equal(again.get(live.id).state, 'stopped');
-  assert.equal(again.get(live.id).reason, 'Jarvis closed');
+  assert.equal(again.get(live.id).reason, 'VoiceAssistants closed');
   assert.equal(again.get(a.id).title, 'Dog brand landing page', 'earlier agents are known again');
   again.stopAll();
   await tick();
@@ -1059,7 +1063,9 @@ assert.match(
 
 // Handoffs carry the user's exact words: into the agent's brief, into steering, and back in the news.
 {
-  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-agentwords-')));
+  const home = fs.realpathSync.native(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'voiceassistants-agentwords-')),
+  );
   const children = [];
   const fork = () => {
     const c = new EventEmitter();
@@ -1163,7 +1169,9 @@ assert.match(
 
 // Subagents: a specialist's role, type and model go into the launch; a continued run stays with it.
 {
-  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-subagent-')));
+  const home = fs.realpathSync.native(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'voiceassistants-subagent-')),
+  );
   const children = [],
     asked = [];
   const fork = () => {

@@ -15,8 +15,8 @@
 #
 # Asset names are stable (no version in them) so https://github.com/EricTechPro/jarvis/releases/latest/download/<name>
 # always points at the newest published release. get.sh and get.ps1 download these names:
-#   Jarvis-macos-arm64.dmg  Jarvis-macos-x64.dmg  Jarvis-windows-x64-setup.exe
-#   Jarvis-linux-x64.AppImage  Jarvis-linux-x64.deb  Jarvis-linux-x64.rpm
+#   VoiceAssistants-macos-arm64.dmg  VoiceAssistants-macos-x64.dmg  VoiceAssistants-windows-x64-setup.exe
+#   VoiceAssistants-linux-x64.AppImage  VoiceAssistants-linux-x64.deb  VoiceAssistants-linux-x64.rpm
 name: Release
 
 on:
@@ -126,7 +126,7 @@ jobs:
 
       # No Developer ID: the stable self-signed certificate into a throwaway keychain (removed at the end of the job).
       # It's untrusted, so `find-identity -v` hides it; it's found without -v and passed to Tauri by SHA-1, and Tauri
-      # signs the app and every helper in Contents/MacOS with it (hardened runtime, Jarvis.entitlements).
+      # signs the app and every helper in Contents/MacOS with it (hardened runtime, VoiceAssistants.entitlements).
       - name: Import the self-signed signing certificate
         if: runner.os == 'macOS' && env.HAS_SELF_CERT == 'true'
         env:
@@ -207,23 +207,23 @@ jobs:
           if (-not $setup) { throw 'No installer was built' }
           $p = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait -PassThru
           if ($p.ExitCode) { throw "The installer failed (exit code $($p.ExitCode))" }
-          $app = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Jarvis'), (Join-Path $env:ProgramFiles 'Jarvis') -Filter jarvis.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $app) { throw 'jarvis.exe is not where the installer puts it' }
+          $app = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'VoiceAssistants'), (Join-Path $env:ProgramFiles 'VoiceAssistants') -Filter voiceassistants.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $app) { throw 'voiceassistants.exe is not where the installer puts it' }
           $dir = $app.DirectoryName
           "Installed in $dir"
-          $missing = @('jarvis-node.exe', 'jarvis-voice.exe', 'jarvis-hands.exe', 'sidecar/sidekick.mjs', 'msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') | Where-Object { -not (Test-Path (Join-Path $dir $_)) }
+          $missing = @('voiceassistants-node.exe', 'voiceassistants-voice.exe', 'voiceassistants-hands.exe', 'sidecar/sidekick.mjs', 'msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') | Where-Object { -not (Test-Path (Join-Path $dir $_)) }
           if ($missing) { throw "The installed app is missing: $($missing -join ', ')" }
-          & (Join-Path $dir 'jarvis-hands.exe') --self-test
+          & (Join-Path $dir 'voiceassistants-hands.exe') --self-test
           if ($LASTEXITCODE) { throw "The installed hands helper failed its self-test ($LASTEXITCODE)" }
-          $perms = & (Join-Path $dir 'jarvis-voice.exe') --perms
+          $perms = & (Join-Path $dir 'voiceassistants-voice.exe') --perms
           if (-not ($perms -match '"type":"perms"')) { throw "The installed voice helper didn't start: $perms" }
           # Voice off so the first run doesn't download the voice model.
-          $data = Join-Path $env:RUNNER_TEMP 'jarvis-installed'
+          $data = Join-Path $env:RUNNER_TEMP 'voiceassistants-installed'
           New-Item -ItemType Directory -Force $data | Out-Null
           Set-Content (Join-Path $data 'sidekick.json') '{"onboarded":true,"setupVersion":2,"voice":false}'
-          $env:JARVIS_DATA_DIR = $data
+          $env:VOICEASSISTANTS_DATA_DIR = $data
           $run = Start-Process -FilePath $app.FullName -PassThru
-          $logs = Join-Path $data 'Jarvis/Data/logs' # the old-layout sidekick.json above moves in there first
+          $logs = Join-Path $data 'VoiceAssistants/Data/logs' # the old-layout sidekick.json above moves in there first
           $started = $false
           for ($i = 0; $i -lt 60; $i++) {
             Start-Sleep -Seconds 1
@@ -233,10 +233,10 @@ jobs:
           $alive = -not $run.HasExited
           if ($alive) { taskkill /PID $run.Id /T /F | Out-Null }
           if (-not ($started -and $alive)) {
-            Get-Content (Join-Path $env:USERPROFILE 'Jarvis/Data/logs/sidekick.log') -ErrorAction SilentlyContinue | Select-Object -Last 40
-            throw "The installed Jarvis didn't start its sidecar (started: $started, still running: $alive)"
+            Get-Content (Join-Path $env:USERPROFILE 'VoiceAssistants/Data/logs/sidekick.log') -ErrorAction SilentlyContinue | Select-Object -Last 40
+            throw "The installed VoiceAssistants didn't start its sidecar (started: $started, still running: $alive)"
           }
-          "The installed Jarvis started its sidecar (pid $($run.Id))"
+          "The installed VoiceAssistants started its sidecar (pid $($run.Id))"
 
       # Tauri notarizes the app inside; the DMG around it is a download of its own that macOS checks too.
       - name: Notarize the DMG
@@ -300,7 +300,7 @@ jobs:
           else
             TAG="v$VER"
           fi
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --title "Jarvis $TAG" --generate-notes || true
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --title "VoiceAssistants $TAG" --generate-notes || true
           shopt -s nullglob
           B=src-tauri/target/${{ matrix.target }}/release/bundle
           case "${{ matrix.target }}" in
@@ -319,12 +319,12 @@ jobs:
             cp "$1" "$name"; files+=("$name")
             if [ -f "$1.sig" ]; then cp "$1.sig" "$name.sig"; files+=("$name.sig"); fi
           }
-          stage "Jarvis-$P.dmg" $B/dmg/*.dmg
-          stage "Jarvis-$P.app.tar.gz" $B/macos/*.app.tar.gz
-          stage "Jarvis-$P-setup.exe" $B/nsis/*-setup.exe
-          stage "Jarvis-$P.AppImage" $B/appimage/*.AppImage
-          stage "Jarvis-$P.deb" $B/deb/*.deb
-          stage "Jarvis-$P.rpm" $B/rpm/*.rpm
+          stage "VoiceAssistants-$P.dmg" $B/dmg/*.dmg
+          stage "VoiceAssistants-$P.app.tar.gz" $B/macos/*.app.tar.gz
+          stage "VoiceAssistants-$P-setup.exe" $B/nsis/*-setup.exe
+          stage "VoiceAssistants-$P.AppImage" $B/appimage/*.AppImage
+          stage "VoiceAssistants-$P.deb" $B/deb/*.deb
+          stage "VoiceAssistants-$P.rpm" $B/rpm/*.rpm
           [ ${#files[@]} -gt 0 ] || { echo "No installers were built"; exit 1; }
           printf 'Uploading %s\n' "${files[@]}"
           gh release upload "$TAG" "${files[@]}" --clobber
@@ -356,15 +356,15 @@ jobs:
             const api = Object.fromEntries(JSON.parse(fs.readFileSync("assets.json", "utf8")).assets.map((a) => [a.name, a.apiUrl]));
             const link = (f) => { if (!api[f]) throw new Error(`${f} is not on the release`); return api[f]; };
             const platforms = {
-              "darwin-aarch64": "Jarvis-macos-arm64.app.tar.gz",
-              "darwin-x86_64": "Jarvis-macos-x64.app.tar.gz",
-              "windows-x86_64": "Jarvis-windows-x64-setup.exe",
+              "darwin-aarch64": "VoiceAssistants-macos-arm64.app.tar.gz",
+              "darwin-x86_64": "VoiceAssistants-macos-x64.app.tar.gz",
+              "windows-x86_64": "VoiceAssistants-windows-x64-setup.exe",
             };
             // The Linux beta leg may have failed: its AppImage is listed only when it and its signature are there.
-            const linux = "Jarvis-linux-x64.AppImage";
+            const linux = "VoiceAssistants-linux-x64.AppImage";
             if (api[linux] && fs.existsSync("sigs/" + linux + ".sig")) platforms["linux-x86_64"] = linux;
             else console.log("No Linux AppImage on this release: latest.json leaves Linux out.");
-            const out = { version: VER, notes: `Jarvis ${VER}`, pub_date: new Date().toISOString(), platforms: {} };
+            const out = { version: VER, notes: `VoiceAssistants ${VER}`, pub_date: new Date().toISOString(), platforms: {} };
             for (const [k, f] of Object.entries(platforms)) out.platforms[k] = { signature: sig(f + ".sig"), url: link(f) };
             fs.writeFileSync("latest.json", JSON.stringify(out, null, 2));
           '

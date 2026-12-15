@@ -11,10 +11,10 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SIDECAR = path.resolve(HERE, '..');
-const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-console-smoke-'));
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'voiceassistants-console-smoke-'));
 const child = spawn(process.execPath, [path.join(SIDECAR, 'sidekick.mjs')], {
   cwd: SIDECAR,
-  env: { ...process.env, JARVIS_DATA_DIR: dataDir },
+  env: { ...process.env, VOICEASSISTANTS_DATA_DIR: dataDir },
   stdio: ['pipe', 'pipe', 'pipe'],
 });
 
@@ -64,12 +64,12 @@ child.stdin.write(JSON.stringify({ type: 'lan_control', action: 'status' }) + '\
 
 const outcome = await done;
 
-// Opt-in real-model chat round-trip (JARVIS_SMOKE_CHAT=1): one tiny message through the console
+// Opt-in real-model chat round-trip (VOICEASSISTANTS_SMOKE_CHAT=1): one tiny message through the console
 // protocol. The agent may take minutes, so the deadline is generous and the reply is asserted to
 // be a non-empty string carrying a session id.
 let chatMsg = null;
 let chatOutcome = 'skipped';
-if (process.env.JARVIS_SMOKE_CHAT === '1' && outcome === 'ok') {
+if (process.env.VOICEASSISTANTS_SMOKE_CHAT === '1' && outcome === 'ok') {
   child.stdin.write(
     JSON.stringify({
       type: 'hermes_console',
@@ -126,7 +126,7 @@ else if (
   lanMsg.hasToken !== false
 )
   problems.push(`unexpected lan status: ${JSON.stringify(lanMsg).slice(0, 200)}`);
-if (process.env.JARVIS_SMOKE_CHAT === '1') {
+if (process.env.VOICEASSISTANTS_SMOKE_CHAT === '1') {
   if (chatOutcome !== 'ok') problems.push(`chat round-trip did not answer (${chatOutcome})`);
   else if (chatMsg.error)
     problems.push(`chat reply was an error state: ${chatMsg.error.code}: ${chatMsg.error.message}`);
@@ -147,8 +147,8 @@ const sessDetail = sessionsMsg.error
   ? `sessions error ${sessionsMsg.error.code}`
   : `${sessionsMsg.sessions.length} sessions merged across profiles`;
 const chatDetail =
-  process.env.JARVIS_SMOKE_CHAT !== '1'
-    ? 'chat skipped (JARVIS_SMOKE_CHAT=1 to include)'
+  process.env.VOICEASSISTANTS_SMOKE_CHAT !== '1'
+    ? 'chat skipped (VOICEASSISTANTS_SMOKE_CHAT=1 to include)'
     : chatMsg?.error
       ? `chat error ${chatMsg.error.code}`
       : `chat round-trip ok ("${(chatMsg?.reply ?? '').slice(0, 40)}")`;

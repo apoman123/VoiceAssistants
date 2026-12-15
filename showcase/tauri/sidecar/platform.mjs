@@ -24,9 +24,10 @@ export function platformLine(
   return `Platform: ${platform}.`;
 }
 
-/** Linux: "x11" or "wayland". The app says which (JARVIS_SESSION); run without it, the same signs the app reads. */
+/** Linux: "x11" or "wayland". The app says which (VOICEASSISTANTS_SESSION); run without it, the same signs the app reads. */
 export function linuxSession(env = process.env) {
-  if (env.JARVIS_SESSION === 'x11' || env.JARVIS_SESSION === 'wayland') return env.JARVIS_SESSION;
+  if (env.VOICEASSISTANTS_SESSION === 'x11' || env.VOICEASSISTANTS_SESSION === 'wayland')
+    return env.VOICEASSISTANTS_SESSION;
   return String(env.XDG_SESSION_TYPE ?? '').toLowerCase() === 'wayland' || env.WAYLAND_DISPLAY
     ? 'wayland'
     : 'x11';
@@ -37,7 +38,7 @@ export function linuxSession(env = process.env) {
 export const seesPointer = (platform, session) => platform !== 'linux' || session === 'x11';
 
 /** Whether the app can hold global shortcuts and watch the talk keys itself. On Wayland no app can: there the
- *  user binds keys to `jarvis --summon`, `--talk` and the rest in the desktop's keyboard settings. */
+ *  user binds keys to `voiceassistants --summon`, `--talk` and the rest in the desktop's keyboard settings. */
 export const hasHotkeys = (platform, session) => platform !== 'linux' || session === 'x11';
 
 /** The pairs offered for the talk keys (held to talk), the default first: the setup guide's lists. On a PC no Win key
@@ -128,7 +129,7 @@ export const needsVoiceModel = (platform) => platform === 'win32' || platform ==
 export const hasWakeWord = (platform) => platform === 'darwin' || needsVoiceModel(platform);
 
 /** Whether the hands helper's tools are on: always on macOS (they explain what's missing), elsewhere when the
- *  helper is there (Jarvis sets JARVIS_HANDS to it). */
+ *  helper is there (VoiceAssistants sets VOICEASSISTANTS_HANDS to it). */
 export const hasHands = (platform, hands) => platform === 'darwin' || !!hands;
 
 /** Ask About an Area (the snap shortcut and menu item): the helper's area selection, on macOS and Windows.

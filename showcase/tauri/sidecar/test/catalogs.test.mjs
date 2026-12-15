@@ -7,7 +7,7 @@ import { getModel, getModelsForProvider, setProviderCatalog } from '@kenkaiiii/g
 import { CATALOG_PROVIDERS, REFRESH_MS, RETRY_MS, createCatalogs } from '../catalogs.mjs';
 import { flushWrites } from '../store.mjs';
 
-const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jarvis-catalogs-'));
+const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'voiceassistants-catalogs-'));
 const row = (id, o = {}) => ({
   id,
   name: id,

@@ -207,8 +207,8 @@ async function run({ agent: a, model: md, content }) {
     priorMessages: [],
     transformContext: (msgs) => trimRun(msgs, budget),
   };
-  const Fake = process.env.JARVIS_FAKE_AGENT
-    ? (await import(pathToFileURL(process.env.JARVIS_FAKE_AGENT).href)).default
+  const Fake = process.env.VOICEASSISTANTS_FAKE_AGENT
+    ? (await import(pathToFileURL(process.env.VOICEASSISTANTS_FAKE_AGENT).href)).default
     : null;
   if (Fake) agent = new Fake({ ...common, provider: md.provider });
   else if (route === 'claude-code')
@@ -235,7 +235,7 @@ async function run({ agent: a, model: md, content }) {
       provider: md.provider,
       maxTurnExtensions: 0,
       baseUrl: md.baseUrl,
-      transportSessionId: a.id ? `jarvis-agent-${a.id}` : undefined,
+      transportSessionId: a.id ? `voiceassistants-agent-${a.id}` : undefined,
       resolveCredentials: async () => {
         const c = await request({ t: 'creds' });
         if (!c?.apiKey) throw new Error(c?.error || 'No sign-in for this model.');

@@ -199,7 +199,7 @@ cases('write', (p) => checkWrite(p, HOME), [
   ['~/.ssh/authorized_keys', BLOCK],
   ['~/.gg/auth.json', BLOCK],
   ['/etc/hosts', BLOCK],
-  ['/Applications/Jarvis.app/Contents/x', BLOCK],
+  ['/Applications/VoiceAssistants.app/Contents/x', BLOCK],
   ['/usr/local/bin/x', BLOCK],
   ['~/.gitconfig', BLOCK],
   ['~/projects/app/.env', BLOCK],
@@ -905,7 +905,9 @@ cases('read-only loopholes', cmd, [
 ]);
 // Wildcards and symlinks into secrets, with real files: ~/.ss*/id_* reads ~/.ssh/id_rsa once the shell expands it.
 {
-  const home = fs.realpathSync(fs.mkdtempSync(nodePath.join(os.tmpdir(), 'jarvis-safety-')));
+  const home = fs.realpathSync(
+    fs.mkdtempSync(nodePath.join(os.tmpdir(), 'voiceassistants-safety-')),
+  );
   fs.mkdirSync(nodePath.join(home, '.ssh'));
   fs.writeFileSync(nodePath.join(home, '.ssh', 'id_rsa'), 'key');
   fs.writeFileSync(nodePath.join(home, 'notes.txt'), 'hi');
@@ -950,7 +952,7 @@ cases('read-only loopholes', cmd, [
   // An agent's own folder: overwriting inside it is fine without a yes; outside it, or through a link that leads out
   // of it, still asks, and protected files stay blocked.
   {
-    const own = nodePath.join(home, 'Jarvis', 'Agents', 'Dog page');
+    const own = nodePath.join(home, 'VoiceAssistants', 'Agents', 'Dog page');
     fs.mkdirSync(nodePath.join(own, 'files'), { recursive: true });
     fs.writeFileSync(nodePath.join(own, 'files', 'index.html'), 'x');
     fs.writeFileSync(nodePath.join(home, 'notes.txt'), 'x');
@@ -960,7 +962,11 @@ cases('read-only loopholes', cmd, [
       SAFE,
       'overwriting in its own folder needs no yes',
     );
-    assert.equal(w('~/Jarvis/Agents/Dog page/files/index.html').level, SAFE, 'also written from ~');
+    assert.equal(
+      w('~/VoiceAssistants/Agents/Dog page/files/index.html').level,
+      SAFE,
+      'also written from ~',
+    );
     assert.equal(w('~/notes.txt').level, ASK, 'overwriting outside its folder still asks');
     assert.equal(
       w(nodePath.join(own, '..', 'other', 'a.txt')).level,
@@ -1240,40 +1246,42 @@ console.log('safety loophole tests: passed');
   console.log('MCP safety tests: passed');
 }
 
-// Skills live in ~/Jarvis/Skills: only save_skill and install_skill (screened, and asked) write there, never
+// Skills live in ~/VoiceAssistants/Skills: only save_skill and install_skill (screened, and asked) write there, never
 // write_file or a shell redirect, so a page can't plant one; the agents' folder beside it stays writable.
 {
   const H = '/Users/k';
-  assert.equal(checkWrite('~/Jarvis/Skills/x/SKILL.md', H).level, BLOCK);
+  assert.equal(checkWrite('~/VoiceAssistants/Skills/x/SKILL.md', H).level, BLOCK);
   assert.equal(checkWrite('/Users/k/Jarvis/skills/x/notes.md', H).level, BLOCK, 'any case');
   assert.equal(
-    checkWrite('~/Jarvis/Agents/a/files/x.md', H).level,
+    checkWrite('~/VoiceAssistants/Agents/a/files/x.md', H).level,
     SAFE,
     'agents still save their work',
   );
   assert.equal(
-    classifyCommand('echo hi > ~/Jarvis/Skills/x/SKILL.md', H, { exists: () => false }).level,
+    classifyCommand('echo hi > ~/VoiceAssistants/Skills/x/SKILL.md', H, { exists: () => false })
+      .level,
     BLOCK,
   );
   assert.equal(
-    classifyCommand('cp a.md ~/Jarvis/Skills/x/SKILL.md', H, { exists: () => false }).level,
+    classifyCommand('cp a.md ~/VoiceAssistants/Skills/x/SKILL.md', H, { exists: () => false })
+      .level,
     ASK,
     'a copy asks first',
   );
   assert.equal(
-    classifyCommand('cat ~/Jarvis/Skills/pdf/SKILL.md', H, { exists: () => false }).level,
+    classifyCommand('cat ~/VoiceAssistants/Skills/pdf/SKILL.md', H, { exists: () => false }).level,
     SAFE,
     'reading one is fine',
   );
   console.log('safety (skills folder) tests: passed');
 }
 
-// Jarvis' own data (~/Jarvis/Data: settings, memory, chats) is protected as ~/.gg was: readable, never written by a
+// VoiceAssistants' own data (~/VoiceAssistants/Data: settings, memory, chats) is protected as ~/.gg was: readable, never written by a
 // tool, and the Windows key store there is never read.
 {
   const H = '/Users/k',
     WH = 'C:\\Users\\ken';
-  assert.equal(checkWrite('~/Jarvis/Data/settings.json', H).level, BLOCK);
+  assert.equal(checkWrite('~/VoiceAssistants/Data/settings.json', H).level, BLOCK);
   assert.equal(checkWrite('/Users/k/jarvis/data/memory.json', H).level, BLOCK, 'any case');
   assert.equal(
     checkWrite('C:\\Users\\ken\\Jarvis\\Data\\settings.json', WH).level,
@@ -1281,24 +1289,33 @@ console.log('safety loophole tests: passed');
     'on Windows too',
   );
   assert.equal(
-    classifyCommand('echo {} > ~/Jarvis/Data/settings.json', H, { exists: () => false }).level,
+    classifyCommand('echo {} > ~/VoiceAssistants/Data/settings.json', H, { exists: () => false })
+      .level,
     BLOCK,
   );
   assert.equal(
-    classifyCommand('rm -rf ~/Jarvis/Data', H, { exists: () => true }).level,
+    classifyCommand('rm -rf ~/VoiceAssistants/Data', H, { exists: () => true }).level,
     ASK,
     'deleting asks first, as for ~/.gg',
   );
-  assert.equal(checkRead('~/Jarvis/Data/secrets.json', H).level, BLOCK, 'the Windows key store');
+  assert.equal(
+    checkRead('~/VoiceAssistants/Data/secrets.json', H).level,
+    BLOCK,
+    'the Windows key store',
+  );
   assert.equal(checkRead('C:\\Users\\ken\\Jarvis\\Data\\secrets.json', WH).level, BLOCK);
   assert.equal(
-    checkRead('~/Jarvis/Data/logs/2026-11-18.log', H).level,
+    checkRead('~/VoiceAssistants/Data/logs/2026-11-18.log', H).level,
     SAFE,
     'reading its own logs is fine',
   );
-  assert.equal(checkWrite('~/Jarvis/Database/x.md', H).level, SAFE, 'only the Data folder itself');
   assert.equal(
-    checkWrite('~/Jarvis/Agents/a/files/Data/x.md', H).level,
+    checkWrite('~/VoiceAssistants/Database/x.md', H).level,
+    SAFE,
+    'only the Data folder itself',
+  );
+  assert.equal(
+    checkWrite('~/VoiceAssistants/Agents/a/files/Data/x.md', H).level,
     SAFE,
     'an agent folder named Data is theirs',
   );
@@ -1308,7 +1325,7 @@ console.log('safety loophole tests: passed');
 // A read-only folder (the second brain's _raw): reading is fine; writing, overwriting, moving, renaming and deleting
 // never, also through a link, in another letter case (macOS, Windows), from a command started inside it or via sh -c.
 {
-  const T = fs.realpathSync(fs.mkdtempSync(nodePath.join(os.tmpdir(), 'jarvis-raw-')));
+  const T = fs.realpathSync(fs.mkdtempSync(nodePath.join(os.tmpdir(), 'voiceassistants-raw-')));
   try {
     const H = nodePath.join(T, 'home'),
       B = nodePath.join(H, 'Brain'),
@@ -1431,7 +1448,7 @@ console.log('safety loophole tests: passed');
 // there (or a repo, or the folder it extracts into) would reach _raw without naming it, and with Allow prompts
 // skipped an ASK runs by itself. Those are refused; so is any changing command whose folder can't be told.
 {
-  const T = fs.realpathSync(fs.mkdtempSync(nodePath.join(os.tmpdir(), 'jarvis-rawtree-')));
+  const T = fs.realpathSync(fs.mkdtempSync(nodePath.join(os.tmpdir(), 'voiceassistants-rawtree-')));
   try {
     const H = nodePath.join(T, 'home'),
       B = nodePath.join(H, 'Brain'),

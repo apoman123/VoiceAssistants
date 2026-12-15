@@ -1,4 +1,4 @@
-// Jarvis's own brain inside a Gemini Live call (live.mjs): the same prompt Classic builds, plus a few lines for talking
+// VoiceAssistants's own brain inside a Gemini Live call (live.mjs): the same prompt Classic builds, plus a few lines for talking
 // out loud, and the same tools. The tools are declared to Gemini here, in one place, and every call Gemini makes runs
 // through that tool's own execute, so Allow prompts, allowActions, skipAllow and read-only folders work as in Classic.
 // Everything else (the hotkey, playback, captions, the panel) stays with the caller, which hears it through emit():

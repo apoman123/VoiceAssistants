@@ -15,7 +15,7 @@
     DIM = '#8ab8b0',
     CORAL = '#ff8a7a',
     NOTE = '#e9a196';
-  const MONO = '"Martian Mono", "Jarvis Arabic", ui-monospace, monospace';
+  const MONO = '"Martian Mono", "VoiceAssistants Arabic", ui-monospace, monospace';
   /** Parse a '#rrggbb' hex colour into [r, g, b] bytes. */
   const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
   /** Build an rgba() CSS string from a hex colour and an alpha. */

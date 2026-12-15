@@ -1,11 +1,11 @@
-// Markdown in the Sidekick's replies (showcase/jarvis/markdown.js, shared with the overlay). Run: npm test
+// Markdown in the Sidekick's replies (showcase/voiceassistants/markdown.js, shared with the overlay). Run: npm test
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 
 const ctx = vm.createContext({});
 vm.runInContext(
-  fs.readFileSync(new URL('../../../jarvis/markdown.js', import.meta.url), 'utf8'),
+  fs.readFileSync(new URL('../../../voiceassistants/markdown.js', import.meta.url), 'utf8'),
   ctx,
 );
 const md = ctx.Jarvis.md;

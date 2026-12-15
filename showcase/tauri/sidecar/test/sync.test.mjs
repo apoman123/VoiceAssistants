@@ -4,10 +4,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-sync-test-'));
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'voiceassistants-sync-test-'));
 process.env.HOME = TMP;
 process.env.USERPROFILE = TMP;
-delete process.env.JARVIS_DATA_DIR;
+delete process.env.VOICEASSISTANTS_DATA_DIR;
 process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
 const {
   merge,
@@ -427,11 +427,11 @@ assert.deepEqual(checkFolder('~/Cloud', TMP), { ok: true, dir: path.join(TMP, 'C
   );
 }
 
-// The store says when memory couldn't be read (trusted: false) or came from a newer Jarvis (readOnly).
+// The store says when memory couldn't be read (trusted: false) or came from a newer VoiceAssistants (readOnly).
 {
   const fresh = async (name, files = {}) => {
-    process.env.JARVIS_DATA_DIR = path.join(TMP, name);
-    const dir = path.join(TMP, name, 'Jarvis', 'Data');
+    process.env.VOICEASSISTANTS_DATA_DIR = path.join(TMP, name);
+    const dir = path.join(TMP, name, 'VoiceAssistants', 'Data');
     fs.mkdirSync(dir, { recursive: true });
     for (const [n, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, n), text);
     return (await import(`../store.mjs?${name}`)).syncSnapshot();
@@ -454,8 +454,8 @@ assert.deepEqual(checkFolder('~/Cloud', TMP), { ok: true, dir: path.join(TMP, 'C
   const newer = await fresh('newer', {
     'memory.json': JSON.stringify({ version: 2, commitments: [] }),
   });
-  assert.ok(newer.readOnly && !newer.trusted, 'memory from a newer Jarvis');
-  delete process.env.JARVIS_DATA_DIR;
+  assert.ok(newer.readOnly && !newer.trusted, 'memory from a newer VoiceAssistants');
+  delete process.env.VOICEASSISTANTS_DATA_DIR;
 }
 // A folder set up before the rename (Roamies Sync/, its old check) keeps working, in place, so older copies still sync.
 {

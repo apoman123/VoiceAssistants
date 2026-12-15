@@ -82,18 +82,18 @@ jobs:
       - name: Test the macOS voice helper
         if: runner.os == 'macOS'
         run: |
-          src-tauri/binaries/jarvis-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-gain
-          src-tauri/binaries/jarvis-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-wake
-          src-tauri/binaries/jarvis-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-snap
-          src-tauri/binaries/jarvis-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-clicks
-          src-tauri/binaries/jarvis-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-chord
-          src-tauri/binaries/jarvis-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-mics
-          src-tauri/binaries/jarvis-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-livemic
+          src-tauri/binaries/voiceassistants-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-gain
+          src-tauri/binaries/voiceassistants-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-wake
+          src-tauri/binaries/voiceassistants-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-snap
+          src-tauri/binaries/voiceassistants-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-clicks
+          src-tauri/binaries/voiceassistants-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-chord
+          src-tauri/binaries/voiceassistants-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-mics
+          src-tauri/binaries/voiceassistants-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-livemic
 
       - name: Test the macOS hands helper
         if: runner.os == 'macOS'
         run: |
-          src-tauri/binaries/jarvis-hands-"$(rustc -vV | sed -n 's/^host: //p')" --self-test
+          src-tauri/binaries/voiceassistants-hands-"$(rustc -vV | sed -n 's/^host: //p')" --self-test
 
       # The shell's own checks (second-launch flags; on Linux the session, click areas, autostart and screenshots).
       - name: Test the app shell
@@ -117,39 +117,39 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           cargo test --release --locked --manifest-path src-tauri/hands-win/Cargo.toml --target x86_64-pc-windows-msvc
-          src-tauri/binaries/jarvis-hands-x86_64-pc-windows-msvc.exe --self-test
+          src-tauri/binaries/voiceassistants-hands-x86_64-pc-windows-msvc.exe --self-test
 
       # The real helper against a real app (Notepad): list, locate, capture, read, fill, read back, OCR (skipped with a
       # reason when the runner has no OCR language) and refusing a terminal.
       - name: Smoke test the Windows hands helper
         if: runner.os == 'Windows'
-        run: src-tauri/binaries/jarvis-hands-x86_64-pc-windows-msvc.exe --smoke
+        run: src-tauri/binaries/voiceassistants-hands-x86_64-pc-windows-msvc.exe --smoke
 
-      # The debug app starts under a virtual X screen, moves the old-layout sidekick.json into Jarvis/Data, starts its
-      # sidecar (its "start" log line, in Jarvis/Data/logs) and keeps running; a
+      # The debug app starts under a virtual X screen, moves the old-layout sidekick.json into VoiceAssistants/Data, starts its
+      # sidecar (its "start" log line, in VoiceAssistants/Data/logs) and keeps running; a
       # second launch with --summon reaches it (single instance over D-Bus) and the overlay reports its click areas.
       - name: Smoke test the Linux app
         if: runner.os == 'Linux'
         run: |
           cat > "$RUNNER_TEMP/smoke.sh" <<'SH'
           set -u
-          export JARVIS_DATA_DIR="$RUNNER_TEMP/jarvis-data" JARVIS_TRACE=1
-          mkdir -p "$JARVIS_DATA_DIR"
-          echo '{"onboarded":true,"setupVersion":2,"voice":false}' > "$JARVIS_DATA_DIR/sidekick.json"
-          src-tauri/target/debug/jarvis > "$RUNNER_TEMP/app.log" 2>&1 &
+          export VOICEASSISTANTS_DATA_DIR="$RUNNER_TEMP/voiceassistants-data" VOICEASSISTANTS_TRACE=1
+          mkdir -p "$VOICEASSISTANTS_DATA_DIR"
+          echo '{"onboarded":true,"setupVersion":2,"voice":false}' > "$VOICEASSISTANTS_DATA_DIR/sidekick.json"
+          src-tauri/target/debug/voiceassistants > "$RUNNER_TEMP/app.log" 2>&1 &
           pid=$!
           started=false
           for _ in $(seq 60); do
             sleep 1
             kill -0 $pid 2>/dev/null || break
-            if grep -qs ' start ' "$JARVIS_DATA_DIR"/Jarvis/Data/logs/*.log; then started=true; break; fi
+            if grep -qs ' start ' "$VOICEASSISTANTS_DATA_DIR"/VoiceAssistants/Data/logs/*.log; then started=true; break; fi
           done
           shaped=false
           if $started; then
             # A cold runner can take a while to draw the first frame: wait up to 60 s, asking again every 15 s.
             for i in $(seq 60); do
               grep -q 'hit rects: \[(' "$RUNNER_TEMP/app.log" && break
-              if [ $(( (i - 1) % 15 )) = 0 ]; then src-tauri/target/debug/jarvis --summon; fi
+              if [ $(( (i - 1) % 15 )) = 0 ]; then src-tauri/target/debug/voiceassistants --summon; fi
               sleep 1
             done
             grep -q 'hit rects: \[(' "$RUNNER_TEMP/app.log" && shaped=true
@@ -157,10 +157,10 @@ jobs:
           alive=false; kill -0 $pid 2>/dev/null && alive=true
           kill $pid 2>/dev/null
           if ! { $started && $alive && $shaped; }; then
-            tail -40 "$RUNNER_TEMP/app.log"; tail -40 "$HOME/Jarvis/Data/logs/sidekick.log" "$JARVIS_DATA_DIR"/Jarvis/Data/logs/*.log 2>/dev/null
-            echo "Jarvis didn't start properly (sidecar started: $started, still running: $alive, Jarvis on screen: $shaped)"; exit 1
+            tail -40 "$RUNNER_TEMP/app.log"; tail -40 "$HOME/VoiceAssistants/Data/logs/sidekick.log" "$VOICEASSISTANTS_DATA_DIR"/VoiceAssistants/Data/logs/*.log 2>/dev/null
+            echo "VoiceAssistants didn't start properly (sidecar started: $started, still running: $alive, VoiceAssistants on screen: $shaped)"; exit 1
           fi
-          echo "Jarvis started its sidecar and showed Jarvis (pid $pid)"
+          echo "VoiceAssistants started its sidecar and showed VoiceAssistants (pid $pid)"
           SH
           dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24' bash "$RUNNER_TEMP/smoke.sh"
 
@@ -169,10 +169,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $data = Join-Path $env:RUNNER_TEMP 'jarvis-data'
-          $env:JARVIS_DATA_DIR = $data
-          $p = Start-Process -FilePath src-tauri/target/debug/jarvis.exe -PassThru
-          $logs = Join-Path $data 'Jarvis/Data/logs'
+          $data = Join-Path $env:RUNNER_TEMP 'voiceassistants-data'
+          $env:VOICEASSISTANTS_DATA_DIR = $data
+          $p = Start-Process -FilePath src-tauri/target/debug/voiceassistants.exe -PassThru
+          $logs = Join-Path $data 'VoiceAssistants/Data/logs'
           $started = $false
           for ($i = 0; $i -lt 60; $i++) {
             Start-Sleep -Seconds 1
@@ -182,13 +182,13 @@ jobs:
           $alive = -not $p.HasExited
           if ($alive) { taskkill /PID $p.Id /T /F | Out-Null }
           if (-not ($started -and $alive)) {
-            Get-Content (Join-Path $env:USERPROFILE 'Jarvis/Data/logs/sidekick.log') -ErrorAction SilentlyContinue | Select-Object -Last 40
-            throw "Jarvis didn't start its sidecar (started: $started, still running: $alive)"
+            Get-Content (Join-Path $env:USERPROFILE 'VoiceAssistants/Data/logs/sidekick.log') -ErrorAction SilentlyContinue | Select-Object -Last 40
+            throw "VoiceAssistants didn't start its sidecar (started: $started, still running: $alive)"
           }
-          "Jarvis started its sidecar (pid $($p.Id))"
+          "VoiceAssistants started its sidecar (pid $($p.Id))"
 
   mobile:
-    # Checks for the revived Jarvis Console app (mobile/): unit tests, typecheck and lint. Native
+    # Checks for the revived VoiceAssistants Console app (mobile/): unit tests, typecheck and lint. Native
     # artifacts are NOT built here — mobile/scripts/build_native.py runs on a machine with the
     # Android SDK / Xcode, as its README documents. Node 22 matches the dev runtime and keeps the
     # --experimental-strip-types test flag valid.

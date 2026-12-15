@@ -37,7 +37,7 @@ test("GET /api/model/catalog returns the fixture catalog's models", async () => 
     }),
   );
   await withServer(
-    { hermes: { env: { JARVIS_HERMES_HOME: home }, run: async () => '' } },
+    { hermes: { env: { VOICEASSISTANTS_HERMES_HOME: home }, run: async () => '' } },
     async (port) => {
       const res = await get(port, '/api/model/catalog');
       assert.equal(res.status, 200);
@@ -55,7 +55,7 @@ test("GET /api/model/catalog returns the fixture catalog's models", async () => 
 test('GET /api/model/catalog is status none when the catalog cache is missing', async () => {
   const home = tmp('hermes-nocat-');
   await withServer(
-    { hermes: { env: { JARVIS_HERMES_HOME: home }, run: async () => '' } },
+    { hermes: { env: { VOICEASSISTANTS_HERMES_HOME: home }, run: async () => '' } },
     async (port) => {
       const body = await (await get(port, '/api/model/catalog')).json();
       assert.equal(body.status, 'none');

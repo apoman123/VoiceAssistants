@@ -1,4 +1,4 @@
-// Skills: how-to memory, learned or installed from a link (a GitHub repo or folder, a skills.sh page, a SKILL.md). Each is ~/Jarvis/Skills/<slug>/SKILL.md, with name and description up top
+// Skills: how-to memory, learned or installed from a link (a GitHub repo or folder, a skills.sh page, a SKILL.md). Each is ~/VoiceAssistants/Skills/<slug>/SKILL.md, with name and description up top
 // (the agentskills / GG layout) and the steps below. Only the index (one line each) rides in the live state; the
 // steps are read with use_skill when one fits. Every save goes through checkSkill (safety.mjs) and loses its keys.
 import { randomBytes } from 'node:crypto';
@@ -8,9 +8,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { redactKeys } from './diagnostics.mjs';
 import { BLOCK, checkFetch, checkRead, checkSkill } from './safety.mjs';
-import { jarvisRoot } from './store.mjs';
+import { voiceassistantsRoot } from './store.mjs';
 
-export const SKILLS_DIR = path.join(jarvisRoot(), 'Skills');
+export const SKILLS_DIR = path.join(voiceassistantsRoot(), 'Skills');
 export const MAX_SKILLS = 60,
   MAX_STEPS = 6000,
   MAX_DESC = 200;
@@ -340,7 +340,7 @@ export async function httpGet(
       redirect: 'manual',
       signal: AbortSignal.timeout(timeout),
       headers: {
-        'user-agent': 'Jarvis',
+        'user-agent': 'VoiceAssistants',
         accept: json ? 'application/vnd.github+json' : 'text/plain, text/markdown, */*',
       },
     });

@@ -8,7 +8,7 @@
   font-display: block;
 }
 @font-face {
-  font-family: 'Jarvis Arabic';
+  font-family: 'VoiceAssistants Arabic';
   src: url('fonts/readex-pro-arabic.woff2') format('woff2');
   font-weight: 160 700;
   font-display: swap;
@@ -18,7 +18,7 @@
     U+204F;
 }
 @font-face {
-  font-family: 'Jarvis Arabic RTL';
+  font-family: 'VoiceAssistants Arabic RTL';
   src: url('fonts/readex-pro-arabic.woff2') format('woff2');
   font-weight: 160 700;
   font-display: swap;
@@ -52,7 +52,7 @@
   --danger: #ffb4a8;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --display: 'Doto', ui-monospace, monospace;
-  --mono: 'Martian Mono', 'Jarvis Arabic', ui-monospace, 'SF Mono', Menlo, monospace;
+  --mono: 'Martian Mono', 'VoiceAssistants Arabic', ui-monospace, 'SF Mono', Menlo, monospace;
   color-scheme: dark;
 }
 * {

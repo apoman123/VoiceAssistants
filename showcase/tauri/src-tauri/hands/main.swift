@@ -2,16 +2,16 @@
 // press keys or click into it. One command per run; prints one JSON object. Runs as a child of Jarvis,
 // so macOS attributes Screen Recording and Accessibility to Jarvis.
 //
-//   jarvis-hands windows                      visible windows, front to back
-//   jarvis-hands capture <out.jpg> front|app:<name>|window:<id>|screen
-//   jarvis-hands locate front|app:<name>|window:<id>   which window that is, without capturing (for the animation)
-//   jarvis-hands select <out.png>             drag to choose an area (built-in macOS selection UI)
-//   jarvis-hands ui front|app:<name>          the window's buttons, fields, etc. with ids
-//   jarvis-hands act <json>                   {"app":"Brave","steps":[{"do":"focus","id":3},{"do":"type","text":"hi"}]}
-//   jarvis-hands trusted [--prompt]           Accessibility permission status
-//   jarvis-hands locate-control <target> <id>  where one control (from `ui`) is on screen, for pointing
-//   jarvis-hands screencheck                  takes (and deletes) one test screenshot: {"seen": true|false}
-//   jarvis-hands guide accessibility|screen [<Jarvis.app>] [--preview]  drag-me-in panel under System Settings (until stdin closes)
+//   voiceassistants-hands windows                      visible windows, front to back
+//   voiceassistants-hands capture <out.jpg> front|app:<name>|window:<id>|screen
+//   voiceassistants-hands locate front|app:<name>|window:<id>   which window that is, without capturing (for the animation)
+//   voiceassistants-hands select <out.png>             drag to choose an area (built-in macOS selection UI)
+//   voiceassistants-hands ui front|app:<name>          the window's buttons, fields, etc. with ids
+//   voiceassistants-hands act <json>                   {"app":"Brave","steps":[{"do":"focus","id":3},{"do":"type","text":"hi"}]}
+//   voiceassistants-hands trusted [--prompt]           Accessibility permission status
+//   voiceassistants-hands locate-control <target> <id>  where one control (from `ui`) is on screen, for pointing
+//   voiceassistants-hands screencheck                  takes (and deletes) one test screenshot: {"seen": true|false}
+//   voiceassistants-hands guide accessibility|screen [<VoiceAssistants.app>] [--preview]  drag-me-in panel under System Settings (until stdin closes)
 import AppKit
 import ApplicationServices
 import CoreGraphics
@@ -33,8 +33,8 @@ func fail(_ msg: String) -> Never { out(["ok": false, "error": msg]) }
 let me = ProcessInfo.processInfo.processIdentifier
 let myParent = getppid()
 // Never point at Jarvis itself (its overlay windows cover every screen).
-func isJarvis(_ pid: pid_t) -> Bool {
-    pid == me || pid == myParent || NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.erictech.jarvis"
+func isVoiceAssistants(_ pid: pid_t) -> Bool {
+    pid == me || pid == myParent || NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.voiceassistants.app"
 }
 
 // ---------- windows ----------
@@ -46,7 +46,7 @@ func windows() -> [Win] {
     return list.compactMap { w in
         guard (w[kCGWindowLayer as String] as? Int) == 0,
               let id = w[kCGWindowNumber as String] as? Int,
-              let pid = w[kCGWindowOwnerPID as String] as? Int32, !isJarvis(pid),
+              let pid = w[kCGWindowOwnerPID as String] as? Int32, !isVoiceAssistants(pid),
               let b = w[kCGWindowBounds as String] as? [String: Double],
               (b["Width"] ?? 0) > 80, (b["Height"] ?? 0) > 60 else { return nil }
         return Win(id: id, pid: pid, app: (w[kCGWindowOwnerName as String] as? String) ?? "?",
@@ -104,7 +104,7 @@ func shotArea(_ w: Win, _ all: [Win], _ px: [Int]) -> CGRect? {
 func resolveWin(_ target: String) -> Win? {
     let all = windows()
     if target == "front" {
-        if let f = NSWorkspace.shared.frontmostApplication, !isJarvis(f.processIdentifier), let w = mainWindow(all.filter { $0.pid == f.processIdentifier }) { return w }
+        if let f = NSWorkspace.shared.frontmostApplication, !isVoiceAssistants(f.processIdentifier), let w = mainWindow(all.filter { $0.pid == f.processIdentifier }) { return w }
         return all.first
     }
     if target.hasPrefix("window:"), let id = Int(target.dropFirst(7)) { return all.first { $0.id == id } }
@@ -915,7 +915,7 @@ func pixelsOf(_ win: Win?) -> (CGImage, CGRect)? {
         let d = CGDisplayBounds(CGMainDisplayID())
         return Shot.image(d).map { ($0, d) }
     }
-    let file = NSTemporaryDirectory() + "jarvis-look-\(getpid()).png"
+    let file = NSTemporaryDirectory() + "voiceassistants-look-\(getpid()).png"
     defer { try? FileManager.default.removeItem(atPath: file) }
     guard run("/usr/sbin/screencapture", ["-x", "-o", "-t", "png", "-l", String(w.id), file]) == 0,
           let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: file) as CFURL, nil),
@@ -997,13 +997,13 @@ func axApp(_ w: Win) -> AXUIElement {
 // which turned typed digits into Cmd+1… and switched browser tabs.
 let src = CGEventSource(stateID: .privateState)
 
-// Background mode (the default; JARVIS_BG=0 turns it off). Jarvis acts in an app without the user's cursor or
+// Background mode (the default; VOICEASSISTANTS_BG=0 turns it off). Jarvis acts in an app without the user's cursor or
 // keyboard focus, so they can keep working: keys and typing go straight to that app, shortcuts like Cmd+S press the
 // app's own menu item, clicks are accessibility presses on what's at the spot, scrolls are sent to the app.
 // A step that only works with the real cursor (date pickers, a field that didn't take the typing, a spot with nothing
 // pressable) borrows it: the app comes forward, the step runs, then the cursor goes back where it was and the user's
 // app comes back to the front.
-let BG = ProcessInfo.processInfo.environment["JARVIS_BG"] != "0"
+let BG = ProcessInfo.processInfo.environment["VOICEASSISTANTS_BG"] != "0"
 var bgPid: pid_t? = nil
 var bgPoint = CGPoint.zero
 var fgActive = false
@@ -1071,7 +1071,7 @@ var userBusy = false
 /// Gives the cursor and the front app back.
 func borrowEnd(_ saved: (CGPoint?, NSRunningApplication?), _ w: Win) {
     if let c = saved.0 { CGWarpMouseCursorPosition(c); CGAssociateMouseAndMouseCursorPosition(1) }
-    if let prev = saved.1, prev.processIdentifier != w.pid, !isJarvis(prev.processIdentifier) { prev.activate(options: []) }
+    if let prev = saved.1, prev.processIdentifier != w.pid, !isVoiceAssistants(prev.processIdentifier) { prev.activate(options: []) }
     progress(["ev": "return"])
 }
 /// Set when a borrowed step's app didn't come forward, so nothing was pressed: why, for that step's error.
@@ -1511,7 +1511,7 @@ func runGuide(_ rest: [String]) -> Never {
 // The user's own API keys (Fish Audio) live in their login keychain: encrypted at rest, locked with their Mac
 // login, and readable without a prompt only by this signed helper. A secret comes in on stdin and goes out on
 // stdout, never in arguments (other processes can read those).
-let secretService = "com.erictech.jarvis"
+let secretService = "com.voiceassistants.app"
 func secretName(_ i: Int) -> String {
     guard args.count > i, args[i].range(of: "^[a-z0-9-]{1,40}$", options: .regularExpression) != nil else { fail("bad secret name") }
     return args[i]
@@ -1655,7 +1655,7 @@ case "windows":
 case "front":
     var o: [String: Any] = ["ok": true]
     let wins = windows()
-    let frontPid = NSWorkspace.shared.frontmostApplication.flatMap { isJarvis($0.processIdentifier) ? nil : $0.processIdentifier }
+    let frontPid = NSWorkspace.shared.frontmostApplication.flatMap { isVoiceAssistants($0.processIdentifier) ? nil : $0.processIdentifier }
     guard let pid = frontPid ?? wins.first?.pid, let app = NSRunningApplication(processIdentifier: pid) else { out(o) }
     o["app"] = app.localizedName ?? "?"
     if let b = app.bundleIdentifier { o["bundle"] = b }
@@ -1789,7 +1789,7 @@ case "find-text":
     guard args.count >= 3 else { fail("usage: find-text <target> <text>") }
     let t = args[1]
     var wins: [Win]
-    if t == "screen" { wins = windows().filter { !isJarvis($0.pid) } }
+    if t == "screen" { wins = windows().filter { !isVoiceAssistants($0.pid) } }
     else if t == "front", let f = resolve("front") { wins = windows().filter { $0.pid == f.pid } }
     else if t.hasPrefix("app:") { let name = String(t.dropFirst(4)); wins = windows().filter { appMatches($0.app, name) } }
     else if let w = resolve(t) { wins = [w] } else { wins = [] }
@@ -2263,7 +2263,7 @@ case "secret-delete":
 case "screencheck":
     // Screen Recording can read as allowed and still not work (say, before a relaunch), so take one real screenshot.
     guard CGPreflightScreenCaptureAccess() else { out(["ok": true, "seen": false]) }
-    let file = NSTemporaryDirectory() + "jarvis-screencheck-\(me).jpg"
+    let file = NSTemporaryDirectory() + "voiceassistants-screencheck-\(me).jpg"
     let code = run("/usr/sbin/screencapture", ["-x", "-t", "jpg", file])
     let size = ((try? FileManager.default.attributesOfItem(atPath: file))?[.size] as? Int) ?? 0
     try? FileManager.default.removeItem(atPath: file)

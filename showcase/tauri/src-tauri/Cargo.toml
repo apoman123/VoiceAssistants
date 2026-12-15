@@ -1,9 +1,9 @@
 [package]
-name = "jarvis"
+name = "voiceassistants"
 version = "0.4.0"
 edition = "2021"
 license = "AGPL-3.0-only"
-description = "Jarvis: an AI desktop companion (based on Roamies)"
+description = "VoiceAssistants: an AI desktop companion (based on Roamies)"
 repository = "https://github.com/EricTechPro/jarvis"
 homepage = "https://github.com/EricTechPro/jarvis"
 

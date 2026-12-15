@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { aboutJarvis } from '../about.mjs';
+import { aboutVoiceAssistants } from '../about.mjs';
 
-// The app's manual for about_jarvis: each platform's own wording, and only the features this copy has.
+// The app's manual for about_voiceassistants: each platform's own wording, and only the features this copy has.
 const base = {
   name: 'JARVIS',
   looks: ['JARVIS', 'GlayOS', 'Sarah'],
@@ -12,7 +12,7 @@ const base = {
   voice: false,
   hotkeys: false,
 };
-const mac = aboutJarvis({
+const mac = aboutVoiceAssistants({
   ...base,
   mac: true,
   snap: true,
@@ -21,10 +21,10 @@ const mac = aboutJarvis({
   hotkeys: true,
   wake: true,
 });
-const win = aboutJarvis(base);
-const linux = aboutJarvis({ ...base, linux: true, voice: true, wake: true });
+const win = aboutVoiceAssistants(base);
+const linux = aboutVoiceAssistants({ ...base, linux: true, voice: true, wake: true });
 assert.match(mac, /lives in the menu bar at the top of the screen/);
-assert.match(mac, /Show JARVIS, Ask JARVIS…, Ask About an Area…, Stop, Quit Jarvis/);
+assert.match(mac, /Show JARVIS, Ask JARVIS…, Ask About an Area…, Stop, Quit VoiceAssistants/);
 assert.match(mac, /Look: JARVIS, GlayOS or Sarah/);
 assert.match(mac, /Wake word \(say "Hey Jarvis"/);
 assert.match(mac, /Voice Provider: Fish Audio, Gemini or VoiceStudio/);

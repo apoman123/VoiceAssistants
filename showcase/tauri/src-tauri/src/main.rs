@@ -1,4 +1,4 @@
-// Menu-bar-only shell for the jarvis. One transparent, always-on-top, click-through webview per
+// Menu-bar-only shell for VoiceAssistants. One transparent, always-on-top, click-through webview per
 // monitor; a Node sidecar (gg-agent) is the brain and owns the tray menu, settings and logins.
 // No Dock icon (LSUIElement + Accessory policy) and no taskbar entries on Windows/Linux.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -345,7 +345,7 @@ fn set_typing(app: AppHandle, window: WebviewWindow, on: bool) {
         if !linux::unmanaged_overlay() {
             linux::activate(&window);
         }
-        // Opened from a hotkey (e.g. after an area snap), Jarvis isn't the active app and macOS 14+
+        // Opened from a hotkey (e.g. after an area snap), VoiceAssistants isn't the active app and macOS 14+
         // ignores plain focus requests, so make the overlay key directly, then ask to activate.
         #[cfg(target_os = "macos")]
         if let Ok(p) = window.ns_window() {
@@ -414,11 +414,11 @@ fn diagnostics(app: &AppHandle) -> Value {
         "webview": tauri::webview_version().ok(),
         "screens": screens,
         "primary": app.primary_monitor().ok().flatten().and_then(|m| m.name().cloned()),
-        "tray_icon": app.tray_by_id("jarvis").and_then(|t| t.rect().ok().flatten()).map(rect),
+        "tray_icon": app.tray_by_id("voiceassistants").and_then(|t| t.rect().ok().flatten()).map(rect),
         "panel": panel,
         "windows": app.webview_windows().keys().cloned().collect::<Vec<_>>(),
         "voice_helper": voice_binary().map(|p| p.exists()),
-        "hands_helper": helper_binary("jarvis-hands").map(|p| p.exists()),
+        "hands_helper": helper_binary("voiceassistants-hands").map(|p| p.exists()),
         "voice_running": app.state::<Voice>().0.lock().map(|v| v.is_some()).unwrap_or(false),
         "permissions": perms,
         "microphones": mics,
@@ -427,7 +427,7 @@ fn diagnostics(app: &AppHandle) -> Value {
 
 /// Accessibility (reading and controlling other apps) is checked by the hands helper.
 fn accessibility(prompt: bool) -> &'static str {
-    let Some(bin) = helper_binary("jarvis-hands") else { return "unknown" };
+    let Some(bin) = helper_binary("voiceassistants-hands") else { return "unknown" };
     let mut cmd = Command::new(bin);
     cmd.arg("trusted");
     if prompt {
@@ -483,7 +483,7 @@ async fn perm_request(kind: String) -> Value {
 #[tauri::command]
 fn open_settings(pane: String) {
     const PANES: [&str; 6] = ["Privacy_Microphone", "Privacy_SpeechRecognition", "Privacy_ScreenCapture", "Privacy_FilesAndFolders", "Privacy_AllFiles", "Privacy_Accessibility"];
-    // explorer hands ms-settings: links to the Settings app. Taskbar: where Jarvis' tray icon is switched on.
+    // explorer hands ms-settings: links to the Settings app. Taskbar: where VoiceAssistants' tray icon is switched on.
     if cfg!(windows) && (pane == "privacy-microphone" || pane == "taskbar") {
         let _ = hide_console(&mut Command::new("explorer")).arg(format!("ms-settings:{pane}")).spawn();
         return;
@@ -501,7 +501,7 @@ async fn screen_check() -> Value {
         return json!({ "unsupported": true });
     }
     tauri::async_runtime::spawn_blocking(|| {
-        let Some(bin) = helper_binary("jarvis-hands") else { return json!({ "unsupported": true }) };
+        let Some(bin) = helper_binary("voiceassistants-hands") else { return json!({ "unsupported": true }) };
         Command::new(bin)
             .arg("screencheck")
             .stdin(Stdio::null())
@@ -516,7 +516,7 @@ async fn screen_check() -> Value {
 }
 
 /// Shows the hands helper's panel under System Settings for one Privacy pane ("accessibility" or
-/// "screen"): Jarvis' icon to drag into the list, in case macOS left it out. Any other kind just
+/// "screen"): VoiceAssistants' icon to drag into the list, in case macOS left it out. Any other kind just
 /// closes it. The helper waits for Settings to open and leaves once its stdin (held here) closes.
 #[tauri::command]
 fn perm_guide(app: AppHandle, kind: Option<String>) {
@@ -524,8 +524,8 @@ fn perm_guide(app: AppHandle, kind: Option<String>) {
     #[cfg(target_os = "macos")]
     {
         let Some(kind) = kind.filter(|k| k == "accessibility" || k == "screen") else { return };
-        let Some(bin) = helper_binary("jarvis-hands") else { return };
-        // The Jarvis.app around this binary; a dev build has none, so the panel shows text only.
+        let Some(bin) = helper_binary("voiceassistants-hands") else { return };
+        // The VoiceAssistants.app around this binary; a dev build has none, so the panel shows text only.
         let bundle = std::env::current_exe()
             .ok()
             .and_then(|e| e.ancestors().find(|p| p.extension().is_some_and(|x| x == "app")).map(|p| p.to_string_lossy().into_owned()))
@@ -622,7 +622,7 @@ fn onboarding_finish(app: AppHandle, text: String) {
     if let Some(w) = app.get_webview_window(ONBOARDING_LABEL) {
         let _ = w.close();
     }
-    let tray = app.tray_by_id("jarvis").and_then(|t| t.rect().ok().flatten());
+    let tray = app.tray_by_id("voiceassistants").and_then(|t| t.rect().ok().flatten());
     let app2 = app.clone();
     // Let the guide window finish closing first, so the drop-in is the only thing moving.
     thread::spawn(move || {
@@ -755,13 +755,13 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
         Some(w) => w,
         None => {
             let b = WebviewWindowBuilder::new(app, PANEL_LABEL, WebviewUrl::App("panel/index.html".into()))
-                .title("Jarvis")
+                .title("VoiceAssistants")
                 .inner_size(PANEL_W, PANEL_H)
                 .resizable(false)
                 .maximizable(false)
                 .minimizable(false)
                 .decorations(false)
-                // macOS: the first click acts even while another app is active, instead of only activating Jarvis.
+                // macOS: the first click acts even while another app is active, instead of only activating VoiceAssistants.
                 .accept_first_mouse(true)
                 .always_on_top(true)
                 .skip_taskbar(true)
@@ -791,7 +791,7 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
             }
         }
     };
-    let rect = rect.or_else(|| app.tray_by_id("jarvis").and_then(|t| t.rect().ok().flatten()));
+    let rect = rect.or_else(|| app.tray_by_id("voiceassistants").and_then(|t| t.rect().ok().flatten()));
     PANEL_FROM_BOTTOM.store(place_panel(app, &w, rect), Ordering::SeqCst);
     PANEL_GEN.fetch_add(1, Ordering::SeqCst);
     PANEL_CLOSING.store(false, Ordering::SeqCst);
@@ -867,7 +867,7 @@ fn tray_scale(app: &AppHandle) -> f64 {
         .ok()
         .flatten()
     };
-    app.tray_by_id("jarvis").and_then(|t| read(&t)).filter(|k| *k > 0.0).unwrap_or(1.0)
+    app.tray_by_id("voiceassistants").and_then(|t| read(&t)).filter(|k| *k > 0.0).unwrap_or(1.0)
 }
 #[cfg(not(target_os = "macos"))]
 fn tray_scale(_app: &AppHandle) -> f64 {
@@ -884,7 +884,7 @@ fn set_panel_position(w: &WebviewWindow, x: f64, y: f64, _s: f64) {
 
 // ---------- setup guide window ----------
 
-/// While the setup guide is open Jarvis is a normal app (Dock icon, ⌘Tab), so it's easy to get
+/// While the setup guide is open VoiceAssistants is a normal app (Dock icon, ⌘Tab), so it's easy to get
 /// back to after a trip to System Settings. Otherwise it lives only in the menu bar.
 fn set_dock(app: &AppHandle, visible: bool) {
     #[cfg(target_os = "macos")]
@@ -913,13 +913,13 @@ fn open_onboarding(app: &AppHandle, mode: Option<&str>) {
     }
     let url = if chat { "onboarding/index.html?mode=chat" } else { "onboarding/index.html" };
     let mut b = WebviewWindowBuilder::new(app, ONBOARDING_LABEL, WebviewUrl::App(url.into()))
-        .title(if chat { "Get to know you" } else { "Welcome to Jarvis" })
+        .title(if chat { "Get to know you" } else { "Welcome to VoiceAssistants" })
         .inner_size(780.0, 540.0)
         .resizable(false)
         .maximizable(false)
         .minimizable(false)
         .center()
-        // macOS: the first click acts even while another app is active, instead of only activating Jarvis.
+        // macOS: the first click acts even while another app is active, instead of only activating VoiceAssistants.
         .accept_first_mouse(true)
         .focused(true)
         .background_color(tauri::window::Color(5, 16, 18, 255));
@@ -1105,7 +1105,7 @@ fn build_overlays(app: &AppHandle) -> tauri::Result<()> {
         #[cfg(not(target_os = "linux"))]
         let unmanaged = false;
         let w = WebviewWindowBuilder::new(app, label, WebviewUrl::App("desktop.html".into()))
-            .title("Jarvis")
+            .title("VoiceAssistants")
             .visible(!unmanaged)
             .transparent(true)
             .decorations(false)
@@ -1115,7 +1115,7 @@ fn build_overlays(app: &AppHandle) -> tauri::Result<()> {
             .visible_on_all_workspaces(true)
             .skip_taskbar(true)
             // macOS: a click on its bubbles and buttons (Allow, Don't allow) acts even while another app is active,
-            // instead of only activating Jarvis. It stays unfocusable: set_typing decides when it takes the keyboard.
+            // instead of only activating VoiceAssistants. It stays unfocusable: set_typing decides when it takes the keyboard.
             .accept_first_mouse(true)
             .focused(false)
             .focusable(false)
@@ -1547,7 +1547,7 @@ fn menu_items(app: &AppHandle, items: &[Value]) -> tauri::Result<Vec<Box<dyn IsM
 }
 
 fn set_menu(app: &AppHandle, items: &[Value]) {
-    let Some(tray) = app.tray_by_id("jarvis") else { return };
+    let Some(tray) = app.tray_by_id("voiceassistants") else { return };
     let built = menu_items(app, items).and_then(|kids| {
         let refs: Vec<&dyn IsMenuItem<Wry>> = kids.iter().map(|b| b.as_ref()).collect();
         Menu::with_items(app, &refs)
@@ -1562,8 +1562,8 @@ fn fallback_menu(app: &AppHandle, status: &str) {
     set_menu(app, &[
         json!({ "id": "status", "label": status, "enabled": false }),
         json!({ "sep": true }),
-        json!({ "id": "restart", "label": "Restart Jarvis" }),
-        json!({ "id": "quit", "label": "Quit Jarvis" }),
+        json!({ "id": "restart", "label": "Restart VoiceAssistants" }),
+        json!({ "id": "quit", "label": "Quit VoiceAssistants" }),
     ]);
 }
 
@@ -1588,25 +1588,31 @@ fn log_stdio(name: &str) -> Stdio {
         .unwrap_or_else(Stdio::null)
 }
 
-/// The app's folder: ~/Jarvis. Before the rename it was ~/Roamies, which becomes ~/Jarvis the first time it's
-/// needed when there's no ~/Jarvis yet (datadir.mjs does the same, whichever runs first). If that rename fails, the
-/// old folder is used this run and the next one tries again.
+/// The app's folder: ~/VoiceAssistants. Before the renames it was ~/Jarvis, and ~/Roamies before that: whichever old one
+/// is there becomes ~/VoiceAssistants the first time it's needed when there's no ~/VoiceAssistants yet (datadir.mjs does
+/// the same, whichever runs first). If that rename fails, the old folder is used this run and the next one tries again.
 fn data_root(home: &std::path::Path) -> PathBuf {
-    let root = home.join("Jarvis");
-    let old = home.join("Roamies");
-    if root.exists() || !old.is_dir() {
+    let root = home.join("VoiceAssistants");
+    if root.exists() {
         return root;
     }
-    match std::fs::rename(&old, &root) {
-        Ok(()) => root,
-        Err(e) => {
-            eprintln!("couldn't rename {} to {}: {e}", old.display(), root.display());
-            old
+    for name in ["Jarvis", "Roamies"] {
+        let old = home.join(name);
+        if !old.is_dir() {
+            continue;
         }
+        return match std::fs::rename(&old, &root) {
+            Ok(()) => root,
+            Err(e) => {
+                eprintln!("couldn't rename {} to {}: {e}", old.display(), root.display());
+                old
+            }
+        };
     }
+    root
 }
 
-/// Where the app's own logs go: ~/Jarvis/Data/logs. Until the sidecar has moved old data out of ~/.gg (datadir.mjs),
+/// Where the app's own logs go: ~/VoiceAssistants/Data/logs. Until the sidecar has moved old data out of ~/.gg (datadir.mjs),
 /// they stay in ~/.gg, so creating the new folder here never makes that move think it's already done.
 fn log_path(home: &std::path::Path, name: &str) -> Option<PathBuf> {
     let data = data_root(home).join("Data");
@@ -1641,7 +1647,7 @@ fn login_item(app: &AppHandle, set: Option<bool>) {
     #[cfg(target_os = "macos")]
     let (supported, on, approval) = {
         use objc2_service_management::{SMAppService, SMAppServiceStatus};
-        let in_apps = exe_s.starts_with("/Applications/") || exe_s.contains("/Applications/Jarvis.app/");
+        let in_apps = exe_s.starts_with("/Applications/") || exe_s.contains("/Applications/VoiceAssistants.app/");
         if !objc2::available!(macos = 13.0) || !installed || !in_apps {
             (false, false, false)
         } else {
@@ -1667,19 +1673,21 @@ fn login_item(app: &AppHandle, set: Option<bool>) {
         if !installed {
             (false, false, false)
         } else {
-            let add = || { let v = format!("\"{}\"", exe.display()); reg(&["add", KEY, "/v", "Jarvis", "/t", "REG_SZ", "/d", &v, "/f"]) };
-            // Before the rename the entry was "Roamies", pointing at roamies.exe: it's replaced by "Jarvis" (this exe),
-            // so login never starts the old file.
-            if reg(&["query", KEY, "/v", "Roamies"]) {
-                reg(&["delete", KEY, "/v", "Roamies", "/f"]);
-                if set != Some(false) { add(); }
+            let add = || { let v = format!("\"{}\"", exe.display()); reg(&["add", KEY, "/v", "VoiceAssistants", "/t", "REG_SZ", "/d", &v, "/f"]) };
+            // Before the renames the entry was "Jarvis" (and "Roamies" before that), pointing at the old exe: both are
+            // replaced by "VoiceAssistants" (this exe), so login never starts the old file.
+            for old in ["Jarvis", "Roamies"] {
+                if reg(&["query", KEY, "/v", old]) {
+                    reg(&["delete", KEY, "/v", old, "/f"]);
+                    if set != Some(false) { add(); }
+                }
             }
             match set {
                 Some(true) => { add(); }
-                Some(false) => { reg(&["delete", KEY, "/v", "Jarvis", "/f"]); }
+                Some(false) => { reg(&["delete", KEY, "/v", "VoiceAssistants", "/f"]); }
                 None => {}
             }
-            (true, reg(&["query", KEY, "/v", "Jarvis"]), false)
+            (true, reg(&["query", KEY, "/v", "VoiceAssistants"]), false)
         }
     };
     #[cfg(target_os = "linux")]
@@ -1833,7 +1841,7 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
         // Live mode (a Gemini Live call, switched on by voice_config's live): live_capture streams the open call's mic
         // (echo-cancelled 16 kHz PCM, back as live_pcm). macOS helper only.
         Some("live_capture") => to_voice(app, &json!({ "cmd": "live_capture", "on": msg.get("on").and_then(Value::as_bool) == Some(true) })),
-        // `jarvis --talk` (Linux): start a take, or send the one under way.
+        // `voiceassistants --talk` (Linux): start a take, or send the one under way.
         Some("talk_toggle") => to_voice(app, &json!({ "cmd": "toggle" })),
         // Jarvis is answering or speaking: the wake word waits, so it can't wake itself.
         Some("wake_hold") => to_voice(app, &json!({ "cmd": "wake_hold", "on": msg.get("on").and_then(Value::as_bool) == Some(true) })),
@@ -1888,7 +1896,7 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
     }
 }
 
-/// What a second launch asks the running app to do: `jarvis --summon | --list | --talk | --ask | --panel`. They're
+/// What a second launch asks the running app to do: `voiceassistants --summon | --list | --talk | --ask | --panel`. They're
 /// for binding to keys in the desktop's keyboard settings, the one kind of global shortcut Wayland lets every app
 /// have. None: a plain launch.
 fn cli_action(args: &[String]) -> Option<&'static str> {
@@ -1897,8 +1905,8 @@ fn cli_action(args: &[String]) -> Option<&'static str> {
 }
 
 /// A second launch quit and handed its arguments over (the single-instance plugin). A plain one summons the
-/// Jarvis and, on Windows and Linux, opens the panel: Windows 11 hides a new tray icon behind the ^ arrow and many
-/// Linux desktops show none, so opening Jarvis again from the Start menu or the app list is the way in.
+/// VoiceAssistants and, on Windows and Linux, opens the panel: Windows 11 hides a new tray icon behind the ^ arrow and many
+/// Linux desktops show none, so opening VoiceAssistants again from the Start menu or the app list is the way in.
 fn second_launch(app: &AppHandle, args: &[String]) {
     match cli_action(args) {
         Some("summon") => to_overlays(app, &json!({ "kind": "summon" })),
@@ -1946,12 +1954,12 @@ fn main() {
                 app.set_menu(Menu::default(app.handle())?)?;
             }
 
-            let starting = MenuItem::with_id(app, "status", "Starting Jarvis…", false, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "Quit Jarvis", true, None::<&str>)?;
+            let starting = MenuItem::with_id(app, "status", "Starting VoiceAssistants…", false, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit VoiceAssistants", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&starting, &quit])?;
             // Left click opens the panel; right click shows the short menu.
-            let mut tray = TrayIconBuilder::with_id("jarvis")
-                .tooltip("Jarvis")
+            let mut tray = TrayIconBuilder::with_id("voiceassistants")
+                .tooltip("VoiceAssistants")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_tray_icon_event(|tray, e| {
@@ -1989,7 +1997,7 @@ fn main() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("failed to run Jarvis")
+        .expect("failed to run VoiceAssistants")
         .run(|_, e| {
             if matches!(e, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) {
                 sidecar::QUITTING.store(true, Ordering::SeqCst);
@@ -2004,13 +2012,13 @@ mod tests {
     #[test]
     fn a_second_launch_says_what_it_wants_with_one_flag() {
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(cli_action(&args(&["jarvis"])), None, "a plain launch");
+        assert_eq!(cli_action(&args(&["voiceassistants"])), None, "a plain launch");
         for f in ["summon", "list", "talk", "ask", "panel"] {
-            assert_eq!(cli_action(&args(&["/usr/bin/jarvis", &format!("--{f}")])), Some(f));
+            assert_eq!(cli_action(&args(&["/usr/bin/voiceassistants", &format!("--{f}")])), Some(f));
         }
-        assert_eq!(cli_action(&args(&["jarvis", "--verbose", "--talk"])), Some("talk"), "other arguments are skipped");
-        assert_eq!(cli_action(&args(&["jarvis", "talk"])), None, "only as a flag");
-        assert_eq!(cli_action(&args(&["jarvis", "--talks"])), None);
+        assert_eq!(cli_action(&args(&["voiceassistants", "--verbose", "--talk"])), Some("talk"), "other arguments are skipped");
+        assert_eq!(cli_action(&args(&["voiceassistants", "talk"])), None, "only as a flag");
+        assert_eq!(cli_action(&args(&["voiceassistants", "--talks"])), None);
         assert_eq!(cli_action(&args(&["--talk"])), None, "the first argument is the program");
         assert_eq!(cli_action(&args(&[])), None);
     }
@@ -2042,7 +2050,7 @@ mod tests {
 
     #[test]
     fn a_helper_log_past_its_limit_starts_again_keeping_one_old_copy() {
-        let dir = std::env::temp_dir().join(format!("jarvis-log-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("voiceassistants-log-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (log, old) = (dir.join("sidekick.log"), dir.join("sidekick.log.old"));
         std::fs::write(&log, vec![b'x'; 1000]).unwrap();
@@ -2058,36 +2066,42 @@ mod tests {
     }
 
     #[test]
-    fn app_logs_go_in_the_jarvis_data_folder_once_old_data_has_moved() {
-        let home = std::env::temp_dir().join(format!("jarvis-logpath-{}", std::process::id()));
+    fn app_logs_go_in_the_voiceassistants_data_folder_once_old_data_has_moved() {
+        let home = std::env::temp_dir().join(format!("voiceassistants-logpath-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(home.join(".gg").join("sidekick")).unwrap();
         assert_eq!(log_path(&home, "sidekick.log"), Some(home.join(".gg").join("sidekick.log")), "old data not moved yet");
-        assert!(!home.join("Jarvis").exists(), "and Data/ isn't created early");
-        std::fs::create_dir_all(home.join("Jarvis").join("Data")).unwrap();
-        let logs = home.join("Jarvis").join("Data").join("logs");
+        assert!(!home.join("VoiceAssistants").exists(), "and Data/ isn't created early");
+        std::fs::create_dir_all(home.join("VoiceAssistants").join("Data")).unwrap();
+        let logs = home.join("VoiceAssistants").join("Data").join("logs");
         assert_eq!(log_path(&home, "sidekick.log"), Some(logs.join("sidekick.log")), "after the move");
         assert!(logs.is_dir(), "the logs folder is made");
         let fresh = home.join("fresh");
         std::fs::create_dir_all(&fresh).unwrap();
-        assert_eq!(log_path(&fresh, "sidekick-voice.log"), Some(fresh.join("Jarvis").join("Data").join("logs").join("sidekick-voice.log")), "a fresh install");
+        assert_eq!(log_path(&fresh, "sidekick-voice.log"), Some(fresh.join("VoiceAssistants").join("Data").join("logs").join("sidekick-voice.log")), "a fresh install");
         let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
-    fn the_old_roamies_folder_becomes_jarvis() {
-        let home = std::env::temp_dir().join(format!("jarvis-rename-{}", std::process::id()));
+    fn the_old_folders_become_voiceassistants() {
+        let home = std::env::temp_dir().join(format!("voiceassistants-rename-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(home.join("Roamies").join("Data").join("logs")).unwrap();
-        std::fs::write(home.join("Roamies").join("Data").join("settings.json"), "{}").unwrap();
-        let logs = home.join("Jarvis").join("Data").join("logs");
+        std::fs::create_dir_all(home.join("Jarvis").join("Data").join("logs")).unwrap();
+        std::fs::write(home.join("Jarvis").join("Data").join("settings.json"), "{}").unwrap();
+        let logs = home.join("VoiceAssistants").join("Data").join("logs");
         assert_eq!(log_path(&home, "sidekick.log"), Some(logs.join("sidekick.log")));
-        assert!(home.join("Jarvis").join("Data").join("settings.json").is_file(), "its data came along");
-        assert!(!home.join("Roamies").exists(), "renamed, not copied");
-        // Both there (say, an older copy ran again): ~/Jarvis wins and the old one is left alone.
-        std::fs::create_dir_all(home.join("Roamies")).unwrap();
-        assert_eq!(data_root(&home), home.join("Jarvis"));
-        assert!(home.join("Roamies").exists());
+        assert!(home.join("VoiceAssistants").join("Data").join("settings.json").is_file(), "its data came along");
+        assert!(!home.join("Jarvis").exists(), "renamed, not copied");
+        // Both there (say, an older copy ran again): ~/VoiceAssistants wins and the old one is left alone.
+        std::fs::create_dir_all(home.join("Jarvis")).unwrap();
+        assert_eq!(data_root(&home), home.join("VoiceAssistants"));
+        assert!(home.join("Jarvis").exists());
+        // And the name before that: ~/Roamies becomes ~/VoiceAssistants the same way.
+        std::fs::remove_dir_all(&home).unwrap();
+        std::fs::create_dir_all(home.join("Roamies").join("Data")).unwrap();
+        assert_eq!(data_root(&home), home.join("VoiceAssistants"));
+        assert!(home.join("VoiceAssistants").join("Data").is_dir());
+        assert!(!home.join("Roamies").exists());
         let _ = std::fs::remove_dir_all(&home);
     }
 }

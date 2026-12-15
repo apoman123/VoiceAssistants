@@ -1789,25 +1789,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
-name = "jarvis"
-version = "0.4.0"
-dependencies = [
- "futures-core",
- "global-hotkey",
- "gtk",
- "objc2",
- "objc2-service-management",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-single-instance",
- "tauri-plugin-updater",
- "x11rb 0.14.0",
- "zbus 6.5.0",
-]
-
-[[package]]
 name = "javascriptcore-rs"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4493,6 +4474,25 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "voiceassistants"
+version = "0.4.0"
+dependencies = [
+ "futures-core",
+ "global-hotkey",
+ "gtk",
+ "objc2",
+ "objc2-service-management",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-single-instance",
+ "tauri-plugin-updater",
+ "x11rb 0.14.0",
+ "zbus 6.5.0",
+]
 
 [[package]]
 name = "vswhom"

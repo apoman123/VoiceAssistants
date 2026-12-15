@@ -1,15 +1,15 @@
-// Sidekick storage: conversation sessions and the commitments memory, under ~/Jarvis/Data/ (datadir.mjs).
+// Sidekick storage: conversation sessions and the commitments memory, under ~/VoiceAssistants/Data/ (datadir.mjs).
 // Writes are atomic (temp file, fsync, rename) and serialised per file, files are private (0600),
 // and a file that fails to parse is kept aside as *.corrupt-<time> instead of being overwritten.
-import { dataPaths, jarvisDir } from './datadir.mjs';
+import { dataPaths, voiceassistantsDir } from './datadir.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, renameSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-// Everything lives in one visible Jarvis folder in their home: agents' work, skills, and app data in DIR (Jarvis/Data).
-/** The Jarvis root folder in the user's home. */
-export const jarvisRoot = () => jarvisDir();
+// Everything lives in one visible VoiceAssistants folder in their home: agents' work, skills, and app data in DIR (VoiceAssistants/Data).
+/** The VoiceAssistants root folder in the user's home. */
+export const voiceassistantsRoot = () => voiceassistantsDir();
 export const DIR = dataPaths().dir;
 const SESSIONS = path.join(DIR, 'sessions');
 const MEMORY = path.join(DIR, 'memory.json');
@@ -290,8 +290,8 @@ export const SUMMARY_HEAD =
 export const isSummary = (m) =>
   m?.role === 'user' && typeof m.content === 'string' && m.content.startsWith(SUMMARY_HEAD);
 
-/** Input tokens at which the conversation is folded: 75 % of the request budget, or JARVIS_COMPACT_AT. */
-export function compactTrigger(budgetTokens, override = process.env.JARVIS_COMPACT_AT) {
+/** Input tokens at which the conversation is folded: 75 % of the request budget, or VOICEASSISTANTS_COMPACT_AT. */
+export function compactTrigger(budgetTokens, override = process.env.VOICEASSISTANTS_COMPACT_AT) {
   const n = Number(override);
   return n > 0 ? n : Math.round(budgetTokens * 0.75);
 }

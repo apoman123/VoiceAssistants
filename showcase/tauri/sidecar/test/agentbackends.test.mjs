@@ -31,7 +31,7 @@ const CATALOG = {
   },
 };
 fs.writeFileSync(path.join(fakeHome, 'cache', 'model_catalog.json'), JSON.stringify(CATALOG));
-const env = { JARVIS_HERMES_HOME: fakeHome };
+const env = { VOICEASSISTANTS_HERMES_HOME: fakeHome };
 
 // The catalog flattens across providers, keeps the catalog's order and drops duplicates/junk.
 assert.deepEqual(hermesCatalogModels(env), [
@@ -40,7 +40,7 @@ assert.deepEqual(hermesCatalogModels(env), [
   { id: 'anthropic/claude-sonnet-5.5', name: 'anthropic/claude-sonnet-5.5' },
 ]);
 // A missing or unreadable catalog is an empty list, never a throw.
-assert.deepEqual(hermesCatalogModels({ JARVIS_HERMES_HOME: path.join(tmp, 'nope') }), []);
+assert.deepEqual(hermesCatalogModels({ VOICEASSISTANTS_HERMES_HOME: path.join(tmp, 'nope') }), []);
 fs.writeFileSync(path.join(fakeHome, 'cache', 'model_catalog.json'), '{ not json');
 assert.deepEqual(hermesCatalogModels(env), [], 'a broken catalog reads as no models');
 fs.writeFileSync(path.join(fakeHome, 'cache', 'model_catalog.json'), JSON.stringify(CATALOG));
@@ -50,7 +50,7 @@ const hermesModels = await backendModels('hermes', { env });
 assert.equal(hermesModels.status, 'ready');
 assert.equal(hermesModels.models.length, 3);
 const hermesNoCatalog = await backendModels('hermes', {
-  env: { JARVIS_HERMES_HOME: path.join(tmp, 'nope') },
+  env: { VOICEASSISTANTS_HERMES_HOME: path.join(tmp, 'nope') },
 });
 assert.equal(hermesNoCatalog.status, 'none', 'a missing catalog is a none-status');
 assert.match(hermesNoCatalog.note, /hermes model/, 'with a hint on how to fetch one');

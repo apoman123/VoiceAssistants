@@ -9,7 +9,7 @@ import path from 'node:path';
 // jobs.mjs and skills.mjs resolve their folders at import time: point the data dir somewhere
 // empty BEFORE the protocol module (and with it the app's own agent layer) loads.
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agentconsole-'));
-process.env.JARVIS_DATA_DIR = tmp;
+process.env.VOICEASSISTANTS_DATA_DIR = tmp;
 
 const { handleAgentConsole } = await import('../agentconsole.mjs');
 const { HermesCliError } = await import('../hermes.mjs');

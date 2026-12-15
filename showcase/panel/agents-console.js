@@ -1239,7 +1239,7 @@ window.AgentsConsole = (() => {
         if (m.configured === false)
           return el('p', {
             class: 'hz-note',
-            text: 'No repository configured — set JARVIS_GIT_REPO on the desktop to point the workspace at one.',
+            text: 'No repository configured — set VOICEASSISTANTS_GIT_REPO on the desktop to point the workspace at one.',
           });
         if (m.error)
           return el('p', {

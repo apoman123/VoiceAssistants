@@ -29,7 +29,7 @@ assert.ok(!/aboutPage|function maker|const KEN\b|show\('about'/.test(js), 'no Ab
 for (const f of [
   '../sidekick.mjs',
   '../../src-tauri/src/main.rs',
-  '../../../jarvis/host.js',
+  '../../../voiceassistants/host.js',
   '../../../onboarding/onboarding.js',
 ]) {
   let t = '';
@@ -45,8 +45,8 @@ for (const f of [
 }
 // Its help links moved to General, and the manual says so.
 assert.match(js, /group\(\s*'Help',\s*null,\s*null,[^]*Save diagnostics/);
-const { aboutJarvis } = await import('../about.mjs');
-const man = aboutJarvis({
+const { aboutVoiceAssistants } = await import('../about.mjs');
+const man = aboutVoiceAssistants({
   name: 'R',
   looks: ['A', 'B'],
   mac: true,

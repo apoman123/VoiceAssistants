@@ -34,11 +34,11 @@ const size = (list) =>
     0,
   );
 
-// Every Lite tool is a real one (about_jarvis is added by sidekick.mjs), and none of them sees, acts in apps or draws.
+// Every Lite tool is a real one (about_voiceassistants is added by sidekick.mjs), and none of them sees, acts in apps or draws.
 const lite = tools.filter((t) => LITE_TOOLS.has(t.name));
 assert.deepEqual(
   lite.map((t) => t.name).sort(),
-  [...LITE_TOOLS].filter((n) => n !== 'about_jarvis').sort(),
+  [...LITE_TOOLS].filter((n) => n !== 'about_voiceassistants').sort(),
 );
 for (const n of [
   'draw',

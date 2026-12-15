@@ -1,4 +1,4 @@
-// The overlay in a Live call (showcase/jarvis/host.js): the call's listening bubble shows what they say, and an
+// The overlay in a Live call (showcase/voiceassistants/host.js): the call's listening bubble shows what they say, and an
 // Allow that's open stays open while they talk (in Classic, starting to talk closes it as a no). Run: npm test
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -100,7 +100,7 @@ const ctx = {
   innerHeight: 982,
 };
 vm.runInNewContext(
-  fs.readFileSync(new URL('../../../jarvis/host.js', import.meta.url), 'utf8'),
+  fs.readFileSync(new URL('../../../voiceassistants/host.js', import.meta.url), 'utf8'),
   ctx,
 );
 const host = window.__jarvisHost;

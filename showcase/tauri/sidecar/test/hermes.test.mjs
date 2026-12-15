@@ -48,8 +48,8 @@ if (process.platform === 'win32') {
   assert.equal(hermesHome({}), path.join(os.homedir(), '.hermes'));
   assert.equal(hermesBin({}), 'hermes');
 }
-assert.equal(hermesHome({ JARVIS_HERMES_HOME: '/tmp/h' }), '/tmp/h');
-assert.equal(hermesBin({ JARVIS_HERMES_BIN: '/tmp/h/bin/hermes' }), '/tmp/h/bin/hermes');
+assert.equal(hermesHome({ VOICEASSISTANTS_HERMES_HOME: '/tmp/h' }), '/tmp/h');
+assert.equal(hermesBin({ VOICEASSISTANTS_HERMES_BIN: '/tmp/h/bin/hermes' }), '/tmp/h/bin/hermes');
 
 // ---------- small helpers ----------
 assert.equal(stripAnsi('\u001b[31mred\u001b[0m ok'), 'red ok');
@@ -111,7 +111,7 @@ const SESSIONS = [
   'Title                        Workspace          Last Active   ID',
   '──────────────────────────────────────────────────────────────────────────────────────────────────────────────',
   'VoiceAssistants project co   —                  just now      local-a2b2f3392776a642df0074fb991033eb911167',
-  '壓縮 context 的問題請幫我處理   jarvis-interface   22h ago       local-a2f73e05365332009adbaaaa3734d49ca58970',
+  '壓縮 context 的問題請幫我處理   voiceassistants-interface   22h ago       local-a2f73e05365332009adbaaaa3734d49ca58970',
   '  … more not shown (use --limit 8 to see more)',
 ].join('\n');
 const sessions = parseSessionsList(SESSIONS);
@@ -123,7 +123,7 @@ assert.deepEqual(sessions[0], {
   source: null,
   id: 'local-a2b2f3392776a642df0074fb991033eb911167',
 });
-assert.equal(sessions[1].workspace, 'jarvis-interface');
+assert.equal(sessions[1].workspace, 'voiceassistants-interface');
 assert.equal(sessions[1].lastActive, '22h ago', 'a two-word "last active" survives the split');
 
 // The 5-column shape (sessions carrying a source): Src sits between Last Active and ID.

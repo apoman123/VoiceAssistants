@@ -1,5 +1,5 @@
 // Models served on this computer or the user's own servers: Ollama, LM Studio, and any OpenAI-compatible server they
-// add (llama.cpp, vLLM, oMLX…). gg-core finds the models and talks to them; this picks the ones Jarvis can use and
+// add (llama.cpp, vLLM, oMLX…). gg-core finds the models and talks to them; this picks the ones VoiceAssistants can use and
 // keeps their context window honest.
 import {
   DEFAULT_LOCAL_ENDPOINTS,
@@ -38,7 +38,7 @@ export const withWindow = (info, contextWindow) => ({
   maxOutputTokens: Math.max(512, Math.min(4096, Math.floor(contextWindow / 4))),
 });
 
-/** Models Jarvis can run: it reads screenshots and drives tools, so both are needed. `windows`: measured contexts by id. */
+/** Models VoiceAssistants can run: it reads screenshots and drives tools, so both are needed. `windows`: measured contexts by id. */
 export const localModels = (probes, windows = new Map()) =>
   probes
     .filter((p) => p.reachable)
@@ -84,7 +84,7 @@ export const serverList = (saved) => [
 export const serverFor = (servers, modelId) =>
   servers.find((s) => s.id === parseLocalModelId(modelId ?? '')?.endpointId);
 
-/** The address as Jarvis stores it: http(s), no key or query in it, and `/v1` when only the host was given. Else null. */
+/** The address as VoiceAssistants stores it: http(s), no key or query in it, and `/v1` when only the host was given. Else null. */
 export function serverUrl(text) {
   let u;
   try {

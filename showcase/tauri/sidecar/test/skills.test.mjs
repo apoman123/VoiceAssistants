@@ -4,10 +4,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-skills-test-'));
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'voiceassistants-skills-test-'));
 process.env.HOME = TMP;
 process.env.USERPROFILE = TMP;
-delete process.env.JARVIS_DATA_DIR;
+delete process.env.VOICEASSISTANTS_DATA_DIR;
 process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
 const K = await import('../skills.mjs');
 assert.ok(K.SKILLS_DIR.startsWith(TMP), 'skills live under the test HOME');
@@ -324,7 +324,7 @@ console.log('skills ok');
 }
 assert.equal(
   K.SKILLS_DIR,
-  path.join(TMP, 'Jarvis', 'Skills'),
-  'skills sit in the visible Jarvis folder, beside Agents',
+  path.join(TMP, 'VoiceAssistants', 'Skills'),
+  'skills sit in the visible VoiceAssistants folder, beside Agents',
 );
 console.log('skills folder tests: passed');

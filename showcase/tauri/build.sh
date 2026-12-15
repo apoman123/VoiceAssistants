@@ -1,6 +1,6 @@
 #!/bin/bash
 # Syncs the shared web files into dist/, then bundles with the Tauri CLI.
-# ./build.sh        release bundle (Jarvis.app on macOS, the installer on Windows, .AppImage/.deb/.rpm on Linux)
+# ./build.sh        release bundle (VoiceAssistants.app on macOS, the installer on Windows, .AppImage/.deb/.rpm on Linux)
 # ./build.sh dev    debug binary only, faster
 # --output-dir DIR (or --out DIR) additionally copies the finished artifacts (the release bundle's
 # installers plus the binary, or the debug binary) into DIR, created when missing.
@@ -38,7 +38,7 @@ set -- ${ARGS[@]+"${ARGS[@]}"}
 
 rm -rf dist && mkdir -p dist
 cp ../desktop.html dist/
-cp -R ../jarvis ../onboarding ../panel dist/
+cp -R ../voiceassistants ../onboarding ../panel dist/
 ../tauri/sidecar/bundle.sh
 # The mobile web UI the LAN server serves at /m, bundled beside sidekick.mjs.
 cp -R ../mobileweb sidecar/dist/mobileweb
@@ -59,7 +59,7 @@ case "$TRIPLE" in
     for dll in msvcp140.dll msvcp140_1.dll vcruntime140.dll vcruntime140_1.dll; do cp "$sys32/$dll" src-tauri/vcruntime/; done
     for h in voice hands; do
       cargo build --release --locked --manifest-path "src-tauri/$h-win/Cargo.toml" --target "$TRIPLE"
-      cp "src-tauri/$h-win/target/$TRIPLE/release/jarvis-$h.exe" "src-tauri/binaries/jarvis-$h-$TRIPLE.exe"
+      cp "src-tauri/$h-win/target/$TRIPLE/release/voiceassistants-$h.exe" "src-tauri/binaries/voiceassistants-$h-$TRIPLE.exe"
     done ;;
   *-linux-*)
     # The voice helper needs system libraries a bare Ubuntu/WSL lacks: ALSA (cpal's audio backend) and OpenSSL
@@ -73,14 +73,14 @@ case "$TRIPLE" in
     fi
     mkdir -p src-tauri/binaries
     cargo build --release --locked --manifest-path src-tauri/voice-win/Cargo.toml --target "$TRIPLE"
-    cp "src-tauri/voice-win/target/$TRIPLE/release/jarvis-voice" "src-tauri/binaries/jarvis-voice-$TRIPLE" ;;
+    cp "src-tauri/voice-win/target/$TRIPLE/release/voiceassistants-voice" "src-tauri/binaries/voiceassistants-voice-$TRIPLE" ;;
 esac
 cd src-tauri
 # macOS signing: APPLE_SIGNING_IDENTITY if set, else the first Developer ID Application certificate in
 # the keychain, else the "Jarvis Self-Signed" certificate (by its SHA-1, so a duplicate import isn't ambiguous), else
 # ad-hoc. A stable identity keeps macOS permissions across rebuilds: the designated requirement names the certificate,
 # not the build's cdhash. The self-signed one isn't trusted, so `find-identity -v` hides it; it's looked up without -v.
-# Tauri signs the app and every externalBin helper with this identity, the hardened runtime and Jarvis.entitlements.
+# Tauri signs the app and every externalBin helper with this identity, the hardened runtime and VoiceAssistants.entitlements.
 if [ "$(uname)" = "Darwin" ] && [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
   APPLE_SIGNING_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)"
   [ -n "$APPLE_SIGNING_IDENTITY" ] || APPLE_SIGNING_IDENTITY="$(security find-identity -p codesigning 2>/dev/null | sed -n 's/^ *[0-9]*) \([0-9A-F]\{40\}\) "Jarvis Self-Signed".*/\1/p' | head -1 || true)"
@@ -115,16 +115,16 @@ if [ -n "$OUTDIR" ]; then
     cp -R "$1" "$OUTDIR/"
   }
   if [ "$MODE" = "dev" ]; then
-    copy_artifact target/debug/jarvis
-    copy_artifact target/debug/jarvis.exe
+    copy_artifact target/debug/voiceassistants
+    copy_artifact target/debug/voiceassistants.exe
   else
     if [ -d target/release/bundle ]; then
       while IFS= read -r artifact; do copy_artifact "$artifact"; done < <(
         find target/release/bundle -mindepth 2 -maxdepth 2
       )
     fi
-    copy_artifact target/release/jarvis
-    copy_artifact target/release/jarvis.exe
+    copy_artifact target/release/voiceassistants
+    copy_artifact target/release/voiceassistants.exe
   fi
   echo "artifacts copied to: $(cd "$OUTDIR" && pwd)"
 fi

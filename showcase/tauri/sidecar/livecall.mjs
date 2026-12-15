@@ -1,4 +1,4 @@
-// A Live call as Jarvis runs it: the glue between the Live brain (livebrain.mjs) and the rest of the app. A tap of the
+// A Live call as VoiceAssistants runs it: the glue between the Live brain (livebrain.mjs) and the rest of the app. A tap of the
 // talk chord opens or hangs up the call (toggle), the helper's mic frames go in (pcm), her voice goes to the overlay's
 // player as speech chunks, cutting in stops it at once, captions become bubbles (yours in the listening bubble, hers
 // as a reply in the agent stream, the same one Classic uses), and the tool tags show as in Classic. A failure hangs up
@@ -16,7 +16,7 @@ const ERRORS = {
   dropped: 'The Live call dropped. Switch to Classic to keep talking?',
   mic: "I can't use the microphone for the Live call. Switch to Classic?",
   mic_permission:
-    "macOS isn't letting me use the microphone for the Live call. Turn on Jarvis in the Privacy settings I just opened, or switch to Classic.",
+    "macOS isn't letting me use the microphone for the Live call. Turn on VoiceAssistants in the Privacy settings I just opened, or switch to Classic.",
 };
 /** The overlay's words for a call failure; the 'dropped' text when the reason is unknown. */
 export const liveErrorText = (reason) => ERRORS[reason] ?? ERRORS.dropped;

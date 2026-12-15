@@ -1,6 +1,6 @@
 // "Sign in with Claude" runs replies through Claude Code: it drives the model loop with our system prompt, and our
 // tools are served to it as an in-process MCP server. Ported from GG Coder's core/claude-code (loop, events,
-// tool-bridge), cut to what Jarvis uses. ClaudeCodeAgent has the surface sidekick.mjs uses of gg-agent's Agent.
+// tool-bridge), cut to what VoiceAssistants uses. ClaudeCodeAgent has the surface sidekick.mjs uses of gg-agent's Agent.
 import { query as sdkQuery, startup as sdkStartup } from '@anthropic-ai/claude-agent-sdk';
 import {
   AgentStream,
@@ -671,7 +671,7 @@ function sdkOptions(o, resume, link) {
     canUseTool: async (name, toolInput) =>
       name.startsWith(TOOL_PREFIX)
         ? { behavior: 'allow', updatedInput: toolInput }
-        : { behavior: 'deny', message: `${name} is not available in Jarvis.` },
+        : { behavior: 'deny', message: `${name} is not available in VoiceAssistants.` },
     includePartialMessages: true,
     pathToClaudeCodeExecutable: o.executable,
     env: o.env,

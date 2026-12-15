@@ -65,15 +65,15 @@ assert.match(
 
 // The session: what the app says, else the same signs it reads.
 assert.equal(
-  linuxSession({ JARVIS_SESSION: 'x11', WAYLAND_DISPLAY: 'wayland-0' }),
+  linuxSession({ VOICEASSISTANTS_SESSION: 'x11', WAYLAND_DISPLAY: 'wayland-0' }),
   'x11',
   'the app knows best',
 );
-assert.equal(linuxSession({ JARVIS_SESSION: 'wayland' }), 'wayland');
+assert.equal(linuxSession({ VOICEASSISTANTS_SESSION: 'wayland' }), 'wayland');
 assert.equal(linuxSession({ XDG_SESSION_TYPE: 'wayland' }), 'wayland');
 assert.equal(linuxSession({ WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':0' }), 'wayland');
 assert.equal(linuxSession({ XDG_SESSION_TYPE: 'x11', DISPLAY: ':0' }), 'x11');
-assert.equal(linuxSession({ JARVIS_SESSION: 'nonsense' }), 'x11');
+assert.equal(linuxSession({ VOICEASSISTANTS_SESSION: 'nonsense' }), 'x11');
 
 // The pointer over other apps and global shortcuts: everywhere but Wayland.
 assert.ok(
@@ -100,8 +100,8 @@ assert.ok(
 assert.ok(!hasHands('linux', '') && !canSnap('linux', '') && !canCircle('linux'));
 
 // Ask About an Area needs the helper's area selection: macOS, and Windows with the helper there.
-assert.ok(canSnap('darwin', '') && canSnap('win32', 'C:\\Jarvis\\jarvis-hands.exe'));
-assert.ok(!canSnap('win32', '') && !canSnap('linux', '/x/jarvis-hands'));
+assert.ok(canSnap('darwin', '') && canSnap('win32', 'C:\\Jarvis\\voiceassistants-hands.exe'));
+assert.ok(!canSnap('win32', '') && !canSnap('linux', '/x/voiceassistants-hands'));
 assert.ok(hasHands('darwin', '') && hasHands('win32', 'x') && !hasHands('win32', ''));
 assert.ok(canCircle('darwin') && canCircle('win32') && !canCircle('linux'));
 
@@ -118,7 +118,7 @@ const names = execFileSync(
   const { tools } = createTools({ allowActions: () => false, ui: () => {}, ask: noop, openUrl: noop, onCommitments: noop, showList: noop, fmtWhen: String, commitmentsText: () => '', userName: 'T' });
   console.log(tools.map((t) => t.name).join(','));`,
   ],
-  { env: { ...process.env, JARVIS_HANDS: 'fake-hands.mjs' }, encoding: 'utf8' },
+  { env: { ...process.env, VOICEASSISTANTS_HANDS: 'fake-hands.mjs' }, encoding: 'utf8' },
 )
   .trim()
   .split(',');

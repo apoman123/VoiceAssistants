@@ -1,4 +1,4 @@
-// Where the type-to-ask field sits beside the cursor (showcase/jarvis/ask-bar.js: Jarvis.askBarPlace). Run: npm test
+// Where the type-to-ask field sits beside the cursor (showcase/voiceassistants/ask-bar.js: Jarvis.askBarPlace). Run: npm test
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -6,7 +6,7 @@ import vm from 'node:vm';
 // Without a document only the placement rule loads, which is all that's tested here.
 const window = { Jarvis: {} };
 vm.runInNewContext(
-  fs.readFileSync(new URL('../../../jarvis/ask-bar.js', import.meta.url), 'utf8'),
+  fs.readFileSync(new URL('../../../voiceassistants/ask-bar.js', import.meta.url), 'utf8'),
   { window, Math },
 );
 const place = (cursor, size = [320, 38], bounds = B) =>
@@ -92,7 +92,7 @@ console.log('askbar tests: passed');
   let now = 0;
   const w = { Jarvis: {} };
   vm.runInNewContext(
-    fs.readFileSync(new URL('../../../jarvis/ask-bar.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../../../voiceassistants/ask-bar.js', import.meta.url), 'utf8'),
     {
       window: w,
       Math,

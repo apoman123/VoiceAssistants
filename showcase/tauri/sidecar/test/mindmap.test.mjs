@@ -27,7 +27,7 @@ assert.equal(
 );
 // The overlay draws it: a mindmap renderer next to the others.
 assert.ok(
-  readFileSync(new URL('../../../jarvis/ink.js', import.meta.url), 'utf8').includes(
+  readFileSync(new URL('../../../voiceassistants/ink.js', import.meta.url), 'utf8').includes(
     'async mindmap(m)',
   ),
   'ink.js draws mind maps',

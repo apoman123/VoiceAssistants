@@ -6,17 +6,17 @@ import path from 'node:path';
 import { imageName, saveCardImage } from '../cardimage.mjs';
 
 const at = new Date(2026, 10, 12, 15, 4, 9);
-assert.equal(imageName('planets', at), 'Jarvis – planets – 2026-11-12 15.04.09.png');
+assert.equal(imageName('planets', at), 'VoiceAssistants – planets – 2026-11-12 15.04.09.png');
 assert.equal(
   imageName('a/b:c*?"<>|d', at),
-  'Jarvis – a b c d – 2026-11-12 15.04.09.png',
+  'VoiceAssistants – a b c d – 2026-11-12 15.04.09.png',
   'no path or reserved characters',
 );
-assert.equal(imageName('..', at), 'Jarvis – card – 2026-11-12 15.04.09.png');
-assert.equal(imageName('', at).startsWith('Jarvis – card'), true);
+assert.equal(imageName('..', at), 'VoiceAssistants – card – 2026-11-12 15.04.09.png');
+assert.equal(imageName('', at).startsWith('VoiceAssistants – card'), true);
 assert.ok(imageName('x'.repeat(200), at).length < 80, 'kept short');
 
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-img-'));
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voiceassistants-img-'));
 const png = Buffer.concat([
   Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
   Buffer.alloc(200, 1),

@@ -10,12 +10,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-e2e-classic-')));
+const tmp = fs.realpathSync.native(
+  fs.mkdtempSync(path.join(os.tmpdir(), 'voiceassistants-e2e-classic-')),
+);
 process.env.HOME = process.env.USERPROFILE = tmp;
-process.env.JARVIS_DATA_DIR = path.join(tmp, 'data');
-process.env.JARVIS_FAKE_AGENT = fileURLToPath(new URL('./fakeagent.mjs', import.meta.url));
+process.env.VOICEASSISTANTS_DATA_DIR = path.join(tmp, 'data');
+process.env.VOICEASSISTANTS_FAKE_AGENT = fileURLToPath(new URL('./fakeagent.mjs', import.meta.url));
 process.env.FAKE_LOG = path.join(tmp, 'fake-agent.log');
-process.env.JARVIS_BG = '1';
+process.env.VOICEASSISTANTS_BG = '1';
 const HANDS_OK = ['darwin', 'win32'].includes(process.platform);
 
 // The fake hands helper (a .mjs runs on this Node): logs every call, and answers like the real one for one window.
@@ -47,7 +49,7 @@ if (a[0] === 'capture') { fs.writeFileSync(a[1], 'x'); o = { ok: true, file: a[1
 console.log(JSON.stringify(o));
 `,
 );
-process.env.JARVIS_HANDS = handsFake;
+process.env.VOICEASSISTANTS_HANDS = handsFake;
 const handsCalls = () =>
   fs.existsSync(handsLog)
     ? fs

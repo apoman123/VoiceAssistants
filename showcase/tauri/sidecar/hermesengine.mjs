@@ -1,6 +1,6 @@
 // hermesengine.mjs — the Hermes agent as the chat's engine: one turn per prompt() through
 // `hermes chat -Q --format stream-json`, the session resumed across turns with --resume and the
-// model picked with -m. Hermes keeps its own tools and skills; Jarvis's tools are not bridged
+// model picked with -m. Hermes keeps its own tools and skills; VoiceAssistants's tools are not bridged
 // (v1) — the agent answers with what it has. The stream-json events are claude-code-shaped:
 // system/init, text and result lines, one JSON object each.
 import { spawn } from 'node:child_process';

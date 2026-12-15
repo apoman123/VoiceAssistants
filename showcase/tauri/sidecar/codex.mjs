@@ -16,7 +16,7 @@ import path from 'node:path';
 import { AgentStream } from '@kenkaiiii/gg-agent';
 import { createToolBridge } from './claudecode.mjs';
 
-export const MCP_SERVER = 'jarvis';
+export const MCP_SERVER = 'voiceassistants';
 // The models offered when this Codex can't say which ones the account has (codex-rs/models-manager/models.json,
 // visibility "list"), newest first. gpt-5.5 is left out: it's listed but not every account can use it.
 export const CODEX_MODELS = [
@@ -189,9 +189,9 @@ async function listenBridge(bridge) {
   let dir = null,
     where;
   if (process.platform === 'win32')
-    where = `\\\\.\\pipe\\jarvis-codex-${process.pid}-${crypto.randomBytes(8).toString('hex')}`;
+    where = `\\\\.\\pipe\\voiceassistants-codex-${process.pid}-${crypto.randomBytes(8).toString('hex')}`;
   else {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-codex-'));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voiceassistants-codex-'));
     where = path.join(dir, 'mcp.sock');
   }
   const sockets = new Set();

@@ -1,19 +1,22 @@
-// The click shape of the overlay on Linux (showcase/jarvis/core.js: Jarvis.hitRects). Run: npm test
+// The click shape of the overlay on Linux (showcase/voiceassistants/core.js: Jarvis.hitRects). Run: npm test
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 
 const noop = () => {};
 const window = {};
-vm.runInNewContext(fs.readFileSync(new URL('../../../jarvis/core.js', import.meta.url), 'utf8'), {
-  window,
-  Math,
-  Map,
-  performance,
-  matchMedia: () => ({ matches: false, addEventListener: noop }),
-  addEventListener: noop,
-  document: { addEventListener: noop },
-});
+vm.runInNewContext(
+  fs.readFileSync(new URL('../../../voiceassistants/core.js', import.meta.url), 'utf8'),
+  {
+    window,
+    Math,
+    Map,
+    performance,
+    matchMedia: () => ({ matches: false, addEventListener: noop }),
+    addEventListener: noop,
+    document: { addEventListener: noop },
+  },
+);
 const { hitRects } = window.Jarvis;
 const plain = (a) => Array.from(a);
 const inRect = (r) => (x, y) => x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3];

@@ -1,4 +1,4 @@
-// Focus mode: a timed block of work. While it runs, Jarvis glances at the window in front (app, title, web address,
+// Focus mode: a timed block of work. While it runs, VoiceAssistants glances at the window in front (app, title, web address,
 // from the hands helper on macOS and Windows) every so often, and nudges playfully when it stays on a distraction.
 /** How often focus mode looks at the front window. */
 export const CHECK_MS = 20_000; // how often it looks
@@ -67,9 +67,9 @@ const hostOf = (url) => {
 /** Escapes the characters a RegExp would treat specially. */
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** The entry the front window matches ({ app, title, url }), or null. Jarvis itself never counts. */
+/** The entry the front window matches ({ app, title, url }), or null. VoiceAssistants itself (or an old jarvis install) never counts. */
 export function distraction(front, list = DEFAULT_DISTRACTIONS) {
-  if (!front?.app || /^jarvis$/i.test(front.app)) return null;
+  if (!front?.app || /^(jarvis|voiceassistants)$/i.test(front.app)) return null;
   const host = front.url ? hostOf(front.url) : '';
   const app = String(front.app).toLowerCase(),
     title = String(front.title ?? '');

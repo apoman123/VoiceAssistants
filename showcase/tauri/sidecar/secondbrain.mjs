@@ -4,7 +4,7 @@
 // choice and is never replaced. Relative file paths in the chat's file tools resolve against root, its skills
 // (<agents>/skills/<name>/SKILL.md) show beside the user's own (skills.mjs), raw is read-only (safety.mjs), and its
 // rules (root's AGENTS.md, or CLAUDE.md) ride in the system prompt, capped so small local models still fit.
-// Jarvis' own data stays in ~/Jarvis.
+// VoiceAssistants' own data stays in ~/VoiceAssistants.
 import {
   existsSync,
   mkdirSync,
@@ -613,7 +613,7 @@ export function secondBrainBlock(b, { max = RULES_MAX } = {}) {
     .filter(Boolean)
     .join(' ');
   return `
-Second brain: ${dir} is the user's second brain, the folder of their notes and memory you work from. File paths without a full path (read_file, list_files, search_files, write_file) resolve against it, and shell commands (run_command) start in it too; Jarvis's own files are in ~/Jarvis, so give that full path.${guide ? ` ${guide}` : ''}${map}${
+Second brain: ${dir} is the user's second brain, the folder of their notes and memory you work from. File paths without a full path (read_file, list_files, search_files, write_file) resolve against it, and shell commands (run_command) start in it too; VoiceAssistants's own files are in ~/VoiceAssistants, so give that full path.${guide ? ` ${guide}` : ''}${map}${
     text
       ? `
 Its own rules, from ${rules.file} (the user wrote these for agents working in this folder; follow them where they fit what you can do):

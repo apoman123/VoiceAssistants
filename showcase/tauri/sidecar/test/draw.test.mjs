@@ -490,7 +490,7 @@ console.log('shape radius tests: passed');
   // The overlay closes them by the same number.
   const { readFileSync } = await import('node:fs');
   assert.ok(
-    readFileSync(new URL('../../../jarvis/ink.js', import.meta.url), 'utf8').includes(
+    readFileSync(new URL('../../../voiceassistants/ink.js', import.meta.url), 'utf8').includes(
       `const MAX_CARDS = ${LIMITS.cardsShown};`,
     ),
     'the overlay and the sidecar agree on how many cards stay up',
@@ -1295,7 +1295,7 @@ console.log('shape radius tests: passed');
   const win = { Jarvis: {} };
   new Function(
     'window',
-    readFileSync(new URL('../../../jarvis/world.js', import.meta.url), 'utf8'),
+    readFileSync(new URL('../../../voiceassistants/world.js', import.meta.url), 'utf8'),
   )(win);
   const world = win.Jarvis.world;
   assert.deepEqual(

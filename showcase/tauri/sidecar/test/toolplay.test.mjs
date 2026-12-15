@@ -9,7 +9,7 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v)),
   lerp = (a, b, u) => a + (b - a) * u;
 const window = { Jarvis: { clamp, lerp } };
 vm.runInNewContext(
-  fs.readFileSync(new URL('../../../jarvis/agent-tools.js', import.meta.url), 'utf8'),
+  fs.readFileSync(new URL('../../../voiceassistants/agent-tools.js', import.meta.url), 'utf8'),
   { window, Math },
 );
 const T = window.Jarvis.agentTools;

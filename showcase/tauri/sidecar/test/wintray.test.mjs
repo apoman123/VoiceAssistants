@@ -5,10 +5,10 @@ import { entriesFor, showTrayIcon, trayEntries } from '../wintray.mjs';
 const OUT = [
   '',
   'HKEY_CURRENT_USER\\Control Panel\\NotifyIconSettings\\1234567890',
-  '    ExecutablePath    REG_SZ    {F1B32785-6FBA-4FCF-9D55-7B8E7F157091}\\Jarvis\\jarvis.exe',
+  '    ExecutablePath    REG_SZ    {F1B32785-6FBA-4FCF-9D55-7B8E7F157091}\\VoiceAssistants\\voiceassistants.exe',
   '',
   'HKEY_CURRENT_USER\\Control Panel\\NotifyIconSettings\\99',
-  '    ExecutablePath    REG_SZ    C:\\Program Files\\Other\\jarvis.exe',
+  '    ExecutablePath    REG_SZ    C:\\Program Files\\Other\\voiceassistants.exe',
   '',
   'HKEY_CURRENT_USER\\Control Panel\\NotifyIconSettings\\42',
   '    ExecutablePath    REG_SZ    {6D809377-6AF0-444B-8957-A3773F02200E}\\Slack\\slack.exe',
@@ -18,15 +18,15 @@ const all = trayEntries(OUT);
 assert.equal(all.length, 3);
 assert.deepEqual(all[0], {
   key: 'HKEY_CURRENT_USER\\Control Panel\\NotifyIconSettings\\1234567890',
-  path: '{F1B32785-6FBA-4FCF-9D55-7B8E7F157091}\\Jarvis\\jarvis.exe',
+  path: '{F1B32785-6FBA-4FCF-9D55-7B8E7F157091}\\VoiceAssistants\\voiceassistants.exe',
 });
-const exe = 'C:\\Users\\jo\\AppData\\Local\\Jarvis\\Jarvis.exe';
+const exe = 'C:\\Users\\jo\\AppData\\Local\\VoiceAssistants\\voiceassistants.exe';
 assert.deepEqual(
   entriesFor(all, exe).map((e) => e.key.split('\\').pop()),
   ['1234567890'],
   'its folder and file name, any case, past the known-folder GUID',
 );
-assert.deepEqual(entriesFor(all, 'jarvis.exe'), [], 'a bare file name matches nothing');
+assert.deepEqual(entriesFor(all, 'voiceassistants.exe'), [], 'a bare file name matches nothing');
 assert.deepEqual(entriesFor(all, ''), []);
 
 const calls = [];
@@ -49,14 +49,18 @@ assert.deepEqual(calls.at(-1), [
   '1',
   '/f',
 ]);
-assert.equal(calls.filter((c) => c[1] === 'add').length, 1, "only Jarvis' own entry is changed");
+assert.equal(
+  calls.filter((c) => c[1] === 'add').length,
+  1,
+  "only VoiceAssistants' own entry is changed",
+);
 assert.equal(
   await showTrayIcon({ exe, exec: exec('', 1) }),
   'missing',
   'no entries yet (Windows 10, or Explorer has not added it)',
 );
 assert.equal(
-  await showTrayIcon({ exe: 'C:\\x\\Elsewhere\\jarvis.exe', exec: exec(OUT) }),
+  await showTrayIcon({ exe: 'C:\\x\\Elsewhere\\voiceassistants.exe', exec: exec(OUT) }),
   'missing',
 );
 assert.equal(

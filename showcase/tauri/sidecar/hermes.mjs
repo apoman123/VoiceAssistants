@@ -1,7 +1,7 @@
 // hermes.mjs — window into the user's Hermes agent install for the console pages: read-only browsing
 // (profiles, sessions, cron) plus the write paths (chatSend, deleteSession, renameSession). Everything goes
-// through the installed hermes CLI (JARVIS_HERMES_BIN, else the platform default bin path): no state.db access and
-// no new dependencies. The JARVIS_ overrides are deliberate — hermes's own HERMES_HOME points at a profile folder
+// through the installed hermes CLI (VOICEASSISTANTS_HERMES_BIN, else the platform default bin path): no state.db access and
+// no new dependencies. The VOICEASSISTANTS_ overrides are deliberate — hermes's own HERMES_HOME points at a profile folder
 // when set inside a hermes session, which is not where the CLI lives. Parsers are pure functions over the CLI's
 // v0.23.0 output shapes, fixture-tested in test/hermes.test.mjs; every model function takes { env, run } so tests
 // inject fixtures instead of spawning.
@@ -37,15 +37,17 @@ export class HermesCliError extends Error {
   }
 }
 
-/** The Hermes home folder: JARVIS_HERMES_HOME, else %LOCALAPPDATA%\hermes on Windows, ~/.hermes elsewhere. */
+/** The Hermes home folder: VOICEASSISTANTS_HERMES_HOME (or JARVIS_HERMES_HOME), else %LOCALAPPDATA%\hermes on Windows, ~/.hermes elsewhere. */
 export const hermesHome = (env = process.env) =>
+  env.VOICEASSISTANTS_HERMES_HOME ||
   env.JARVIS_HERMES_HOME ||
   (process.platform === 'win32'
     ? path.join(env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'hermes')
     : path.join(os.homedir(), '.hermes'));
 
-/** The hermes executable: JARVIS_HERMES_BIN, else <home>/bin/hermes.exe on Windows, bare `hermes` elsewhere. */
+/** The hermes executable: VOICEASSISTANTS_HERMES_BIN (or JARVIS_HERMES_BIN), else <home>/bin/hermes.exe on Windows, bare `hermes` elsewhere. */
 export const hermesBin = (env = process.env) =>
+  env.VOICEASSISTANTS_HERMES_BIN ||
   env.JARVIS_HERMES_BIN ||
   (process.platform === 'win32' ? path.join(hermesHome(env), 'bin', 'hermes.exe') : 'hermes');
 

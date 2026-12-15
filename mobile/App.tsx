@@ -22,7 +22,7 @@ import { styles } from "./src/components/styles";
 
 import notices from "./assets/third-party-notices.json";
 
-/** Pair with a private desktop and open the Jarvis Console screens.
+/** Pair with a private desktop and open the VoiceAssistants Console screens.
  * @returns Native onboarding that validates the desktop origin, stores the
  *   connection in SecureStore, and routes to the console WebView screen.
  * The pairing token stays in the platform secure store and travels to the
@@ -108,7 +108,7 @@ export default function App() {
           <View style={styles.heading}>
             <Image source={require("./assets/icon.png")} style={styles.icon} />
             <View>
-              <Text style={styles.brand}>JARVIS CONSOLE</Text>
+              <Text style={styles.brand}>VOICEASSISTANTS CONSOLE</Text>
               <Text style={styles.caption}>HERMES × HARU</Text>
             </View>
           </View>

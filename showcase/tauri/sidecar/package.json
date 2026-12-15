@@ -1,6 +1,6 @@
 {
-  "name": "jarvis-sidekick",
-  "description": "The Jarvis agent: a Node sidecar for the Jarvis desktop app (based on Roamies)",
+  "name": "voiceassistants-sidekick",
+  "description": "The VoiceAssistants agent: a Node sidecar for the VoiceAssistants desktop app (based on Roamies)",
   "private": true,
   "license": "AGPL-3.0-only",
   "repository": {
@@ -16,8 +16,8 @@
     "build": "bash bundle.sh",
     "test": "node test/run.mjs",
     "test:live": "node bench/memory.mjs",
-    "format": "prettier --write . ../../jarvis ../../panel ../../onboarding",
-    "format:check": "prettier --check . ../../jarvis ../../panel ../../onboarding",
+    "format": "prettier --write . ../../voiceassistants ../../panel ../../onboarding",
+    "format:check": "prettier --check . ../../voiceassistants ../../panel ../../onboarding",
     "coverage": "c8 --all --src . --exclude \"test/**\" --exclude \"bench/**\" --exclude \"node_modules/**\" --exclude \"beats/**\" --exclude \"dist/**\" --reporter=text-summary --reporter=json-summary node test/run.mjs"
   },
   "dependencies": {

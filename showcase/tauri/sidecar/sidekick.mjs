@@ -4,7 +4,7 @@
 //
 // in:  {type:'menu', id} {type:'answer', id, text} {type:'ui_ready'}
 // out: {type:'menu', items} {type:'ui', msg} {type:'overlays', ids}
-import { CONFIG_PATH, DATA_DIR, JARVIS_DIR } from './datadir.mjs';
+import { CONFIG_PATH, DATA_DIR, VOICEASSISTANTS_DIR } from './datadir.mjs';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { handleAgentConsole } from './agentconsole.mjs';
 import { ClaudeCodeAgent, claudeCodeInstaller, closeSpare } from './claudecode.mjs';
@@ -283,7 +283,7 @@ import {
   tail,
 } from './diagnostics.mjs';
 import { detailsText, explain } from './errors.mjs';
-import { aboutJarvis } from './about.mjs';
+import { aboutVoiceAssistants } from './about.mjs';
 import { whatsNewOnStart } from './whatsnew.mjs';
 import { createMcp, createMcpTools } from './mcp.mjs';
 import { createLiveBrain } from './livebrain.mjs';
@@ -367,7 +367,7 @@ const say = (text, mood) =>
 const sayOut = say;
 
 /** Sidekick's version, from the environment or '0.0.0' in dev. */
-const VERSION = process.env.JARVIS_VERSION || '0.0.0';
+const VERSION = process.env.VOICEASSISTANTS_VERSION || '0.0.0';
 /** The GitHub repo checked for signed updates. */
 const UPDATE_REPO = 'EricTechPro/jarvis';
 /** The user's home directory. */
@@ -384,16 +384,16 @@ const BRAIN_NAME = brainName(
     })(),
   }),
 );
-// The chat works from ~/Jarvis: commands run there and files given without a full path land there (Data/ and
+// The chat works from ~/VoiceAssistants: commands run there and files given without a full path land there (Data/ and
 // Skills/ inside it stay write-protected by safety.mjs). Made up front so Claude Code always has a folder to start in.
-/** The folder the chat works from: ~/Jarvis, made up front for Claude Code. */
-const WORKDIR = JARVIS_DIR;
+/** The folder the chat works from: ~/VoiceAssistants, made up front for Claude Code. */
+const WORKDIR = VOICEASSISTANTS_DIR;
 try {
   mkdirSync(WORKDIR, { recursive: true });
 } catch (e) {
   console.error(`[workdir] couldn't make ${WORKDIR}: ${e.message}`);
 }
-// Settings, sessions, memory and logs are in ~/Jarvis/Data (datadir.mjs; JARVIS_DATA_DIR moves it for tests and
+// Settings, sessions, memory and logs are in ~/VoiceAssistants/Data (datadir.mjs; VOICEASSISTANTS_DATA_DIR moves it for tests and
 // benchmarks); sign-in stays in ~/.gg.
 // The only sign-ins: Claude runs through Claude Code (downloaded once, about 140 MB; it keeps the token, auth.json
 // a marker), ChatGPT is Continue with ChatGPT. Everything else, Kimi, Grok and Gemini included, takes an API key.
@@ -520,7 +520,7 @@ const geminiVoice = () =>
   config.geminiVoices?.[config.look] ?? GEMINI_LOOK_VOICES[config.look] ?? GEMINI_DEFAULT_VOICE;
 /** The look's VoiceStudio voice, if one was picked for it. */
 const studioVoice = () => config.studioVoices?.[config.look] ?? null;
-/** Its name is its look's: JARVIS, GlayOS, Ultren, Sarah, Adrian or Rita X. Jarvis is the app. */
+/** Its name is its look's: JARVIS, GlayOS, Ultren, Sarah, Adrian or Rita X. VoiceAssistants is the app. */
 const lookName = () => (LOOKS.find(([id]) => id === config.look) ?? LOOKS[0])[1];
 /** Whether this platform can do speech at all. */
 const VOICE_OK = hasVoice(process.platform);
@@ -637,7 +637,10 @@ async function voiceKey(id) {
   return shared ? [shared, 'shared'] : [null, false];
 }
 /** Reads and writes the platform's secret store, where API keys live. */
-const secrets = createSecrets({ hands: process.env.JARVIS_HANDS || '', dataDir: DATA_DIR });
+const secrets = createSecrets({
+  hands: process.env.VOICEASSISTANTS_HANDS || '',
+  dataDir: DATA_DIR,
+});
 /** When a voice problem was last announced, to rate-limit the reminders. */
 let voiceProblemAt = 0;
 // Beats made on this computer (a Gemini voice's, or a Fish voice the app doesn't ship) are kept, so each voice
@@ -913,7 +916,7 @@ const saveKeys = (k) => {
 const sendKeys = () =>
   send({ type: 'keybinds', ...keys(), write: HOTKEYS_OK ? keys().write : undefined });
 // How to talk, in a sentence: hold the keys, or on Wayland (where no app can watch the keyboard) press the shortcut
-// they bound to `jarvis --talk`, which starts listening and sends on a second press or a pause.
+// they bound to `voiceassistants --talk`, which starts listening and sends on a second press or a pause.
 /** How to start talking, in a sentence, for the current platform. */
 const talkHow = () =>
   HOTKEYS_OK ? `Hold ${talkWords().replace('+', ' and ')}` : 'Press your talk shortcut';
@@ -969,9 +972,9 @@ const PLATFORM = platformLine(process.platform, {
   distro,
 });
 /** Reading and working other apps, Ask About an Area, and circling while talking (see platform.mjs). */
-const HANDS_OK = hasHands(process.platform, process.env.JARVIS_HANDS);
+const HANDS_OK = hasHands(process.platform, process.env.VOICEASSISTANTS_HANDS);
 /** Whether this platform can snap the circled area shut. */
-const SNAP_OK = canSnap(process.platform, process.env.JARVIS_HANDS);
+const SNAP_OK = canSnap(process.platform, process.env.VOICEASSISTANTS_HANDS);
 // On the Mac circling has its own keys (hold the highlight pair, ⌃⌘ by default; the talk keys only talk); Windows still
 // circles while holding its talk keys.
 /** Whether circling part of the screen works here. */
@@ -1000,17 +1003,17 @@ const keyWords = (accel) =>
 /** What the icon's home is called here: the menu bar or the system tray. */
 const TRAY = MAC ? 'menu bar' : 'system tray';
 // Where settings live now: the panel that opens from the icon (the menu is just the basics). Linux trays don't
-// report clicks, so there it's the icon's menu, or starting Jarvis again (which also works with no tray at all).
+// report clicks, so there it's the icon's menu, or starting VoiceAssistants again (which also works with no tray at all).
 /** Where settings live on this platform, in a sentence pointing the way. */
 const PANEL = LINUX
-  ? "the panel (Open Panel… in my tray icon's menu, or open Jarvis again from your apps)"
+  ? "the panel (Open Panel… in my tray icon's menu, or open VoiceAssistants again from your apps)"
   : MAC
     ? `the panel (click my ${TRAY} icon)`
-    : "the panel (click my icon by the clock, behind the ^ arrow if it isn't showing, or open Jarvis again from the Start menu)";
+    : "the panel (click my icon by the clock, behind the ^ arrow if it isn't showing, or open VoiceAssistants again from the Start menu)";
 // What the shortcuts are on Wayland: whatever keys they bound to these commands in their desktop's settings.
-// JARVIS_LAUNCH: how this copy is started (the app says: plain jarvis for a package, the AppImage's path for one).
+// VOICEASSISTANTS_LAUNCH: how this copy is started (the app says: plain voiceassistants for a package, the AppImage's path for one).
 /** How this copy is started, for the shortcuts shown on Wayland. */
-const LAUNCH = process.env.JARVIS_LAUNCH || 'jarvis';
+const LAUNCH = process.env.VOICEASSISTANTS_LAUNCH || 'voiceassistants';
 /** The command each shortcut is bound to, for the desktop's own key settings. */
 const BIND = Object.fromEntries(
   ['summon', 'talk', 'ask', 'list', 'panel'].map((k) => [k, `${LAUNCH} --${k}`]),
@@ -1566,14 +1569,14 @@ const {
     return c?.accessToken ? { apiKey: c.accessToken, baseUrl: c.baseUrl } : null;
   },
 });
-// The app's own manual, read when they ask about Jarvis rather than sent with every request.
+// The app's own manual, read when they ask about VoiceAssistants rather than sent with every request.
 tools.push({
-  name: 'about_jarvis',
+  name: 'about_voiceassistants',
   description:
-    'How Jarvis works: where it lives, its menus, the panel and each settings page, updates, what to do when something is not working, and who made it. Call it before answering a question about the app.',
+    'How VoiceAssistants works: where it lives, its menus, the panel and each settings page, updates, what to do when something is not working, and who made it. Call it before answering a question about the app.',
   parameters: z.object({}),
   execute: async () =>
-    aboutJarvis({
+    aboutVoiceAssistants({
       name: lookName(),
       looks: LOOKS.map(([, label]) => label),
       mac: MAC,
@@ -1630,9 +1633,9 @@ const agents = createAgents({
   },
 });
 tools.push(...agents.tools);
-// Connections (mcp.mjs): apps and services through their MCP servers, added only by asking Jarvis. Connected the
+// Connections (mcp.mjs): apps and services through their MCP servers, added only by asking VoiceAssistants. Connected the
 // first time one is needed (or a moment after launch, when some are saved).
-/** Connections to apps and services through their MCP servers, added only by asking Jarvis. */
+/** Connections to apps and services through their MCP servers, added only by asking VoiceAssistants. */
 const mcp = createMcp({ secrets, log: (kind, data) => logLine(kind, data) });
 tools.push(
   ...createMcpTools({
@@ -1927,7 +1930,7 @@ Before anything slow (searching the web, fetching or reading a page or file, loo
 `;
 /** Builds the system prompt that never changes during a conversation. */
 const stablePrompt =
-  () => `You are ${lookName()}, ${LOOK_BODY[config.look] ?? LOOK_BODY.jarvis} who lives on ${userName}'s screen as a desktop companion. You live in Jarvis, a desktop app based on Roamies by Ken Kai (Mac, Windows and Linux) that puts little companions on your screen; this is Jarvis ${VERSION}. Your look (the Appearance page) is also your name and your voice: ${LOOKS.slice(
+  () => `You are ${lookName()}, ${LOOK_BODY[config.look] ?? LOOK_BODY.jarvis} who lives on ${userName}'s screen as a desktop companion. You live in VoiceAssistants, a desktop app based on Roamies by Ken Kai (Mac, Windows and Linux) that puts little companions on your screen; this is VoiceAssistants ${VERSION}. Your look (the Appearance page) is also your name and your voice: ${LOOKS.slice(
     0,
     -1,
   )
@@ -1935,12 +1938,12 @@ const stablePrompt =
     .join(
       ', ',
     )} or ${LOOKS.at(-1)[1]}. If they switch, you're the new one; never call yourself Sidekick.
-Questions about Jarvis itself (where to find it, its menus, panel pages and settings, updates, something not working, who made it): call about_jarvis and answer from what it says. Don't invent features or settings it doesn't list.
+Questions about VoiceAssistants itself (where to find it, its menus, panel pages and settings, updates, something not working, who made it): call about_voiceassistants and answer from what it says. Don't invent features or settings it doesn't list.
 ${replyStyle()}Your body does the acting: to act out a feeling, start your reply with one body tag, which is never shown: ${EMOTES.map((e) => `[${e}]`).join(' ')} (only these five). hype for a win, upset when they're dodging work, remind for something they said they'd do, motivate to get them started, wave for hello or goodbye. Most replies need no body tag.
 Lead with the answer: the fact, number, pick or result they asked for, then only the context that makes it useful, then stop. A count or total gathered over several pages, files or results: note each one's count in a few words as you go ("Page 1: two."), add those up, and check the total you lead with against the items you then name. No opener about checking, looking or searching ("Let me see…", "I found…")${VOICE_ON() ? ', apart from the one short beat before something slow' : ''}.
 After using a tool, never repeat what you already said; only add what's new.
 Speed: ${userName} is waiting, so get them the result in the fewest, quickest steps. Act straight away rather than announcing a plan or asking whether to start. Every tool call is a round trip: calls that don't depend on each other go in the same turn (they run in parallel), and a whole task in one act_in_app or draw call. Take the direct route: open a link (a search results page, a deep link into an app) instead of clicking through menus or typing into a search box. To point at or click something whose exact words you know (the user said them, or you've seen them), use draw or act_in_app click_text with that text right away, with no read_window or screenshot first; don't guess words you haven't seen ("the settings icon"), look first. Read pages from read_window and act_in_app results; screenshot only for what words can't show (images, layout, colours), and only the app you need ("my browser", "Figma"), not the whole screen. Check that things worked from the results you already have, not with extra calls, and stop when the request is done: no extra steps, offers or recaps. After a click that sends something (Reply, Send, Post, Comment, Submit), take_screenshot and check the result (the text is posted, the box is cleared) before you say it's done; never say you replied, sent or posted without that look.
-On screen or in an app: when asked to do something there, use the screen tools (take_screenshot, read_window, open, act_in_app, draw) directly; never read, search or run commands on Jarvis's own code or tool definitions to work out how they behave (even when that code is in their files): each tool's description is all you need.${MAC ? ' On a Mac, shortcuts use cmd (cmd+a, cmd+right), never control.' : ''}${
+On screen or in an app: when asked to do something there, use the screen tools (take_screenshot, read_window, open, act_in_app, draw) directly; never read, search or run commands on VoiceAssistants's own code or tool definitions to work out how they behave (even when that code is in their files): each tool's description is all you need.${MAC ? ' On a Mac, shortcuts use cmd (cmd+a, cmd+right), never control.' : ''}${
     HANDS_OK
       ? `
 Filling something in from what you know about ${userName} ("fill this in", "based on what you know about me", a form or a doc with blank lines): read_window that app once to list the blank fields by their labels (a screenshot only if it shows no words). Answer each from the memory section first, else from their second brain with read_file and search_files (its index first, then the note it points to; not run_command), never a guess. Type the exact value as you found it, never shortened or made up; when notes give different names, use the one on their business context card. Then fill them yourself, without asking about each field: a form field with fill; a line in a document like "Name:" with click_text on the label, key end, then type a space and the value; an answer that goes on the line below its question (a question, then a "-" or empty line) with click_text on the question, key down, key end, then type the value; never click_text a single character like "-" (every dash on the page matches it): click the question, then key down; if click_text can't find the words, take_screenshot once and click_at that spot instead; one field per act_in_app call, and check its result shows the value before the next (no screenshot needed, except on a page drawn without readable text like Google Docs, where one take_screenshot at the end checks them all). Never select all or delete what's already there to fill it in. At the end, ask only for the fields you couldn't find, in one short question.`
@@ -1995,7 +1998,7 @@ const livePrompt = (context = '', { live = false } = {}) => {
   const turn = `Live state (current as of this moment):
 ${frontNow ? `${frontNow}\n` : ''}${focusLine()}${crewLine()}${linked ? `- Connections (connection_tools shows a server's tools, use_connection calls one):\n${linked}\n` : ''}- Editing files, running commands and controlling other apps: ${config.allowActions ? 'ALLOWED' : `switched OFF (tell the user to turn on "Allow File Edits & Commands" on the General page in ${PANEL} if they want it). Seeing the screen is not affected: take_screenshot and read_window only look, so use them whenever you're asked what's on screen`}.${config.allowActions && config.skipAllow ? ' Allow prompts are skipped: confirmations go ahead automatically, so be extra careful.' : ''}
 ${live ? LIVE_VOICE_LINE() : VOICE_OK ? `- Voice: ${!config.voice ? 'off' : voiceReady() ? `on; ${HOTKEYS_OK ? `${userName} holds ${talkWords()} to talk` : `${userName} presses the key they bound to ${BIND.talk} to start talking and again to send (a pause sends too)`}${config.autoListen ? (config.listenEvery ? `. Auto-listen is on for every reply: after each spoken reply the mic opens by itself for ${listenSecs()} seconds, so they can just keep talking` : '. Auto-listen is on: when your reply to a spoken question ends with a question, the mic opens by itself for their answer') : ''}${!WAKE_OK ? '. There is no wake word on this computer: to talk they use the talk keys' : ''}${WAKE_OK && config.wakeWord ? `. Wake word is on: ${userName} can also say "Hey ${wakeName(config)}" to start talking hands-free, and what they say right after it is the request (a request that still starts with "Hey ${wakeName(config)}" is them waking you, not calling you by another name: never correct it)${config.wakeName ? ` (they chose "${config.wakeName}" as the wake word; your own name is unchanged)` : ''}` : ''}` : `on, but the speech model isn't downloaded yet (${voiceModel.status === 'downloading' ? 'downloading now' : `the Listening page in ${PANEL}`})`}.` : ''}
-- Shortcuts: ${HOTKEYS_OK ? `${keys().write ? `type a question to you: a quick tap of ${writeWords()} (press both and let go), which opens a text field beside the cursor (Enter sends, Shift+Enter adds a line, Esc or another tap closes it)` : `the tap that opens a text field to type a question is turned off (the Ask button in ${PANEL} still opens it; the Shortcuts page there turns the tap back on)`}; show or hide you ${keyWords(keys().summon)}` : `on this Wayland desktop no app can have global shortcuts, so ${userName} binds keys to these commands in their desktop's keyboard settings: ${BIND.summon} (show or hide you), ${BIND.ask} (ask you), ${BIND.list} (the list), ${BIND.talk} (talk) and ${BIND.panel} (the panel)`}${SNAP_OK ? `; ask about an area ${keyWords(keys().snap)}` : ''}${CIRCLE_OK ? `; ${circleHow()}` : ''}${HOTKEYS_OK ? `; show the list ${keyWords(keys().list)}` : ''}.${HANDS_OK ? '' : " Asking about an area, reading app windows, finding things on screen by their words and working other apps need the Jarvis app, which isn't running here; draw there with x, y from a screenshot."}`;
+- Shortcuts: ${HOTKEYS_OK ? `${keys().write ? `type a question to you: a quick tap of ${writeWords()} (press both and let go), which opens a text field beside the cursor (Enter sends, Shift+Enter adds a line, Esc or another tap closes it)` : `the tap that opens a text field to type a question is turned off (the Ask button in ${PANEL} still opens it; the Shortcuts page there turns the tap back on)`}; show or hide you ${keyWords(keys().summon)}` : `on this Wayland desktop no app can have global shortcuts, so ${userName} binds keys to these commands in their desktop's keyboard settings: ${BIND.summon} (show or hide you), ${BIND.ask} (ask you), ${BIND.list} (the list), ${BIND.talk} (talk) and ${BIND.panel} (the panel)`}${SNAP_OK ? `; ask about an area ${keyWords(keys().snap)}` : ''}${CIRCLE_OK ? `; ${circleHow()}` : ''}${HOTKEYS_OK ? `; show the list ${keyWords(keys().list)}` : ''}.${HANDS_OK ? '' : " Asking about an area, reading app windows, finding things on screen by their words and working other apps need the VoiceAssistants app, which isn't running here; draw there with x, y from a screenshot."}`;
   const memory = `${open ? `Open commitments:\n${open}` : 'No open commitments.'}${done ? `\nDone today (ticked off on the list or by you; still shown struck through until midnight):\n${done}` : ''}
 ${facts.length ? `What you know about ${userName}${total > facts.length ? ` (${facts.length} most relevant of ${total})` : ''}:\n${facts.map((f) => `- ${f.id}: ${f.text}`).join('\n')}` : `You don't know anything lasting about ${userName} yet.`}${working ? `\n${working}` : ''}${scheduled ? `\nScheduled jobs (update_job changes them):\n${scheduled}` : ''}${learned ? `\nSkills you've learned (use_skill reads the steps):\n${learned}` : ''}`;
   return { turn, memory };
@@ -2127,7 +2130,7 @@ function commitmentsText() {
 }
 
 // ---------- agent ----------
-// The conversation lives in `session` (saved to ~/Jarvis/Data/sessions). The Agent is rebuilt from it
+// The conversation lives in `session` (saved to ~/VoiceAssistants/Data/sessions). The Agent is rebuilt from it
 // whenever settings change, so switching model or toggling a setting never loses the conversation.
 /** The chat agent and its request state: controller, busy, quiet and the running promise. */
 let agent = null,
@@ -2270,7 +2273,9 @@ async function agentModel(override) {
 let agentRoute = null;
 /** The chat's thinking level (null: off); side calls never think harder than this. */
 const CHAT_THINKING =
-  process.env.JARVIS_THINKING === 'off' ? null : process.env.JARVIS_THINKING || 'low';
+  process.env.VOICEASSISTANTS_THINKING === 'off'
+    ? null
+    : process.env.VOICEASSISTANTS_THINKING || 'low';
 // How hard a model thinks: the effort set for its slot (the default, a heavy job, a backup), within what it supports.
 /** The thinking levels a provider and model support. */
 const levelsOf = (provider, model) => {
@@ -2376,8 +2381,8 @@ function makeAgent(cc, backend) {
     provider: config.provider,
     // One hour on Anthropic (falls back to 5 min elsewhere); the key keeps one conversation on one cache.
     cacheRetention: 'long',
-    promptCacheKey: session?.id ? `jarvis-${session.id}` : undefined,
-    transportSessionId: session?.id ? `jarvis-${session.id}` : undefined, // OpenCode Go routes and caches by it
+    promptCacheKey: session?.id ? `voiceassistants-${session.id}` : undefined,
+    transportSessionId: session?.id ? `voiceassistants-${session.id}` : undefined, // OpenCode Go routes and caches by it
     // No native search: the web_search tool works on every provider, and its results don't fill the context.
     resolveCredentials: async () => {
       const c = await credsFor();
@@ -2832,7 +2837,7 @@ const toolT = new Map(); // tool call id → start time, for the activity log
 /** Each tool call's name, which its end event doesn't carry. */
 const toolNames = new Map(); // tool call id → tool name (tool_call_end doesn't carry it)
 
-// Activity log: ~/Jarvis/Data/logs/YYYY-MM-DD.log, one line per event, kept 7 days. What Sidekick did and how it
+// Activity log: ~/VoiceAssistants/Data/logs/YYYY-MM-DD.log, one line per event, kept 7 days. What Sidekick did and how it
 // went (tools, steps, timings, errors), for working out what went wrong. Typed text is reduced to its length.
 /** Where the day-by-day activity log files live. */
 const LOG_DIR = path.join(DATA_DIR, 'logs');
@@ -2907,7 +2912,7 @@ process.on('uncaughtException', (e, origin) => {
   // A sync throw leaves state unknown; exit after the log line lands so the app restarts us cleanly.
   setTimeout(() => process.exit(1), 200);
 });
-/** One line per request in ~/Jarvis/Data/usage.jsonl: token counts and timings only, never what was said. */
+/** One line per request in ~/VoiceAssistants/Data/usage.jsonl: token counts and timings only, never what was said. */
 const USAGE_FILE = path.join(DATA_DIR, 'usage.jsonl');
 /** Today's request and token counts, reset when the day changes. */
 const usageToday = { day: '', requests: 0, tokens: 0 };
@@ -3375,7 +3380,7 @@ async function prompt(
         use.cacheRead += u.cacheRead ?? 0;
         use.cacheWrite += u.cacheWrite ?? 0;
         use.out += u.outputTokens ?? 0;
-        if (process.env.JARVIS_USAGE)
+        if (process.env.VOICEASSISTANTS_USAGE)
           console.error(
             `[usage] in=${u.inputTokens ?? '?'} cacheRead=${u.cacheRead ?? 0} cacheWrite=${u.cacheWrite ?? 0} out=${u.outputTokens ?? '?'}`,
           );
@@ -3399,7 +3404,7 @@ async function prompt(
         noteTool(e.name);
         logLine('tool', toolLog({ turn, id: e.toolCallId, name: e.name, args: e.args }));
         toolNames.set(e.toolCallId, e.name);
-        if (process.env.JARVIS_USAGE) {
+        if (process.env.VOICEASSISTANTS_USAGE) {
           toolT.set(e.toolCallId, Date.now());
           console.error(`[tool] ${e.name} ${JSON.stringify(e.args ?? {}).slice(0, 160)}`);
         }
@@ -3435,7 +3440,7 @@ async function prompt(
         });
         if (e.isError && toolNames.get(e.toolCallId) !== 'plan_steps')
           trail.error(typeof e.result === 'string' ? e.result : '');
-        if (process.env.JARVIS_USAGE)
+        if (process.env.VOICEASSISTANTS_USAGE)
           console.error(
             `[tool_end] ${e.isError ? 'ERROR' : 'ok'} ${Date.now() - (toolT.get(e.toolCallId) ?? Date.now())}ms ${String(
               typeof e.result === 'string' ? e.result : JSON.stringify(e.result ?? ''),
@@ -3811,7 +3816,7 @@ async function apiKeyLogin(id, given) {
   } else say(`Got it. ${PROVIDER_LABELS[provider]} is connected.`, 'happy');
 }
 
-/** Removes a provider from Jarvis: its sign-in and every kind of key it has saved (or Ollama's connection). */
+/** Removes a provider from VoiceAssistants: its sign-in and every kind of key it has saved (or Ollama's connection). */
 async function signOut(provider) {
   if (!MENU_PROVIDERS.includes(provider)) return;
   const label = PROVIDER_LABELS[provider] ?? provider;
@@ -3824,7 +3829,7 @@ async function signOut(provider) {
       }
       local.status.clear();
     } else {
-      // Claude Code here is Jarvis' own copy, so this signs only Jarvis out.
+      // Claude Code here is VoiceAssistants' own copy, so this signs only VoiceAssistants out.
       if (provider === 'anthropic' && (await auth.hasClaudeCodeLogin()))
         await signOutOfClaudeCode(auth);
       const plan =
@@ -4125,7 +4130,7 @@ function onLoginStatus(m) {
   }
   if (login.asked && m.approval)
     say(
-      'macOS wants your OK first: System Settings → General → Login Items, then switch Jarvis on.',
+      'macOS wants your OK first: System Settings → General → Login Items, then switch VoiceAssistants on.',
       'concerned',
     );
   login.asked = false;
@@ -4210,12 +4215,12 @@ function onUpdateStatus(m) {
       update.told = m.version;
       if (update.page)
         say(
-          `Jarvis ${m.version} is out. Pick Get Jarvis ${m.version} in my ${TRAY} icon's menu for the download page.`,
+          `VoiceAssistants ${m.version} is out. Pick Get VoiceAssistants ${m.version} in my ${TRAY} icon's menu for the download page.`,
           'happy',
         );
       else
         say(
-          `Jarvis ${m.version} is ready. ${LINUX ? `Open my ${TRAY} icon's menu` : `Click my ${TRAY} icon`} and pick Install and Restart. I'll be right back.`,
+          `VoiceAssistants ${m.version} is ready. ${LINUX ? `Open my ${TRAY} icon's menu` : `Click my ${TRAY} icon`} and pick Install and Restart. I'll be right back.`,
           'happy',
         );
     }
@@ -4223,11 +4228,11 @@ function onUpdateStatus(m) {
     update.installing = false;
     menu();
     say(
-      `I opened the download page for Jarvis ${m.version}. Install it the way you installed me.`,
+      `I opened the download page for VoiceAssistants ${m.version}. Install it the way you installed me.`,
       'happy',
     );
   } else if (m.state === 'downloading') {
-    say(`Downloading Jarvis ${m.version}…`, 'determined');
+    say(`Downloading VoiceAssistants ${m.version}…`, 'determined');
   } else if (m.state === 'installed') {
     update.done = m.version;
     update.installing = false;
@@ -4327,11 +4332,12 @@ async function syncPass() {
       saveConfig();
     }
     const snap = syncSnapshot();
-    // Memory written by a newer Jarvis isn't loaded here, so it would read as everything deleted.
+    // Memory written by a newer VoiceAssistants isn't loaded here, so it would read as everything deleted.
     if (snap.readOnly) {
       syncInfo = {
         at: syncInfo.at,
-        error: 'memory here is from a newer Jarvis: update Jarvis on this computer',
+        error:
+          'memory here is from a newer VoiceAssistants: update VoiceAssistants on this computer',
       };
       return;
     }
@@ -4404,15 +4410,15 @@ async function syncPass() {
 }
 setInterval(() => syncPass(), 60_000);
 if (config.syncDir) setTimeout(() => syncPass(), 5000);
-// ---------- game mode (jarvis/sidebar.js) ----------
-// While a game fills the screen, Jarvis and its cards move to a panel at the screen's edge. macOS already knows when
+// ---------- game mode (voiceassistants/sidebar.js) ----------
+// While a game fills the screen, the companion and its cards move to a panel at the screen's edge. macOS already knows when
 // a fullscreen game is in front (fullscreen.rs), so the overlay only needs the setting from here. On Windows, the front
 // window's bounds go to the overlay every few seconds (from the hands helper; nothing kept or logged). Not on Linux.
 /** Whether a game-mode tick is running, so ticks don't overlap. */
 let gameTicking = false;
 /** Whether this is Windows. */
 const WIN = process.platform === 'win32';
-/** Sends the front window's bounds to the overlay so game mode can move Jarvis to the edge. */
+/** Sends the front window's bounds to the overlay so game mode can move the companion to the edge. */
 async function gameModeTick() {
   if (gameTicking) return;
   gameTicking = true;
@@ -4559,8 +4565,8 @@ async function saveDiagnostics() {
             },
           }
         : {}),
-      hands: hasHands(process.platform, process.env.JARVIS_HANDS),
-      handsPath: process.env.JARVIS_HANDS ? 'set' : 'none',
+      hands: hasHands(process.platform, process.env.VOICEASSISTANTS_HANDS),
+      handsPath: process.env.VOICEASSISTANTS_HANDS ? 'set' : 'none',
       update: { available: update.available, result: update.result },
       onboarded: config.onboarded,
       look: config.look,
@@ -4568,7 +4574,7 @@ async function saveDiagnostics() {
     };
     const sections = [
       ['System', system],
-      ['Jarvis', app],
+      ['VoiceAssistants', app],
       ['Screens, tray, panel, helpers and permissions (from the app)', shellOut],
       ...(audioText ? [['Audio devices (from the system)', audioText]] : []),
       ['Settings (secrets and names removed)', scrubConfig(config)],
@@ -4629,7 +4635,7 @@ function menu() {
           {
             id: 'install_update',
             label: update.page
-              ? `Get Jarvis ${update.available}…`
+              ? `Get VoiceAssistants ${update.available}…`
               : update.installing
                 ? `Installing ${update.available}…`
                 : `Install Update ${update.available} and Restart`,
@@ -4638,7 +4644,7 @@ function menu() {
         ]
       : []),
     { sep: true },
-    { id: 'quit', label: 'Quit Jarvis' },
+    { id: 'quit', label: 'Quit VoiceAssistants' },
   ];
   send({ type: 'menu', items });
   panel();
@@ -5321,7 +5327,7 @@ function onVoice(m) {
     } else if (m.code === 'permission') {
       const what = m.what === 'speech' ? 'speech recognition' : 'the microphone';
       say(
-        `I need access to ${what} to hear you. Turn on Jarvis in the Privacy settings I just opened.`,
+        `I need access to ${what} to hear you. Turn on VoiceAssistants in the Privacy settings I just opened.`,
         'concerned',
       );
       openUrl(
@@ -5357,7 +5363,7 @@ function onVoice(m) {
 /** Asks the shell to show Sidekick's overlay. */
 const overlays = () => send({ type: 'overlays', ids: ['sidekick'] });
 
-/** What a second launch asked for (jarvis --list | --talk | --ask). */
+/** What a second launch asked for (voiceassistants --list | --talk | --ask). */
 async function onCli(action) {
   logLine('cli', { action });
   if (action === 'list') return showList({ seconds: 20, toggle: true });
@@ -5379,7 +5385,7 @@ function shellCall(msg, timeout = 90_000) {
   return new Promise((resolve) => {
     const t = setTimeout(() => {
       shellCalls.delete(id);
-      resolve({ ok: false, error: "Jarvis didn't answer in time." });
+      resolve({ ok: false, error: "VoiceAssistants didn't answer in time." });
     }, timeout);
     shellCalls.set(id, (m) => {
       clearTimeout(t);
@@ -5398,7 +5404,7 @@ function shellAnswer(m) {
 }
 
 // Type to ask: a text field beside the cursor (bar: the overlay's ask-bar.js), from the Ask button, the tray,
-// jarvis --ask, or a tap of the typing shortcut. That tap opens it, or closes it when it's open, and what's sent
+// voiceassistants --ask, or a tap of the typing shortcut. That tap opens it, or closes it when it's open, and what's sent
 // from it interrupts a reply that's still running, as talking over it does.
 /** The type-to-ask bar's controller while it's open, or null. */
 let barAsk = null;
@@ -5577,7 +5583,7 @@ async function onMenu(id, via) {
     agent = null;
     saveConfig();
     menu();
-    // A small local model can't do most of what the full Jarvis asks of it: Lite mode is suggested (#73).
+    // A small local model can't do most of what the full VoiceAssistants asks of it: Lite mode is suggested (#73).
     const small = p === 'local' && !config.lite && isSmallModel(config.model);
     say(
       `Switched to ${getModel(config.model)?.name ?? config.model}.${small ? ' It looks like a small model, so Lite mode may suit it better: switch it on on the Model page.' : ''}`,
@@ -6059,7 +6065,7 @@ function takeSnap() {
 }
 
 // ---------- getting to know them (a step of the setup guide, or the guide opened from the menu) ----------
-// Jarvis asks in the guide window; they type or hold the talk keys (the guide gets the words and sends them
+// VoiceAssistants asks in the guide window; they type or hold the talk keys (the guide gets the words and sends them
 // here). The chat is its own conversation; when it ends, a memory pass over it saves what it learned as facts.
 /** The facts that existed before the chat, so the end can show only what it learned. */
 let introKnown = new Set(); // facts that existed before the chat, so the end can show only what it learned
@@ -6395,21 +6401,21 @@ async function onGuide(m) {
 
 // The LAN server behind the panel's "Allow phone connection" toggle (lancontrol.mjs): the pairing
 // token lives in the data dir. The mobile web UI folder, in order of preference: an explicit
-// JARVIS_MOBILEWEB, the "mobileweb" folder bundled beside this file (build.sh copies it into
+// VOICEASSISTANTS_MOBILEWEB, the "mobileweb" folder bundled beside this file (build.sh copies it into
 // sidecar/dist), then the source-tree showcase/mobileweb.
 /** The mobile web UI folder to serve, in order of preference. */
 const mobileWebDir =
   [
-    process.env.JARVIS_MOBILEWEB,
+    process.env.VOICEASSISTANTS_MOBILEWEB,
     path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'mobileweb'),
     path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../mobileweb'),
   ].find((dir) => dir && existsSync(dir)) ?? null;
 /** The LAN server behind the panel's phone-connection toggle. */
 /** The phone-exec job queue: one instance shared by the LAN routes and the pane's protocol views. */
 const phoneExec = createPhoneExecQueue();
-/** The Hermes console's git workspace: JARVIS_GIT_REPO when set, else this process's own folder. */
+/** The Hermes console's git workspace: VOICEASSISTANTS_GIT_REPO (or JARVIS_GIT_REPO) when set, else this process's own folder. */
 const gitWorkspace = createGitWorkspace({
-  repo: process.env.JARVIS_GIT_REPO || process.cwd(),
+  repo: process.env.VOICEASSISTANTS_GIT_REPO || process.env.JARVIS_GIT_REPO || process.cwd(),
   run: (bin, args, opts) =>
     new Promise((resolve, reject) =>
       execFile(
@@ -6936,7 +6942,7 @@ createInterface({ input: process.stdin })
       copyProblem(m.from).catch((e) => console.error('copy problem', e));
     // The shell's answers to what tools asked of it (Linux screenshots and copying).
     else if (m.type === 'screenshot_done' || m.type === 'clipboard_done') shellAnswer(m);
-    // A second launch with a flag (jarvis --talk and friends, bound to keys on Wayland); --summon and --panel the shell does itself.
+    // A second launch with a flag (voiceassistants --talk and friends, bound to keys on Wayland); --summon and --panel the shell does itself.
     else if (m.type === 'cli') onCli(String(m.action ?? '')).catch((e) => console.error('cli', e));
     else if (m.type === 'login_item_status') onLoginStatus(m);
     else if (m.type === 'notch_screen') {
@@ -7151,11 +7157,11 @@ logLine('start', {
 });
 // Windows 11: the tray icon is shown next to the clock once (wintray.mjs); after that, hiding it again is up to them.
 // Explorer adds its entry a moment after the icon appears, so it's looked for a few times.
-if (process.platform === 'win32' && process.env.JARVIS_EXE && !config.trayShown) {
+if (process.platform === 'win32' && process.env.VOICEASSISTANTS_EXE && !config.trayShown) {
   let tries = 0;
   /** Shows the Windows 11 tray icon, retrying until Explorer adds its entry. */
   const tryShow = () =>
-    showTrayIcon({ exe: process.env.JARVIS_EXE, exec: runInput })
+    showTrayIcon({ exe: process.env.VOICEASSISTANTS_EXE, exec: runInput })
       .then((r) => {
         tries++;
         if (r === 'missing' && tries < 10) return void setTimeout(tryShow, 3000).unref?.();

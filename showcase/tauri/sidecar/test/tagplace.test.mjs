@@ -1,10 +1,10 @@
-// Where the task tag goes while a bubble is open (showcase/jarvis/agent.js: Jarvis.tagPlace), and that the open bubble is
+// Where the task tag goes while a bubble is open (showcase/voiceassistants/agent.js: Jarvis.tagPlace), and that the open bubble is
 // drawn over it. Run: npm test
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 
-const src = fs.readFileSync(new URL('../../../jarvis/agent.js', import.meta.url), 'utf8');
+const src = fs.readFileSync(new URL('../../../voiceassistants/agent.js', import.meta.url), 'utf8');
 const R = { clamp: (v, a, b) => Math.max(a, Math.min(b, v)), lerp: (a, b, t) => a + (b - a) * t };
 vm.runInNewContext(src, { window: { Jarvis: R }, Math });
 

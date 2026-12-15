@@ -1,5 +1,5 @@
 // The sign-in pages a browser shows come from GG Coder's libraries and named GG Coder ("You're signed in to GG
-// Coder."). bundle.sh runs rebrand.mjs over the bundle so they say Jarvis, and fails the build when a page's words
+// Coder."). bundle.sh runs rebrand.mjs over the bundle so they say VoiceAssistants, and fails the build when a page's words
 // are no longer there (a library update changed them), so it can't quietly go back. Run: npm test
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -25,16 +25,18 @@ const libs = distJs('gg-core') + distJs('ggcoder');
 for (const [from] of REBRAND) assert.ok(libs.includes(from), `still in the library: ${from}`);
 assert.ok(
   REBRAND.some(
-    ([from, to]) => /signed in to GG Coder/.test(from) && /signed in to Jarvis\./.test(to),
+    ([from, to]) => /signed in to GG Coder/.test(from) && /signed in to VoiceAssistants\./.test(to),
   ),
   'the ChatGPT sign-in page',
 );
 assert.ok(
-  REBRAND.some(([from, to]) => /return to GG Coder/.test(from) && /return to Jarvis\./.test(to)),
+  REBRAND.some(
+    ([from, to]) => /return to GG Coder/.test(from) && /return to VoiceAssistants\./.test(to),
+  ),
   "a connection's sign-in page",
 );
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-rebrand-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'voiceassistants-rebrand-'));
 process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
 const a = path.join(tmp, 'a.mjs'),
   b = path.join(tmp, 'b.mjs');

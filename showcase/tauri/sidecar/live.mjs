@@ -2,7 +2,7 @@
 // as 16 kHz PCM, her voice comes back as 24 kHz PCM, and Gemini's own voice activity detection decides when you've
 // stopped and when you cut in. Calls outlive Google's session limit: the server hands out resumption handles, and a
 // goAway or a drop reconnects with the last good one. The socket is injected (connect has the SDK's shape,
-// ai.live.connect), so tests drive a fake one. Everything Jarvis-specific (prompt, tools, playback, the panel) stays
+// ai.live.connect), so tests drive a fake one. Everything VoiceAssistants-specific (prompt, tools, playback, the panel) stays
 // with the caller; this only reports what happened through emit():
 //   {type:'state', state}          connecting | listening | thinking | speaking | closed
 //   {type:'turn'}                  their new turn: the first words heard after her last turn ended (before its caption)

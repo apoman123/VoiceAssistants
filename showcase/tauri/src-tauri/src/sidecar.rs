@@ -4,12 +4,12 @@ use super::*;
 use std::io::{BufRead, BufReader};
 
 fn find_node() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("JARVIS_NODE") {
+    if let Ok(p) = std::env::var("VOICEASSISTANTS_NODE") {
         return Some(PathBuf::from(p));
     }
-    // The Node.js shipped inside the app (bundle.externalBin), so users don't need Node installed. Named jarvis-node:
-    // a .deb installs it as /usr/bin/jarvis-node, and /usr/bin/node belongs to the nodejs package (#67).
-    if let Some(p) = helper_binary("jarvis-node") {
+    // The Node.js shipped inside the app (bundle.externalBin), so users don't need Node installed. Named voiceassistants-node:
+    // a .deb installs it as /usr/bin/voiceassistants-node, and /usr/bin/node belongs to the nodejs package (#67).
+    if let Some(p) = helper_binary("voiceassistants-node") {
         return Some(p);
     }
     // GUI apps don't get the shell's PATH on macOS, so check the usual installs too.
@@ -41,11 +41,11 @@ const BACKOFF_SECS: [u64; 3] = [1, 3, 10];
 
 pub(crate) fn spawn_sidecar(app: &AppHandle) {
     let Some(node) = find_node() else {
-        fallback_menu(app, "Jarvis is missing a part; reinstall it");
+        fallback_menu(app, "VoiceAssistants is missing a part; reinstall it");
         return;
     };
     let Some(script) = sidecar_script(app) else {
-        fallback_menu(app, "Jarvis is missing a part; reinstall it");
+        fallback_menu(app, "VoiceAssistants is missing a part; reinstall it");
         return;
     };
     let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
@@ -53,17 +53,17 @@ pub(crate) fn spawn_sidecar(app: &AppHandle) {
     let mut cmd = Command::new(node);
     hide_console(&mut cmd);
     cmd.arg(&script)
-        .env("JARVIS_VERSION", app.package_info().version.to_string())
-        .env("JARVIS_HANDS", helper_binary("jarvis-hands").map(|p| p.to_string_lossy().into_owned()).unwrap_or_default())
+        .env("VOICEASSISTANTS_VERSION", app.package_info().version.to_string())
+        .env("VOICEASSISTANTS_HANDS", helper_binary("voiceassistants-hands").map(|p| p.to_string_lossy().into_owned()).unwrap_or_default())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(stderr);
     // Linux: "x11" or "wayland", for what the sidecar offers and how it words things (platform.mjs).
     // Windows: which program owns the tray icon, so the sidecar can show it next to the clock (wintray.mjs).
     #[cfg(windows)]
-    cmd.env("JARVIS_EXE", std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
+    cmd.env("VOICEASSISTANTS_EXE", std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
     #[cfg(target_os = "linux")]
-    cmd.env("JARVIS_SESSION", crate::linux::session().name()).env("JARVIS_LAUNCH", crate::linux::launch_command());
+    cmd.env("VOICEASSISTANTS_SESSION", crate::linux::session().name()).env("VOICEASSISTANTS_LAUNCH", crate::linux::launch_command());
     if let Some(dir) = script.parent() {
         cmd.current_dir(dir);
     }
@@ -71,7 +71,7 @@ pub(crate) fn spawn_sidecar(app: &AppHandle) {
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            fallback_menu(app, &format!("Jarvis failed to start: {e}"));
+            fallback_menu(app, &format!("VoiceAssistants failed to start: {e}"));
             return;
         }
     };
@@ -98,7 +98,7 @@ pub(crate) fn spawn_sidecar(app: &AppHandle) {
         };
         let app2 = app.clone();
         if attempt > BACKOFF_SECS.len() {
-            let _ = app.run_on_main_thread(move || fallback_menu(&app2, "Jarvis stopped"));
+            let _ = app.run_on_main_thread(move || fallback_menu(&app2, "VoiceAssistants stopped"));
             return;
         }
         thread::sleep(Duration::from_secs(BACKOFF_SECS[attempt - 1]));

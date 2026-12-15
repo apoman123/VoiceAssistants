@@ -1,4 +1,4 @@
-// Windows 11 starts a new tray icon hidden behind the ^ arrow, so people couldn't find Jarvis (or its settings).
+// Windows 11 starts a new tray icon hidden behind the ^ arrow, so people couldn't find VoiceAssistants (or its settings).
 // There's no API to show it; Windows keeps the choice per program under HKCU\Control Panel\NotifyIconSettings\<id>
 // (ExecutablePath, and IsPromoted: 1 shows it next to the clock). Explorer makes that entry once the icon has been
 // added. Undocumented, so it's tried once and quietly given up on if the entry never shows up.
@@ -20,7 +20,7 @@ export function trayEntries(out) {
   return entries;
 }
 
-// The path may start with a known-folder GUID instead of the folder ("{F1B32785-…}\Jarvis\jarvis.exe"), so the
+// The path may start with a known-folder GUID instead of the folder ("{F1B32785-…}\VoiceAssistants\voiceassistants.exe"), so the
 // program is matched on its folder and file name.
 /** The last two path segments, lower-cased, for matching a program by folder and file name. */
 const tail = (p) =>

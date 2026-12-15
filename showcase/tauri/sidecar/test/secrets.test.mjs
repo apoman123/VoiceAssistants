@@ -29,7 +29,7 @@ import { createSecrets, retryLoad, runInput } from '../secrets.mjs';
       return { code: 0, stdout: '{"ok":true}' };
     }
   };
-  const s = createSecrets({ platform: 'darwin', hands: '/x/jarvis-hands', exec });
+  const s = createSecrets({ platform: 'darwin', hands: '/x/voiceassistants-hands', exec });
   assert.equal(s.kind, 'keychain');
   assert.equal(await s.get('fish-audio'), null);
   await s.set('fish-audio', 'sk-fish-SECRET');
@@ -139,9 +139,9 @@ import { createSecrets, retryLoad, runInput } from '../secrets.mjs';
   assert.deepEqual(store.args, [
     'store',
     '--label',
-    'Jarvis: fish-audio',
+    'VoiceAssistants: fish-audio',
     'service',
-    'com.erictech.jarvis',
+    'com.voiceassistants.app',
     'account',
     'fish-audio',
   ]);
@@ -180,12 +180,12 @@ import { createSecrets, retryLoad, runInput } from '../secrets.mjs';
 
 // Anywhere else (no safe store): refuses to save rather than writing plain text.
 {
-  const prev = process.env.JARVIS_DATA_DIR;
-  delete process.env.JARVIS_DATA_DIR;
+  const prev = process.env.VOICEASSISTANTS_DATA_DIR;
+  delete process.env.VOICEASSISTANTS_DATA_DIR;
   const s = createSecrets({ platform: 'freebsd', dataDir: '/tmp' });
   assert.equal(s.kind, 'none');
   await assert.rejects(s.set('fish-audio', 'k'), /no safe place/);
-  if (prev) process.env.JARVIS_DATA_DIR = prev;
+  if (prev) process.env.VOICEASSISTANTS_DATA_DIR = prev;
 }
 
 // runInput: stdin reaches the child; a missing command resolves with an error instead of throwing.

@@ -2,7 +2,7 @@
 // one quiet master and a low-pass, so nothing is shrill. Silent until the first click or key press.
 (() => {
   const R = window.Jarvis;
-  const KEY = 'jarvis-sound';
+  const KEY = 'voiceassistants-sound';
   const NOTE = { C5: 523.25, E5: 659.25, G5: 783.99, A5: 880, C6: 1046.5, E6: 1318.5, G6: 1568 };
   const GAP = {
     hop: 0.12,

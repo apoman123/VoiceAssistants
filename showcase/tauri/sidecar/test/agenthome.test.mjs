@@ -1,4 +1,4 @@
-// The agents' corner in the overlay (showcase/jarvis/minis.js, agent-home.js): which icon a file gets, the pixel
+// The agents' corner in the overlay (showcase/voiceassistants/minis.js, agent-home.js): which icon a file gets, the pixel
 // icons themselves, and where the home sits. Run: npm test
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -7,11 +7,14 @@ import vm from 'node:vm';
 // Without a document only the pure parts load, which is all that's tested here.
 const window = { Jarvis: {} };
 for (const f of ['minis.js', 'agent-home.js'])
-  vm.runInNewContext(fs.readFileSync(new URL(`../../../jarvis/${f}`, import.meta.url), 'utf8'), {
-    window,
-    Math,
-    Map,
-  });
+  vm.runInNewContext(
+    fs.readFileSync(new URL(`../../../voiceassistants/${f}`, import.meta.url), 'utf8'),
+    {
+      window,
+      Math,
+      Map,
+    },
+  );
 const { fileKind, icon, KINDS } = window.Jarvis.minis;
 
 const kinds = {
@@ -95,7 +98,10 @@ for (const [w, h] of [
   );
 }
 // desktop.html pins every <canvas> (position: fixed); the minis must opt back into their row's layout.
-const homeSrc = fs.readFileSync(new URL('../../../jarvis/agent-home.js', import.meta.url), 'utf8');
+const homeSrc = fs.readFileSync(
+  new URL('../../../voiceassistants/agent-home.js', import.meta.url),
+  'utf8',
+);
 assert.ok(
   /canvas\s*\{[^}]*position:\s*fixed/.test(
     fs.readFileSync(new URL('../../../desktop.html', import.meta.url), 'utf8'),

@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Jarvis",
+  "productName": "VoiceAssistants",
   "version": "0.4.0",
-  "identifier": "com.erictech.jarvis",
+  "identifier": "com.voiceassistants.app",
   "build": {
     "frontendDist": "../dist"
   },
@@ -32,7 +32,7 @@
     },
     "createUpdaterArtifacts": false,
     "externalBin": [
-      "binaries/jarvis-node"
+      "binaries/voiceassistants-node"
     ]
   }
 }

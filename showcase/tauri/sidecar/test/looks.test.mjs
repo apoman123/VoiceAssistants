@@ -84,7 +84,7 @@ const warns = [];
 globalThis.window = { Jarvis: {} };
 const warn = console.warn;
 console.warn = (m) => warns.push(m);
-new Function(src('../../../jarvis/people.js'))();
+new Function(src('../../../voiceassistants/people.js'))();
 console.warn = warn;
 assert.deepEqual(warns, [], 'every sprite row is half or whole width');
 const P = window.Jarvis.people;
@@ -149,7 +149,7 @@ assert.match(
 
 // Regression: after a drawing the Sidekick stopped following the cursor and hopped away from it instead.
 {
-  const agent = src('../../../jarvis/agent.js'),
+  const agent = src('../../../voiceassistants/agent.js'),
     rel = agent.slice(agent.indexOf('async release()'), agent.indexOf('place: (x, y) =>'));
   assert.match(
     agent,
@@ -166,7 +166,7 @@ assert.match(
 // The bubbles, tags and step list draw with glass.js, so the overlay loads it before them.
 {
   const page = src('../../../desktop.html'),
-    at = (f) => page.indexOf(`jarvis/${f}`);
+    at = (f) => page.indexOf(`voiceassistants/${f}`);
   assert.ok(
     at('glass.js') > 0 && at('glass.js') < at('agent.js') && at('glass.js') < at('agent-cards.js'),
     'desktop.html loads glass.js before agent.js and agent-cards.js',
@@ -175,7 +175,7 @@ assert.match(
 
 // Regression: the hands trailed behind the body when it moved fast (they sprang after screen points, not body ones).
 {
-  const kit = src('../../../jarvis/10-dither.js');
+  const kit = src('../../../voiceassistants/10-dither.js');
   assert.match(
     kit,
     /spring\(h\.o, tg\[0\] \* R, tg\[1\] \* R/,
@@ -242,8 +242,8 @@ assert.ok(
     side +
       guide +
       src('../../../panel/panel.js') +
-      src('../../../jarvis/host.js') +
-      src('../../../jarvis/people.js'),
+      src('../../../voiceassistants/host.js') +
+      src('../../../voiceassistants/people.js'),
   ),
   'Anime Girl is gone',
 );

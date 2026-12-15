@@ -1,5 +1,5 @@
 // Memory sync between computers (macOS and Windows) through a folder the user already syncs (iCloud Drive, OneDrive,
-// Dropbox, Google Drive). No server, no account: each computer writes only its own file, <folder>/Jarvis Sync/<device>.json
+// Dropbox, Google Drive). No server, no account: each computer writes only its own file, <folder>/VoiceAssistants Sync/<device>.json
 // (or Roamies Sync/, its name before the rename, for a folder set up then, so older copies keep syncing), and reads
 // the others', so the sync service never sees two computers editing one file. Commitments, reminders and facts
 // are merged item by item, newest change wins; a deletion is kept as a tombstone so it isn't brought back.
@@ -13,9 +13,9 @@ import { existsSync, readdirSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export const SUBDIR = 'Jarvis Sync';
+export const SUBDIR = 'VoiceAssistants Sync';
 export const OLD_SUBDIR = 'Roamies Sync'; // a folder set up before the rename
-/** The sync files' folder inside dir: Jarvis Sync, or Roamies Sync when only that one is there. */
+/** The sync files' folder inside dir: VoiceAssistants Sync, or Roamies Sync when only that one is there. */
 export const subdirOf = (dir) => {
   const sub = path.join(dir, SUBDIR),
     old = path.join(dir, OLD_SUBDIR);
@@ -25,7 +25,7 @@ export const HEADER = 'sync.json';
 export const KEY_NAME = 'sync-key'; // the secret store's name for this computer's copy of the key
 export const MIN_PASSPHRASE = 8;
 const SCRYPT = { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
-const CHECK = 'jarvis-sync';
+const CHECK = 'voiceassistants-sync';
 const OLD_CHECK = 'roamies-sync'; // what a folder set up before the rename holds
 
 // ---------- encryption ----------
@@ -92,7 +92,9 @@ export async function prepareFolder(dir, passphrase) {
     }
   }
   if (head?.version !== 1 || head.kdf !== 'scrypt' || typeof head.salt !== 'string')
-    return { error: 'The sync folder was set up by a newer Jarvis, or its sync.json is damaged.' };
+    return {
+      error: 'The sync folder was set up by a newer VoiceAssistants, or its sync.json is damaged.',
+    };
   const key = deriveKey(passphrase, Buffer.from(head.salt, 'base64'));
   try {
     if ([CHECK, OLD_CHECK].includes(unseal(key, head.check, 'check'))) return { key };

@@ -1,13 +1,16 @@
-// The typing caret in the ask bubble (showcase/jarvis/agent.js). Run: npm test
+// The typing caret in the ask bubble (showcase/voiceassistants/agent.js). Run: npm test
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 
 const R = { clamp: (v, a, b) => Math.max(a, Math.min(b, v)), lerp: (a, b, t) => a + (b - a) * t };
-vm.runInNewContext(fs.readFileSync(new URL('../../../jarvis/agent.js', import.meta.url), 'utf8'), {
-  window: { Jarvis: R },
-  Math,
-});
+vm.runInNewContext(
+  fs.readFileSync(new URL('../../../voiceassistants/agent.js', import.meta.url), 'utf8'),
+  {
+    window: { Jarvis: R },
+    Math,
+  },
+);
 const lines = [
   { start: 0, s: 'hello there' },
   { start: 12, s: 'friend' },

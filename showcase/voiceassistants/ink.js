@@ -9,8 +9,8 @@
 
   // ---------------------------------------------------------------- look
   const P = 4,
-    MONO = '"Martian Mono", "Jarvis Arabic", ui-monospace, monospace',
-    DOTO = '"Doto", "Martian Mono", "Jarvis Arabic", ui-monospace, monospace';
+    MONO = '"Martian Mono", "VoiceAssistants Arabic", ui-monospace, monospace',
+    DOTO = '"Doto", "Martian Mono", "VoiceAssistants Arabic", ui-monospace, monospace';
   const ACC = '#78ffe2',
     HOT = '#e6fffa',
     MID = '#28c4b8',

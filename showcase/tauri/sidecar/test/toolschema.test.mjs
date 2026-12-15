@@ -238,10 +238,10 @@ console.log('tool schema ok');
 }
 
 // Regression: a YouTube search typed into the search box failed and re-ran the old search; the search URL works.
-// act_in_app is there on macOS, and elsewhere when the hands helper is (JARVIS_HANDS).
+// act_in_app is there on macOS, and elsewhere when the hands helper is (VOICEASSISTANTS_HANDS).
 assert.equal(
   tools.some((t) => t.name === 'act_in_app'),
-  process.platform === 'darwin' || !!process.env.JARVIS_HANDS,
+  process.platform === 'darwin' || !!process.env.VOICEASSISTANTS_HANDS,
   'act_in_app follows the helper',
 );
 if (process.platform === 'darwin') {

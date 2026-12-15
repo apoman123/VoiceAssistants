@@ -66,13 +66,13 @@ assert.match(side, /Most replies want a voice cue somewhere/, 'voice cues are na
 // The app's manual is read on demand, not sent with every request.
 assert.match(
   side,
-  /call about_jarvis and answer from what it says\. Don't invent features or settings it doesn't list\./,
-  'the prompt sends app questions to about_jarvis',
+  /call about_voiceassistants and answer from what it says\. Don't invent features or settings it doesn't list\./,
+  'the prompt sends app questions to about_voiceassistants',
 );
 assert.match(
   side,
-  /name: 'about_jarvis',[^]*?execute: async \(\) =>\s*aboutJarvis\(/,
-  'about_jarvis is a tool',
+  /name: 'about_voiceassistants',[^]*?execute: async \(\) =>\s*aboutVoiceAssistants\(/,
+  'about_voiceassistants is a tool',
 );
 assert.ok(
   !side.includes('it saves one .log file in Downloads'),
@@ -85,7 +85,7 @@ assert.ok(
   'act_in_app details live in act_in_app',
 );
 const host = readFileSync(
-  fileURLToPath(new URL('../../../jarvis/host.js', import.meta.url)),
+  fileURLToPath(new URL('../../../voiceassistants/host.js', import.meta.url)),
   'utf8',
 );
 const webCase = host.slice(
@@ -407,7 +407,7 @@ assert.match(
   'send_agent names the operator',
 );
 console.log('prompt (live handoff) tests: passed');
-// Regression (a real run with the second brain set to a folder holding Jarvis's own source): asked to work an app,
+// Regression (a real run with the second brain set to a folder holding VoiceAssistants's own source): asked to work an app,
 // Classic grepped its own sidecar code a dozen times before acting. The line beside Speed says to use the screen
 // tools straight away and never inspect its own code or tool definitions.
 {
@@ -419,14 +419,14 @@ console.log('prompt (live handoff) tests: passed');
   );
   assert.match(
     side,
-    /\nOn screen or in an app: [^\n]*use the screen tools \(take_screenshot, read_window, open, act_in_app, draw\) directly[^\n]*never read, search or run commands on Jarvis's own code or tool definitions/,
+    /\nOn screen or in an app: [^\n]*use the screen tools \(take_screenshot, read_window, open, act_in_app, draw\) directly[^\n]*never read, search or run commands on VoiceAssistants's own code or tool definitions/,
     'no reading its own source first',
   );
 }
 console.log('prompt (own code) tests: passed');
 
 // "Fill this in from what you know about me" (Eric's sponsor doc in a Live call): it took screenshots, ran grep with
-// paths relative to ~/Jarvis and never typed. One rule for Classic and Live: list the blank fields, answer each from
+// paths relative to ~/VoiceAssistants and never typed. One rule for Classic and Live: list the blank fields, answer each from
 // memory then the second brain with the file tools, fill each yourself and check it, ask only for what's missing.
 assert.match(
   side,

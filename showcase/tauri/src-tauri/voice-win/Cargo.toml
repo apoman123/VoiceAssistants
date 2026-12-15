@@ -1,8 +1,8 @@
-# Voice helper for Jarvis on Windows and Linux (the twin of voice/main.swift on macOS). Built by build.sh and
-# bundled as binaries/jarvis-voice-<target>[.exe]. Compiles on macOS too (no mic or hotkey there), so the
+# Voice helper for VoiceAssistants on Windows and Linux (the twin of voice/main.swift on macOS). Built by build.sh and
+# bundled as binaries/voiceassistants-voice-<target>[.exe]. Compiles on macOS too (no mic or hotkey there), so the
 # transcription and the session logic can be tested anywhere.
 [package]
-name = "jarvis-voice"
+name = "voiceassistants-voice"
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"

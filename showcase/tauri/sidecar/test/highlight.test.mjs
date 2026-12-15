@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SIDEKICK = fileURLToPath(new URL('../sidekick.mjs', import.meta.url));
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-highlight-'));
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'voiceassistants-highlight-'));
 const MAC = process.platform === 'darwin';
 
 function start() {
@@ -17,10 +17,10 @@ function start() {
     ...process.env,
     HOME: home,
     USERPROFILE: home,
-    JARVIS_DATA_DIR: path.join(home, 'data'),
+    VOICEASSISTANTS_DATA_DIR: path.join(home, 'data'),
   };
   for (const k of Object.keys(env))
-    if (/_API_KEY$|^JARVIS_HANDS$|^JARVIS_AGENT$/.test(k)) delete env[k];
+    if (/_API_KEY$|^VOICEASSISTANTS_HANDS$|^VOICEASSISTANTS_AGENT$/.test(k)) delete env[k];
   const child = spawn(process.execPath, [SIDEKICK], { env, stdio: ['pipe', 'pipe', 'pipe'] });
   const out = [],
     waiters = [];

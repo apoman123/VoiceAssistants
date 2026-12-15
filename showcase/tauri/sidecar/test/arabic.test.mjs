@@ -27,8 +27,8 @@ for (const [file, url] of [
     new RegExp(
       `@font-face\\s*\\{[^}]*font-family:\\s*[\\x22\\x27]${name}[\\x22\\x27];[^}]*\\}`,
     ).exec(css)?.[0] ?? '';
-  const letters = face('Jarvis Arabic'),
-    rtl = face('Jarvis Arabic RTL');
+  const letters = face('VoiceAssistants Arabic'),
+    rtl = face('VoiceAssistants Arabic RTL');
   assert.ok(letters && rtl, `${file} declares both Arabic faces`);
   assert.ok(letters.includes(url) && rtl.includes(url), `${file}: both load the bundled file`);
   assert.ok(!/U\+0020/.test(letters), `${file}: the letters face leaves the space to Martian Mono`);
@@ -39,12 +39,12 @@ for (const [file, url] of [
 }
 assert.match(
   read('onboarding/onboarding.css'),
-  /--mono:\s*["']Martian Mono["'],\s*["']Jarvis Arabic["']/,
+  /--mono:\s*["']Martian Mono["'],\s*["']VoiceAssistants Arabic["']/,
   'the panel stack has the Arabic letters after Martian Mono',
 );
 
 // Where the overlay draws or lays out text, Arabic gets the font: canvas stacks and the card / capsule / ask bar rules.
-const js = (f) => read(`jarvis/${f}`);
+const js = (f) => read(`voiceassistants/${f}`);
 for (const f of [
   'glass.js',
   'ink.js',
@@ -54,11 +54,15 @@ for (const f of [
   'ask-bar.js',
   'notch.js',
 ]) {
-  assert.match(js(f), /"Martian Mono", "Jarvis Arabic"/, `${f}: Arabic letters after Martian Mono`);
+  assert.match(
+    js(f),
+    /"Martian Mono", "VoiceAssistants Arabic"/,
+    `${f}: Arabic letters after Martian Mono`,
+  );
 }
 assert.match(
   js('core.js'),
-  /R\.rtlFont = \(s, font\) =>\s*R\.rtl\(s\) \? String\(font\)\.replace\('"Martian Mono"', '"Jarvis Arabic RTL", "Martian Mono"'\)/,
+  /R\.rtlFont = \(s, font\) =>\s*R\.rtl\(s\)\s*\? String\(font\)\.replace\('"Martian Mono"', '"VoiceAssistants Arabic RTL", "Martian Mono"'\)/,
   'right-to-left canvas text puts the Arabic face first',
 );
 assert.match(
@@ -68,12 +72,12 @@ assert.match(
 );
 assert.match(
   js('agent-panel.js'),
-  /\.rp-body :dir\(rtl\) \{ font-family: "Jarvis Arabic RTL"/,
+  /\.rp-body :dir\(rtl\) \{ font-family: "VoiceAssistants Arabic RTL"/,
   'the card too, per paragraph',
 );
 assert.match(
   js('notch.js'),
-  /\.nc-line:dir\(rtl\) \{ font-family: "Jarvis Arabic RTL"/,
+  /\.nc-line:dir\(rtl\) \{ font-family: "VoiceAssistants Arabic RTL"/,
   'and the capsule, per line',
 );
 assert.match(js('ask-bar.js'), /ta\.dir = 'auto'/, 'typing Arabic runs right to left');

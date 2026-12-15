@@ -56,7 +56,7 @@ const lines = everyLine({ who: 'ChatGPT' });
 assert.equal(new Set(lines.map((l) => l.code)).size, lines.length, 'each cause has its own code');
 for (const l of lines) assert.match(l.code, /^E[1-7][0-9A-F]$/);
 
-// ---- a cause Jarvis doesn't know: the area's code in the line, and Copy details offered
+// ---- a cause VoiceAssistants doesn't know: the area's code in the line, and Copy details offered
 for (const area of AREA_NAMES) {
   const p = explain(area, new Error('zxqv never seen before'), { who: 'ChatGPT' });
   assert.equal(p.known, false);
@@ -74,7 +74,7 @@ circular.self = circular;
 const NASTY = [
   '{ "error": { "message": "Incorrect thing", "type": "weird_error", "param": null, "code": "nope" } }',
   '<!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr>cloudflare</body></html>',
-  "TypeError: Cannot read properties of undefined (reading 'x')\n    at prompt (file:///Applications/Jarvis.app/sidekick.mjs:882:17)\n    at async run (node:internal/x:1:1)",
+  "TypeError: Cannot read properties of undefined (reading 'x')\n    at prompt (file:///Applications/VoiceAssistants.app/sidekick.mjs:882:17)\n    at async run (node:internal/x:1:1)",
   'x'.repeat(5000),
   `zxqv ${'{"a":"b"},'.repeat(600)}`,
   '',
@@ -402,7 +402,7 @@ const CASES = [
     'hearing',
     'Load model from parakeet.onnx failed',
     'x',
-    "My voice model didn't load. Restart Jarvis.",
+    "My voice model didn't load. Restart VoiceAssistants.",
   ],
   [
     'screen',
@@ -460,7 +460,7 @@ const problem = {
 const details = detailsText(problem, { version: '0.1.40', os: 'macOS 15.1 (darwin arm64)' }, who);
 assert.match(
   details,
-  /^Jarvis error E10 \(sign-in\)\nVersion: 0\.1\.40\nOS: macOS 15\.1 \(darwin arm64\)\nTime: 2026-11-11T09:30:00\.000Z\nShown: Sign-in didn't work \(E10\)\. Try again\.\n\n/,
+  /^VoiceAssistants error E10 \(sign-in\)\nVersion: 0\.1\.40\nOS: macOS 15\.1 \(darwin arm64\)\nTime: 2026-11-11T09:30:00\.000Z\nShown: Sign-in didn't work \(E10\)\. Try again\.\n\n/,
 );
 for (const secret of [
   'SECRETVALUE',
@@ -482,7 +482,7 @@ assert.ok(
 );
 assert.match(
   detailsText(undefined),
-  /^Jarvis error \? \(\?\)/,
+  /^VoiceAssistants error \? \(\?\)/,
   'nothing to report still makes text',
 );
 

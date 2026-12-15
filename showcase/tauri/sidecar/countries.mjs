@@ -1,7 +1,7 @@
 // The countries a map card can show: Natural Earth 110m admin-0 countries, public domain (naturalearthdata.com).
 // n: name, c: continent, b: the box a map of it fits [west, south, east, north] in degrees (east can pass 180), at: where
 // its name goes [longitude, latitude], a: other names it goes by (lower case, no accents). The order matches the
-// outlines in showcase/jarvis/world.js. Generated, not edited by hand.
+// outlines in showcase/voiceassistants/world.js. Generated, not edited by hand.
 /** Every country a map card can show, with its continent, bounding box, label point and alternative names. */
 export const COUNTRIES = [
   {

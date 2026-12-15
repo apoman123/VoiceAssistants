@@ -63,7 +63,7 @@ assert.deepEqual(cfg, {
 });
 
 // Long logs keep their newest lines, from a whole line.
-const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jarvis-diag-'));
+const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'voiceassistants-diag-'));
 const big = path.join(dir, 'big.log');
 await fs.writeFile(big, Array.from({ length: 2000 }, (_, i) => `line ${i}`).join('\n') + '\n');
 const t = await tail(big, 1000);
@@ -105,7 +105,10 @@ const report = buildReport(
   },
   who,
 );
-assert.match(report, /^Jarvis diagnostics\nMade 2026-11-11T09:30:00\.000Z by Jarvis 1\.2\.3\./);
+assert.match(
+  report,
+  /^VoiceAssistants diagnostics\nMade 2026-11-11T09:30:00\.000Z by VoiceAssistants 1\.2\.3\./,
+);
 assert.match(report, /github\.com\/EricTechPro\/jarvis\/issues/);
 assert.match(report, /-------- System -+\n\{\n {2}"platform": "win32"\n\}/);
 assert.match(report, /-------- Voice helper log -+\n~\/x <key>\n/);
@@ -113,7 +116,7 @@ assert.match(report, /-------- Empty -+\n\(none\)/);
 assert.ok(!report.includes('jane') && !report.includes('AbCdEf'));
 assert.equal(
   reportName(new Date('2026-11-11T09:30:05Z')),
-  'jarvis-diagnostics-2026-11-11-09-30-05.log',
+  'voiceassistants-diagnostics-2026-11-11-09-30-05.log',
 );
 await fs.rm(dir, { recursive: true, force: true });
 console.log('diagnostics tests: passed');

@@ -18,7 +18,7 @@ export const BACKENDS_TTL_MS = 5 * 60_000;
  * providers to their ids — the same list `hermes model`'s picker offers, in the catalog's order.
  *
  * Args:
- *   env: environment for the home lookup (JARVIS_HERMES_HOME overrides).
+ *   env: environment for the home lookup (VOICEASSISTANTS_HERMES_HOME overrides).
  *
  * Returns: [{ id, name }], empty when the cache is missing or unreadable.
  */

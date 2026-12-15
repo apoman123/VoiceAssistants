@@ -9,7 +9,9 @@ import { EventEmitter } from 'node:events';
 
 const HANDS_OS = ['darwin', 'win32'].includes(process.platform);
 // Inside HOME (npm test gives each file a temp HOME): write_file only writes under the home folder.
-const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.homedir(), 'jarvis-regress-unit-')));
+const dir = fs.realpathSync.native(
+  fs.mkdtempSync(path.join(os.homedir(), 'voiceassistants-regress-unit-')),
+);
 const log = path.join(dir, 'calls.jsonl'),
   fake = path.join(dir, 'hands.mjs');
 // The fake hands helper: records every call, answers act/ui/capture/windows like the real helpers do.
@@ -27,7 +29,7 @@ if (a[0] === 'capture') { fs.writeFileSync(a[1], 'x'); o = { ok: true, file: a[1
 console.log(JSON.stringify(o));
 `,
 );
-process.env.JARVIS_HANDS = fake;
+process.env.VOICEASSISTANTS_HANDS = fake;
 const { createTools, guardFetch, sideSearchFor } = await import('../tools.mjs');
 const { guardTools, LOOP_MESSAGE } = await import('../loopguard.mjs');
 const {
@@ -321,7 +323,7 @@ else {
 // ---------- CP-8 Subagents: send_agent and the operator type, with a fake fork ----------
 {
   const home = fs.realpathSync.native(
-    fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-regress-agents-')),
+    fs.mkdtempSync(path.join(os.tmpdir(), 'voiceassistants-regress-agents-')),
   );
   const children = [];
   const fork = () => {

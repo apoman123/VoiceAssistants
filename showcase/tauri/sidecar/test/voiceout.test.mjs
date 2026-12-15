@@ -1,11 +1,14 @@
-// Spoken replies' playback (showcase/jarvis/voice-out.js): on Linux, chunks that come just late grow the cushion
+// Spoken replies' playback (showcase/voiceassistants/voice-out.js): on Linux, chunks that come just late grow the cushion
 // (#80); elsewhere scheduling is unchanged. Run: npm test
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 
 const noop = () => {};
-const src = fs.readFileSync(new URL('../../../jarvis/voice-out.js', import.meta.url), 'utf8');
+const src = fs.readFileSync(
+  new URL('../../../voiceassistants/voice-out.js', import.meta.url),
+  'utf8',
+);
 const chunk = Buffer.alloc(4410 * 2).toString('base64'); // 0.1 s at 44.1 kHz
 // A player with its own clock; starts: when each chunk was scheduled to play.
 function player(linux) {

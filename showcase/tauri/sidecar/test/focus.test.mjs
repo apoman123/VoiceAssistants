@@ -42,7 +42,11 @@ assert.equal(
   'app name contains it',
 );
 assert.equal(distraction({ app: 'Minecraft Launcher', title: 'Minecraft' }, L), 'Minecraft');
-assert.equal(distraction({ app: 'Code', title: 'focus.mjs — Jarvis' }, L), null, 'work is fine');
+assert.equal(
+  distraction({ app: 'Code', title: 'focus.mjs — VoiceAssistants' }, L),
+  null,
+  'work is fine',
+);
 assert.equal(
   distraction(
     { app: 'Chrome', title: 'youtube-dl docs', url: 'https://github.com/ytdl-org/youtube-dl' },
@@ -69,6 +73,11 @@ assert.equal(
   'whole words in titles',
 );
 assert.equal(distraction({ app: 'Jarvis', title: 'YouTube' }, L), null, 'never Jarvis itself');
+assert.equal(
+  distraction({ app: 'VoiceAssistants', title: 'YouTube' }, L),
+  null,
+  'never VoiceAssistants itself',
+);
 assert.equal(distraction(null, L), null);
 
 assert.deepEqual(

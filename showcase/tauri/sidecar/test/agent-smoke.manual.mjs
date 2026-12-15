@@ -11,10 +11,10 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SIDECAR = path.resolve(HERE, '..');
-const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-agents-smoke-'));
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'voiceassistants-agents-smoke-'));
 const child = spawn(process.execPath, [path.join(SIDECAR, 'sidekick.mjs')], {
   cwd: SIDECAR,
-  env: { ...process.env, JARVIS_DATA_DIR: dataDir },
+  env: { ...process.env, VOICEASSISTANTS_DATA_DIR: dataDir },
   stdio: ['pipe', 'pipe', 'pipe'],
 });
 

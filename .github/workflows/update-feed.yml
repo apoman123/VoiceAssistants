@@ -3,7 +3,7 @@
 # raw files and the API kept working). Runs when a release is published, or by hand.
 name: Update feed
 
-# Neutralized for Jarvis: in-app updates are off, so this only runs by hand and nothing reads the feed.
+# Neutralized for VoiceAssistants: in-app updates are off, so this only runs by hand and nothing reads the feed.
 on:
   workflow_dispatch:
 

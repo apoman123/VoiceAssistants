@@ -56,8 +56,8 @@ const order = [
   ...all.filter((f) => !FIRST.includes(f)).sort(),
 ];
 for (const f of order) {
-  // Each file gets its own home folder, so no test ever reads or migrates the real ~/.gg or ~/Jarvis.
-  const data = mkdtempSync(path.join(os.tmpdir(), 'jarvis-test-'));
+  // Each file gets its own home folder, so no test ever reads or migrates the real ~/.gg or ~/VoiceAssistants.
+  const data = mkdtempSync(path.join(os.tmpdir(), 'voiceassistants-test-'));
   const r = spawnSync(process.execPath, [path.join(dir, f)], {
     stdio: 'inherit',
     env: { ...process.env, HOME: data, USERPROFILE: data },
