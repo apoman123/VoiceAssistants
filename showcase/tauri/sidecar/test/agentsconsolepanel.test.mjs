@@ -411,4 +411,80 @@ const PROVIDERS_ANSWER = {
   );
 }
 
+// --- markdown rendering for transcript bubbles --------------------------------------------------
+{
+  const s = setup();
+  const md = s.console2.renderMarkdown;
+  /** Flatten a rendered node list into every string and element, in order. */
+  const flat = (nodes) => {
+    const out = [];
+    const visit = (n) => {
+      if (typeof n === 'string') return void out.push(n);
+      out.push(n);
+      for (const c of n.children ?? []) visit(c);
+    };
+    nodes.forEach(visit);
+    return out;
+  };
+  const withClass = (nodes, name) =>
+    flat(nodes).filter((n) => n.className?.split(' ').includes(name));
+
+  // A fenced block becomes <pre><code> with the language hook and verbatim text; prose stays paragraphs.
+  {
+    const nodes = md('Here:\n```js\nconst a = 1;\n```\nDone.');
+    const pre = nodes.find((n) => n.tagName === 'PRE');
+    assert.ok(pre, 'a fenced block renders a <pre>');
+    assert.equal(pre.children[0].textContent, 'const a = 1;', 'the code is verbatim');
+    assert.ok(
+      pre.children[0].className.includes('md-code-js'),
+      'the language rides on the code class',
+    );
+    assert.equal(
+      nodes.filter((n) => n.tagName === 'P').length,
+      2,
+      'the prose around it are paragraphs',
+    );
+  }
+  // Headings, bold, italic, inline code and links render as their elements.
+  {
+    const nodes = md('# Title\n\nSome **bold**, *it*, `code` and [a link](https://x.dev).');
+    assert.equal(flat(nodes).find((n) => n.tagName === 'H1').textContent, 'Title');
+    assert.ok(withClass(nodes, 'md-strong').length, 'bold renders strong');
+    assert.ok(withClass(nodes, 'md-em').length, 'italic renders em');
+    assert.ok(withClass(nodes, 'md-code').length, 'inline code renders code');
+    assert.equal(withClass(nodes, 'md-link')[0].attributes.href, 'https://x.dev', 'link href set');
+  }
+  // Lists, blockquote and rule.
+  {
+    const nodes = md('- one\n- two\n\n> quoted\n\n---\n\n1. first');
+    assert.ok(
+      nodes.some((n) => n.tagName === 'UL'),
+      'unordered list',
+    );
+    assert.ok(
+      nodes.some((n) => n.tagName === 'BLOCKQUOTE'),
+      'blockquote',
+    );
+    assert.ok(
+      nodes.some((n) => n.tagName === 'HR'),
+      'horizontal rule',
+    );
+    assert.ok(
+      nodes.some((n) => n.tagName === 'OL'),
+      'ordered list',
+    );
+    assert.equal(nodes.find((n) => n.tagName === 'UL').children.length, 2, 'two list items');
+  }
+  // A single newline is a hard break; blank text renders nothing.
+  {
+    const p = md('line one\nline two').find((n) => n.tagName === 'P');
+    assert.ok(
+      p.walk().some((n) => n.tagName === 'BR'),
+      'a newline becomes <br>',
+    );
+    assert.equal(md('   ').length, 0, 'whitespace renders nothing');
+    assert.equal(md('').length, 0, 'empty renders nothing');
+  }
+}
+
 console.log('agentsconsolepanel tests: passed');

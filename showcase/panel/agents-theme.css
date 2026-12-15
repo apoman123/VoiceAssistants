@@ -521,7 +521,7 @@
   box-shadow: var(--hz-shadow-nous);
 }
 #pane-sessions .hz-bubble-text {
-  white-space: pre-wrap;
+  white-space: normal; /* the markdown renderer emits <br> and block elements */
   word-break: break-word;
   min-width: 0;
 }
@@ -536,6 +536,100 @@
 }
 #pane-sessions .hz-bubble-speak:hover {
   opacity: 1;
+}
+
+/* Rendered markdown inside transcript bubbles (agents-console.js renderMarkdown). */
+#pane-sessions .md-body > :first-child {
+  margin-top: 0;
+}
+#pane-sessions .md-body > :last-child {
+  margin-bottom: 0;
+}
+#pane-sessions .md-body .md-p {
+  margin: 0 0 0.5rem;
+}
+#pane-sessions .md-body .md-h {
+  margin: 0.6rem 0 0.3rem;
+  font-weight: 650;
+  line-height: 1.3;
+}
+#pane-sessions .md-body h1.md-h {
+  font-size: 1.1rem;
+}
+#pane-sessions .md-body h2.md-h {
+  font-size: 1rem;
+}
+#pane-sessions .md-body h3.md-h {
+  font-size: 0.92rem;
+}
+#pane-sessions .md-body h4.md-h,
+#pane-sessions .md-body h5.md-h,
+#pane-sessions .md-body h6.md-h {
+  font-size: 0.86rem;
+}
+#pane-sessions .md-body .md-pre {
+  margin: 0.4rem 0;
+  padding: 0.5rem 0.625rem;
+  background: color-mix(in srgb, var(--hz-foreground) 7%, var(--hz-card));
+  border: 1px solid var(--hz-stroke-nous);
+  border-radius: var(--hz-radius-md);
+  overflow-x: auto;
+  max-width: 100%;
+  line-height: 1.45;
+}
+#pane-sessions .md-body .md-code {
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  background: color-mix(in srgb, var(--hz-foreground) 10%, transparent);
+  padding: 0.05rem 0.3rem;
+  border-radius: var(--hz-radius-sm);
+  font-size: 0.92em;
+}
+#pane-sessions .md-body .md-pre .md-code {
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  white-space: pre;
+  font-size: 0.78rem;
+}
+#pane-sessions .md-body ul.md-list,
+#pane-sessions .md-body ol.md-list {
+  margin: 0.3rem 0;
+  padding-left: 1.35rem;
+}
+#pane-sessions .md-body ul.md-list {
+  list-style: disc;
+}
+#pane-sessions .md-body ol.md-list {
+  list-style: decimal;
+}
+#pane-sessions .md-body .md-list li {
+  margin: 0.1rem 0;
+}
+#pane-sessions .md-body .md-quote {
+  margin: 0.4rem 0;
+  padding: 0.1rem 0 0.1rem 0.7rem;
+  border-left: 2px solid var(--hz-stroke-secondary);
+  color: var(--hz-muted);
+}
+#pane-sessions .md-body .md-link {
+  color: var(--hz-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+#pane-sessions .md-body .md-hr {
+  border: 0;
+  border-top: 1px solid var(--hz-stroke-nous);
+  margin: 0.6rem 0;
+}
+#pane-sessions .md-body .md-strong {
+  font-weight: 650;
+}
+#pane-sessions .md-body .md-em {
+  font-style: italic;
+}
+#pane-sessions .md-body .md-del {
+  text-decoration: line-through;
+  opacity: 0.75;
 }
 
 #pane-sessions .hz-chat-notes {

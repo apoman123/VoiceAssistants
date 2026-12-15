@@ -10,7 +10,6 @@ window.AgentsConsole = (() => {
   'use strict';
 
   const TAURI = window.__TAURI__?.core?.invoke;
-  const MAX_TEXT = 600; // a bubble clamps past this; the transcript keeps the rest on refresh
   const SPEAK_LIMIT = 4000; // the longest reply handed to the speaker in one read-aloud
   const VOICE_TIMEOUT_MS = 30_000; // how long the mic waits for a transcript before giving up
   const REQUEST_TIMEOUT_MS = 25_000; // how long a console view waits for its answer before a typed timeout
@@ -423,15 +422,186 @@ window.AgentsConsole = (() => {
   };
 
   // ----- the middle column: the open conversation and its composer -----
-  /** One transcript bubble; assistant bubbles carry a read-aloud button into the app's voice. */
+  // ----- markdown rendering -----
+  // Agent replies are markdown. The transcript shows them rendered — headings, lists,
+  // fenced code, bold/italic, links — instead of one wall of raw text. Every node is
+  // built with el (never innerHTML): a reply is data to display, not markup to inject.
+
+  /**
+   * Renders inline markdown — code spans, bold, italic, strikethrough, links and hard
+   * line breaks — into a flat list of nodes. Plain runs come back as strings for el to
+   * append as text nodes.
+   *
+   * Args:
+   *   src: the raw inline text;
+   * Returns: an array of strings and elements.
+   */
+  const mdInline = (src) => {
+    const out = [];
+    const s = String(src ?? '');
+    let buf = '';
+    let i = 0;
+    const flush = () => {
+      if (buf) {
+        out.push(buf);
+        buf = '';
+      }
+    };
+    while (i < s.length) {
+      const rest = s.slice(i);
+      let m;
+      if (s[i] === '`' && (m = /^`([^`\n]+)`/.exec(rest))) {
+        flush();
+        out.push(el('code', { class: 'md-code', text: m[1] }));
+        i += m[0].length;
+      } else if (s[i] === '*' && (m = /^\*\*(\S(?:[^*]*?\S)?)\*\*(?!\*)/.exec(rest))) {
+        flush();
+        out.push(el('strong', { class: 'md-strong' }, mdInline(m[1])));
+        i += m[0].length;
+      } else if (s[i] === '*' && (m = /^\*(\S(?:[^*\n]*?\S)?)\*(?!\*)/.exec(rest))) {
+        flush();
+        out.push(el('em', { class: 'md-em' }, mdInline(m[1])));
+        i += m[0].length;
+      } else if (s[i] === '~' && (m = /^~~(\S(?:[^~]*?\S)?)~~/.exec(rest))) {
+        flush();
+        out.push(el('s', { class: 'md-del' }, mdInline(m[1])));
+        i += m[0].length;
+      } else if (s[i] === '[' && (m = /^\[([^\]]*)\]\(\s*([^)\s]+)[^)]*\)/.exec(rest))) {
+        flush();
+        out.push(
+          el(
+            'a',
+            { class: 'md-link', href: m[2], target: '_blank', rel: 'noreferrer noopener' },
+            mdInline(m[1]),
+          ),
+        );
+        i += m[0].length;
+      } else if (s[i] === '\n') {
+        flush();
+        out.push(el('br'));
+        i += 1;
+      } else {
+        buf += s[i];
+        i += 1;
+      }
+    }
+    flush();
+    return out;
+  };
+
+  /**
+   * Renders markdown into block nodes: fenced code, headings, rules, blockquotes, lists
+   * and paragraphs. Anything unrecognized falls into the running paragraph.
+   *
+   * Args:
+   *   text: the raw markdown;
+   * Returns: an array of block elements.
+   */
+  const mdBlocks = (text) => {
+    const lines = String(text ?? '').split('\n');
+    const out = [];
+    let para = [];
+    let i = 0;
+    const flushPara = () => {
+      if (para.length) {
+        out.push(el('p', { class: 'md-p' }, mdInline(para.join('\n'))));
+        para = [];
+      }
+    };
+    while (i < lines.length) {
+      const line = lines[i];
+      let m;
+      if ((m = /^\s*```(.*)$/.exec(line))) {
+        flushPara();
+        const lang = m[1].trim().split(/\s+/)[0];
+        const code = [];
+        i += 1;
+        while (i < lines.length && !/^\s*```/.test(lines[i])) {
+          code.push(lines[i]);
+          i += 1;
+        }
+        i += 1; // step over the closing fence
+        out.push(
+          el(
+            'pre',
+            { class: 'md-pre' },
+            el('code', {
+              class: lang ? `md-code md-code-${lang}` : 'md-code',
+              text: code.join('\n'),
+            }),
+          ),
+        );
+        continue;
+      }
+      if ((m = /^(#{1,6})\s+(.*)$/.exec(line))) {
+        flushPara();
+        out.push(el(`h${m[1].length}`, { class: 'md-h' }, mdInline(m[2])));
+        i += 1;
+        continue;
+      }
+      if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+        flushPara();
+        out.push(el('hr', { class: 'md-hr' }));
+        i += 1;
+        continue;
+      }
+      if (/^\s*>/.test(line)) {
+        flushPara();
+        const quote = [];
+        while (i < lines.length && /^\s*>/.test(lines[i])) {
+          quote.push(lines[i].replace(/^\s*>\s?/, ''));
+          i += 1;
+        }
+        out.push(el('blockquote', { class: 'md-quote' }, mdBlocks(quote.join('\n'))));
+        continue;
+      }
+      if (/^\s*[-*+]\s+/.test(line)) {
+        flushPara();
+        const items = [];
+        while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+          items.push(el('li', {}, mdInline(lines[i].replace(/^\s*[-*+]\s+/, ''))));
+          i += 1;
+        }
+        out.push(el('ul', { class: 'md-list' }, items));
+        continue;
+      }
+      if (/^\s*\d+[.)]\s+/.test(line)) {
+        flushPara();
+        const items = [];
+        while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
+          items.push(el('li', {}, mdInline(lines[i].replace(/^\s*\d+[.)]\s+/, ''))));
+          i += 1;
+        }
+        out.push(el('ol', { class: 'md-list' }, items));
+        continue;
+      }
+      if (!line.trim()) {
+        flushPara();
+        i += 1;
+        continue;
+      }
+      para.push(line);
+      i += 1;
+    }
+    flushPara();
+    return out;
+  };
+
+  /**
+   * Renders a message's markdown into the nodes a transcript bubble shows.
+   *
+   * Args:
+   *   text: the raw message text;
+   * Returns: an array of block elements; blank text yields none.
+   */
+  const renderMarkdown = (text) => (String(text ?? '').trim() ? mdBlocks(text) : []);
+
+  /** One transcript bubble; the text renders as markdown; assistant bubbles also carry a read-aloud button. */
   const bubble = (msg) =>
     el(
       'div',
       { class: `hz-bubble hz-bubble-${msg.role === 'user' ? 'user' : 'assistant'}` },
-      el('div', {
-        class: 'hz-bubble-text',
-        text: (msg.text ?? '').slice(0, MAX_TEXT) + ((msg.text ?? '').length > MAX_TEXT ? '…' : ''),
-      }),
+      el('div', { class: 'hz-bubble-text md-body' }, ...renderMarkdown(msg.text)),
       msg.role !== 'user'
         ? el('button', {
             type: 'button',
@@ -1365,5 +1535,5 @@ window.AgentsConsole = (() => {
     renderPane();
   };
 
-  return { page, onMessage };
+  return { page, onMessage, renderMarkdown };
 })();
