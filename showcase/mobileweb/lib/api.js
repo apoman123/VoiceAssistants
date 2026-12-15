@@ -232,6 +232,10 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
     setBackendProfile: (profile) => request('/backend/profile', { method: 'POST', payload: { profile } }),
     /** Set the desktop chat's Hermes model (null = the profile's default). */
     setBackendModel: (model) => request('/backend/model', { method: 'POST', payload: { model } }),
+    /** The Model page's catalog: the models Hermes's cache offers ({ models, status, note }). */
+    modelCatalog: () => request('/model/catalog'),
+    /** The What's new change log ({ updates: [{ version, date, items }] }). */
+    whatsnew: () => request('/whatsnew'),
     profiles: () => request('/hermes/profiles'),
     profile: (name) => request(`/hermes/profiles/${encodeURIComponent(String(name))}`),
     sessions: ({ limit, source, profile } = {}) => {

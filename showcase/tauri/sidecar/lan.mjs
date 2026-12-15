@@ -26,6 +26,7 @@ import { PhoneExecError, createPhoneExecQueue } from './phoneexec.mjs';
 import { ProviderError } from './agenterror.mjs';
 import { agentView, listProviders } from './agentregistry.mjs';
 import { listFacts, openCommitments } from './store.mjs';
+import { backendModels } from './agentbackends.mjs';
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 /** Hard cap on a request body (chat text or exec-job code, plus a little JSON overhead). */
@@ -457,7 +458,10 @@ export function startLanServer(opts = {}) {
             `The ${name} profile has no path on this computer.`,
           );
         try {
-          const text = await fs.readFile(path.join(info.path, 'memories', 'MEMORY.md'), 'utf8');
+          const text = await fs.promises.readFile(
+            path.join(info.path, 'memories', 'MEMORY.md'),
+            'utf8',
+          );
           return sendJson(req, res, 200, { profile: name, text: text.slice(0, 200_000) });
         } catch (error) {
           if (error?.code === 'ENOENT') return sendJson(req, res, 200, { profile: name, text: '' });
@@ -480,6 +484,31 @@ export function startLanServer(opts = {}) {
         if (pathname === '/api/backend/profile') lanConfig.setProfile(body.profile);
         else lanConfig.setModel(body.model);
         return sendJson(req, res, 200, lanConfig.readBackend());
+      }
+      // The Model page's catalog: the models Hermes's own cache offers (the `hermes model` picker's
+      // list), flattened to ids — the same list the desktop Model page shows.
+      if (pathname === '/api/model/catalog') {
+        return sendJson(
+          req,
+          res,
+          200,
+          await backendModels('hermes', { env: hermes.env ?? process.env }),
+        );
+      }
+      // The What's new page's change log, read from the panel's whatsnew.json at the web root.
+      if (pathname === '/api/whatsnew') {
+        let updates = [];
+        try {
+          if (webRoot) {
+            const parsed = JSON.parse(
+              await fs.promises.readFile(path.join(webRoot, 'whatsnew.json'), 'utf8'),
+            );
+            if (Array.isArray(parsed?.updates)) updates = parsed.updates;
+          }
+        } catch {
+          updates = [];
+        }
+        return sendJson(req, res, 200, { updates });
       }
       // The provider-scoped agent API: /api/agents/providers and /api/agents/<id>/<view>[/<arg>].
       if (pathname === '/api/agents/providers')
