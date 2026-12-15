@@ -1,9 +1,9 @@
-# Builds the Hermes mobile app (Tauri 2, showcase/mobile-tauri) for iOS as an .ipa on a
-# macOS runner — the only place the iOS toolchain (Xcode, `cargo tauri ios`) exists. This
-# is the Phase 0 toolchain check: it proves `tauri ios init` generates the Xcode project and
-# the Rust shell cross-compiles for iOS. Code signing for sideloading (SideStore re-signs with
-# the user's Apple ID) is Phase 9 (docs/MOBILE_APP_PLAN.md §9), so the build step is
-# continue-on-error here: a signing failure is expected and informative, not a red pipeline.
+# Builds the Hermes mobile app (Tauri 2, showcase/mobile-tauri) for iOS as an unsigned .ipa on a
+# macOS runner — the only place the iOS toolchain (Xcode, `tauri ios`) exists. `--no-sign` skips
+# code signing via xcodebuild command-line build settings (the env-var route does not work:
+# tauri-cli forwards only TAURI*/WRY*/CARGO_*/RUST_*/TMPDIR/PATH to its xcodebuild subprocess).
+# The CLI archives and zips an unsigned Payload-style .ipa; SideStore re-signs it with the user's
+# own (free) Apple ID — see docs/MOBILE_APP_PLAN.md §9.
 #
 # The frontend is showcase/mobileweb (frontendDist in tauri.conf.json points at it).
 
@@ -58,39 +58,24 @@ jobs:
       - name: Init the iOS project
         run: tauri ios init --ci
 
-      # No Apple certificates on the runner, so build UNSIGNED: SideStore re-signs the .ipa with
-      # the user's own Apple ID. CODE_SIGNING_ALLOWED=NO drops the development-team requirement
-      # that otherwise fails the device build (exit 65). Kept non-blocking while this is tuned.
-      - name: Build (unsigned, for sideloading)
-        continue-on-error: true
-        env:
-          CODE_SIGNING_ALLOWED: 'NO'
-          CODE_SIGNING_REQUIRED: 'NO'
-          CODE_SIGN_IDENTITY: ''
-        run: tauri ios build --ci
+      # `--no-sign` (tauri-cli >= 2.11) skips code signing through xcodebuild command-line build
+      # settings (CODE_SIGNING_ALLOWED=NO and friends) and zips an unsigned Payload-style .ipa
+      # under gen/apple/build/. SideStore re-signs that with the user's own Apple ID.
+      - name: Build the unsigned IPA
+        run: tauri ios build --ci --no-sign
 
-      # Tauri 2.13 generates the Xcode project under gen/apple (not gen/ios). Locate the built
-      # .app and package a sideloadable .ipa (Payload/ + zip). The find output is logged so a
-      # miss is debuggable from the run log.
-      - name: Package the .ipa
-        if: always()
+      - name: Collect the IPA
         run: |
-          cd showcase/mobile-tauri/src-tauri
-          echo "--- tauri-produced .ipa? ---"; find gen -name '*.ipa' 2>/dev/null
-          echo "--- .app candidates ---"
-          find gen "$HOME/Library/Developer/Xcode/DerivedData" -name '*.app' -type d 2>/dev/null | head
-          APP=$(find gen "$HOME/Library/Developer/Xcode/DerivedData" -name '*.app' -type d 2>/dev/null | grep -i 'Release-iphoneos' | head -1)
-          [ -z "$APP" ] && APP=$(find gen "$HOME/Library/Developer/Xcode/DerivedData" -name '*.app' -type d 2>/dev/null | grep -iv simulator | head -1)
-          echo "packaging: $APP"
-          if [ -n "$APP" ]; then
-            rm -rf ipa-pack && mkdir -p ipa-pack/Payload && cp -r "$APP" ipa-pack/Payload/
-            (cd ipa-pack && zip -qry "$RUNNER_TEMP/hermes-mobile.ipa" Payload)
-          fi
+          mkdir -p "$RUNNER_TEMP"
+          IPA=$(find src-tauri/gen/apple/build -name '*.ipa' -type f | head -1)
+          echo "found: $IPA"
+          test -n "$IPA"
+          cp "$IPA" "$RUNNER_TEMP/hermes-mobile.ipa"
+          ls -la "$RUNNER_TEMP"
 
       - name: Upload the IPA
-        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: hermes-mobile-ios
           path: ${{ runner.temp }}/hermes-mobile.ipa
-          if-no-files-found: warn
+          if-no-files-found: error
