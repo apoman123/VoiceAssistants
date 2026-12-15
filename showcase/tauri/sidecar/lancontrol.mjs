@@ -90,6 +90,7 @@ export function lanControl(opts = {}) {
     hermes = {},
     version = null,
     phoneExec = null,
+    lanConfig = null,
     port = DEFAULT_PORT,
     log = () => {},
   } = opts;
@@ -127,6 +128,7 @@ export function lanControl(opts = {}) {
       hermes,
       version,
       phoneExec,
+      lanConfig,
       log,
     });
     try {

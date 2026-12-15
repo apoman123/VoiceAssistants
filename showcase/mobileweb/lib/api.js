@@ -226,6 +226,12 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
     /** One profile's MEMORY.md text (the desktop Memory page's Agent memory tab). */
     hermesMemory: (profile) =>
       request(`/hermes/memory?profile=${encodeURIComponent(String(profile))}`),
+    /** The desktop chat's effective backend (provider/profile/model) — the Model page's read. */
+    backend: () => request('/backend'),
+    /** Point the desktop chat at a Hermes profile (null/'' = the CLI's active profile). */
+    setBackendProfile: (profile) => request('/backend/profile', { method: 'POST', payload: { profile } }),
+    /** Set the desktop chat's Hermes model (null = the profile's default). */
+    setBackendModel: (model) => request('/backend/model', { method: 'POST', payload: { model } }),
     profiles: () => request('/hermes/profiles'),
     profile: (name) => request(`/hermes/profiles/${encodeURIComponent(String(name))}`),
     sessions: ({ limit, source, profile } = {}) => {

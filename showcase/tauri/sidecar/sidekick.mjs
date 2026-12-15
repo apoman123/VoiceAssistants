@@ -6345,11 +6345,42 @@ const gitWorkspace = createGitWorkspace({
       ),
     ),
 });
+// The LAN server's window into the chat backend (the Model page's read/write): the same
+// derivations and config writes the desktop panel uses, so a phone picking a Hermes profile or
+// model changes the desktop chat from its next turn on. Side-effect-light (no say()/menu()) —
+// the desktop panel refreshes when it is open.
+const lanConfig = {
+  readBackend: () =>
+    config.agentBackend?.provider === 'app'
+      ? { provider: 'app' }
+      : hermesInstalled() || config.agentBackend?.provider === 'hermes'
+        ? {
+            provider: 'hermes',
+            model: config.agentBackend?.model ?? null,
+            profile: config.hermesProfile ?? config.agentBackend?.profile ?? null,
+            auto: !config.agentBackend,
+          }
+        : null,
+  setProfile: (name) => {
+    config.hermesProfile = name || null;
+    agent = null; // the next turn builds on the new profile
+    saveConfig();
+    if (panelOpen) panel();
+  },
+  setModel: (model) => {
+    config.agentBackend = { provider: 'hermes', model: model || null };
+    agent = null;
+    agentRoute = null;
+    saveConfig();
+    if (panelOpen) panel();
+  },
+};
 const lanCtl = lanControl({
   dataDir: DATA_DIR,
   webDir: mobileWebDir,
   version: VERSION,
   phoneExec,
+  lanConfig,
   log: (line) => console.error(line),
 });
 

@@ -116,6 +116,7 @@ export function startLanServer(opts = {}) {
     hermes = {},
     agents = {},
     phoneExec: phoneExecQueue = null,
+    lanConfig = null,
     version = null,
     isLoopback = isLoopbackRequest,
     log = () => {},
@@ -150,6 +151,17 @@ export function startLanServer(opts = {}) {
       req.on('end', () => resolve(overflow ? null : Buffer.concat(chunks).toString('utf8')));
       req.on('error', reject);
     });
+
+  /** Reads a POST body as parsed JSON; null when it is missing, too large, or not valid JSON. */
+  const readJsonBody = async (req) => {
+    const raw = await readBody(req, REQUEST_BODY_LIMIT);
+    if (raw == null) return null;
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  };
 
   /**
    * POST /api/hermes/chat: one user message to the agent, one reply back. The run is appended to
@@ -452,6 +464,23 @@ export function startLanServer(opts = {}) {
           throw error;
         }
       }
+      // The Model page's backend read/write: the desktop chat's effective Hermes backend. A
+      // phone picking a profile or model changes the desktop chat from its next turn on.
+      if (pathname === '/api/backend') {
+        if (!lanConfig)
+          return sendError(req, res, 501, 'unsupported', 'Backend control is unavailable.');
+        return sendJson(req, res, 200, lanConfig.readBackend());
+      }
+      if (pathname === '/api/backend/profile' || pathname === '/api/backend/model') {
+        if (!lanConfig)
+          return sendError(req, res, 501, 'unsupported', 'Backend control is unavailable.');
+        const body = await readJsonBody(req);
+        if (body == null || typeof body !== 'object')
+          return sendError(req, res, 400, 'bad_request', 'A JSON body is required.');
+        if (pathname === '/api/backend/profile') lanConfig.setProfile(body.profile);
+        else lanConfig.setModel(body.model);
+        return sendJson(req, res, 200, lanConfig.readBackend());
+      }
       // The provider-scoped agent API: /api/agents/providers and /api/agents/<id>/<view>[/<arg>].
       if (pathname === '/api/agents/providers')
         return sendJson(req, res, 200, { providers: await listProviders(agentsOpts()) });
@@ -541,7 +570,11 @@ export function startLanServer(opts = {}) {
       req.method !== 'HEAD' &&
       !(
         req.method === 'POST' &&
-        (pathname === '/api/hermes/chat' || isExecWrite || AGENT_CHAT_RE.test(pathname))
+        (pathname === '/api/hermes/chat' ||
+          isExecWrite ||
+          AGENT_CHAT_RE.test(pathname) ||
+          pathname === '/api/backend/profile' ||
+          pathname === '/api/backend/model')
       )
     ) {
       return sendError(req, res, 405, 'method_not_allowed');
