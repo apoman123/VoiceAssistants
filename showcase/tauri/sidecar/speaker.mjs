@@ -73,6 +73,32 @@ export function trimSilence(pcm, rate) {
   return Buffer.from(s.slice(Math.max(0, a - pad), Math.min(s.length, b + 1 + pad)).buffer);
 }
 
+/**
+ * Scales base64 16-bit PCM by a gain factor and re-encodes it, so spoken replies can be turned
+ * down (or muted) uniformly no matter which service made the audio.
+ *
+ * Args:
+ *   b64: base64 of Int16 (little-endian) PCM samples.
+ *   gain: multiplier applied to every sample; 1 or more returns the input, 0 is silence.
+ *
+ * Returns:
+ *   The base64 PCM at the scaled volume, or the input when gain is 1+ or it is empty.
+ */
+export function scalePcm(b64, gain) {
+  if (!(gain < 1) || !b64) return b64;
+  const buf = Buffer.from(b64, 'base64');
+  const n = buf.length >> 1;
+  if (!n) return b64;
+  const out = Buffer.allocUnsafe(n * 2);
+  for (let i = 0; i < n; i++) {
+    let s = Math.round(buf.readInt16LE(i * 2) * gain);
+    if (s > 32767) s = 32767;
+    else if (s < -32768) s = -32768;
+    out.writeInt16LE(s, i * 2);
+  }
+  return out.toString('base64');
+}
+
 // One or two words each, so a beat never sounds canned; any of them must fit before a search, a page, the screen or a drawing.
 export const BEATS = [
   'One sec.',

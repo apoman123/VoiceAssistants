@@ -2472,6 +2472,26 @@
   }
   const TTS_NAMES = { fish: 'Fish Audio', gemini: 'Gemini', voicestudio: 'VoiceStudio' };
   /** The Speaking page: voice mode, replies, provider, voices, models and the key. */
+  /** Reply volume: scales the PCM of every spoken reply, whichever service is speaking. 0-100%. */
+  function volumeRow() {
+    const v = state.speechVolume ?? 100;
+    return el(
+      'div',
+      { className: 'effort' },
+      el('p', { className: 'sub', textContent: `Volume — ${v}%` }),
+      el('input', {
+        type: 'range',
+        className: 'effort-range',
+        min: 0,
+        max: 100,
+        step: 5,
+        value: v,
+        'data-k': 'speechvolume',
+        'aria-label': 'Reply volume',
+        on: { change: (e) => act(`speechvolume:${e.target.value}`) },
+      }),
+    );
+  }
   function speakingPage() {
     // The service that speaks, each with its own key: Fish Audio's voice is the look's and it has models to pick
     // from; Gemini has a list of voices and two models; VoiceStudio runs on this computer and needs no key.
@@ -2547,6 +2567,7 @@
               'The free VoiceStudio app on this computer, in the engine and voices you set up there. Nothing leaves your computer.',
           },
         ),
+        volumeRow(),
         local ? el('div', { className: 'reveal', 'data-anim': 'studio' }, studioRows()) : null,
         local
           ? el(

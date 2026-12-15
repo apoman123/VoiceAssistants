@@ -193,7 +193,7 @@ import {
   listensAfter,
   speakable,
 } from './speech.mjs';
-import { createSpeaker, voiceProblemText, voiceWhy } from './speaker.mjs';
+import { createSpeaker, scalePcm, voiceProblemText, voiceWhy } from './speaker.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
 import { handoffNote } from './quote.mjs';
 import {
@@ -482,6 +482,7 @@ const DEFAULTS = {
   speechLang: 'auto', // the language talking is recognised in (macOS): 'auto' follows the Mac's language list, or a locale like 'ar-SA'
   tts: 'fish', // which one speaks: 'fish' (Fish Audio), 'gemini' or 'voicestudio' (the VoiceStudio app on this computer)
   studioSpeak: 'short', // how much VoiceStudio says out loud: 'short', 'medium' or 'full' (it renders slower than real time)
+  speechVolume: 100, // loudness of spoken replies (0-100%); scales the PCM of every spoken audio chunk
   studioVoices: {}, // look → its VoiceStudio voice (a saved profile id; none: the selected engine's default voice)
   fishModel: FISH_CHOICES[0].id, // Drama 3 (most expressive) or S2.1 Pro (natural pace, cheaper)
   geminiVoices: {}, // look → the Gemini voice it speaks in, where picked in the setup guide or the panel (else GEMINI_LOOK_VOICES)
@@ -646,7 +647,12 @@ const speech = createSpeaker({
     read: (name) => readJson(path.join(BEAT_DIR, `${name}.json`)),
     write: (name, data) => writeJson(path.join(BEAT_DIR, `${name}.json`), data),
   },
-  emit: (m) => ui(m),
+  emit: (m) => {
+    // The reply-volume pick scales every spoken-audio chunk (base64 Int16 PCM) on its way out.
+    if (m && m.kind === 'speech' && typeof m.pcm === 'string' && m.pcm)
+      m = { ...m, pcm: scalePcm(m.pcm, (config.speechVolume ?? 100) / 100) };
+    ui(m);
+  },
   log: (kind, data) => logLine(kind, data),
   // Once in a while, not on every reply: the text is there either way.
   onProblem: (what) => {
@@ -4899,6 +4905,7 @@ function panelState() {
     voiceMode: voiceModeOf(config),
     replies: VOICE_ON() ? 'voice' : 'text',
     tts: tts().id,
+    speechVolume: config.speechVolume ?? 100,
     fishKey: hasVoiceKey('fish'),
     geminiKey: hasVoiceKey('gemini'),
     fishModel: config.fishModel,
@@ -5580,7 +5587,11 @@ async function onMenu(id, via) {
   else if (id.startsWith('tts:')) setTts(id.slice(4));
   else if (id.startsWith('geminivoice:')) setGeminiVoice(id.slice(12));
   else if (id.startsWith('studiovoice:')) setStudioVoice(id.slice(12));
-  else if (id === 'voicestudio_check') {
+  else if (id.startsWith('speechvolume:')) {
+    config.speechVolume = Math.max(0, Math.min(100, Math.round(Number(id.slice(13)) || 0)));
+    saveConfig();
+    menu();
+  } else if (id === 'voicestudio_check') {
     await speech.checkLocal();
     menu();
     if (onboarding) obState();

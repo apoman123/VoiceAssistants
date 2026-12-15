@@ -4,6 +4,7 @@ import {
   BEATS,
   bundledBeats,
   PROVIDERS,
+  scalePcm,
   trimSilence,
   voiceProblemText,
 } from '../speaker.mjs';
@@ -416,6 +417,25 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
   assert.equal(cut.readInt16LE(40 * 2), 9000);
   assert.equal(trimSilence(Buffer.from([1, 0, 2, 0]), 24000).length, 4, 'nothing loud: left alone');
   assert.equal(trimSilence(Buffer.from([1, 0, 2]), 24000).length, 2, 'a stray byte is dropped');
+}
+// scalePcm turns the reply volume down (or mutes) the PCM of every spoken chunk, whatever made it.
+{
+  const decode = (b64) => {
+    const buf = Buffer.from(b64, 'base64');
+    const out = [];
+    for (let i = 0; i + 1 < buf.length; i += 2) out.push(buf.readInt16LE(i));
+    return out;
+  };
+  const b64 = Buffer.from(new Int16Array([10000, -20000, 32767, -32768]).buffer).toString('base64');
+  assert.equal(scalePcm(b64, 1), b64, 'gain 1 leaves the audio untouched');
+  assert.equal(scalePcm(b64, 1.5), b64, 'a gain above 1 does not boost');
+  assert.deepEqual(
+    decode(scalePcm(b64, 0.5)),
+    [5000, -10000, 16384, -16384],
+    'gain 0.5 halves every sample',
+  );
+  assert.deepEqual(decode(scalePcm(b64, 0)), [0, 0, 0, 0], 'gain 0 is silence');
+  assert.equal(scalePcm('', 0.5), '', 'empty audio passes through');
 }
 {
   // Beats made here are kept (beatStore) and read back next time, so they're only ever made once per voice and model.
