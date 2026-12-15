@@ -6374,9 +6374,10 @@ const lanConfig = {
     saveConfig();
     if (panelOpen) panel();
   },
-  // The General (Settings) page's read/write. readSettings mirrors panelState's derivations so the
-  // phone and the desktop never disagree; setSettings applies the phone-writable subset with the
-  // same functional side effects the desktop menu handlers use (minus their say()/menu() chatter).
+  // The Settings page's read/write. readSettings mirrors panelState's derivations (sidekick ~4894)
+  // so the phone and the desktop never disagree; setSettings applies the phone-writable keys with
+  // the same functional side effects the desktop menu handlers use, minus their say()/menu()
+  // chatter. TTS keys are exposed as presence booleans only — never their values.
   readSettings: () => ({
     sound: !!config.sound,
     allowActions: !!config.allowActions,
@@ -6393,8 +6394,46 @@ const lanConfig = {
       error: syncInfo.error,
       paused: !!syncInfo.paused,
     },
+    look: config.look ?? DEFAULT_LOOK,
+    looks: LOOKS.map(([id, label]) => [id, label]),
+    voiceMode: voiceModeOf(config),
+    replies: VOICE_ON() ? 'voice' : 'text',
+    tts: tts().id,
+    hasFishKey: !!hasVoiceKey('fish'),
+    hasGeminiKey: !!hasVoiceKey('gemini'),
+    geminiShared: ttsKeys.gemini === 'shared',
+    fishModel: config.fishModel,
+    fishModels: FISH_CHOICES.map(({ id, name }) => ({ id, name })),
+    geminiVoice: geminiVoice(),
+    geminiVoices: GEMINI_VOICES.map(({ id, style }) => ({ id, style })),
+    geminiModel: config.geminiModel,
+    geminiModels: GEMINI_CHOICES.map(({ id, name }) => ({ id, name })),
+    studioSpeak:
+      config.studioSpeak === 'full' || config.studioSpeak === 'medium'
+        ? config.studioSpeak
+        : 'short',
+    studio: tts().local ? studioState() : null,
+    voice: VOICE_OK
+      ? {
+          on: !!config.voice,
+          mac: MAC,
+          wake: WAKE_OK,
+          wakeWord: !!config.wakeWord,
+          wakeName: wakeName(config),
+          autoListen: !!config.autoListen,
+          listenEvery: !!config.listenEvery,
+          listenSecs: listenSecs(),
+          listenChoices: LISTEN_SECS,
+          snoozeListen: !!config.snoozeListen,
+          mute: config.muteWhileTalking !== false,
+          mic: config.mic ?? '',
+          mics: mics.list,
+          micAuto: mics.list.find((x) => x.id === mics.auto)?.name ?? '',
+        }
+      : null,
   }),
-  setSettings: (patch = {}) => {
+  setSettings: async (patch = {}) => {
+    // General.
     if (patch.sound != null) {
       config.sound = !!patch.sound;
       voiceConfig();
@@ -6411,6 +6450,99 @@ const lanConfig = {
     if (patch.lite != null) {
       config.lite = !!patch.lite;
       agentStale = true;
+    }
+    // Appearance: a look's name is in the prompt, and each look carries its own voice.
+    if (patch.look != null) {
+      config.look = patch.look;
+      agentStale = true;
+      if (tts().id === 'fish') speech.setVoice(lookVoice());
+      else if (tts().id === 'gemini') speech.setVoice(geminiVoice());
+      else speech.setLocalVoice(studioVoice());
+    }
+    // Speaking.
+    if (patch.voiceMode != null) {
+      const was = voiceModeOf(config);
+      if (setVoiceMode(config, patch.voiceMode) && voiceModeOf(config) !== was)
+        liveCall.hangUp('switch');
+      voiceConfig();
+    }
+    if (patch.replies != null) {
+      if (patch.replies === 'voice') {
+        await voiceKeysLoaded;
+        if (!speech.on) {
+          // The desktop would open its key prompt here; a phone must not — answer 400 instead.
+          const provider =
+            tts().id === 'fish' ? 'Fish Audio' : tts().id === 'gemini' ? 'Gemini' : 'VoiceStudio';
+          const err = new Error(`Add a ${provider} key on the computer to hear me talk.`);
+          err.statusCode = 400;
+          err.code = 'bad_request';
+          throw err;
+        }
+        const blocked = tts().local && !(await studioReady());
+        if (!blocked && config.replies !== 'voice') {
+          config.replies = 'voice';
+          agentStale = true;
+        }
+      } else if (config.replies !== 'text') {
+        config.replies = 'text';
+        agentStale = true;
+        speech.stop();
+        speech.stopWarm?.();
+      }
+    }
+    if (patch.tts != null && patch.tts !== tts().id) {
+      await voiceKeysLoaded;
+      config.tts = patch.tts;
+      agentStale = true;
+      await useTts(patch.tts);
+    }
+    if (patch.fishModel != null) {
+      config.fishModel = patch.fishModel;
+      speech.setModel(config.fishModel);
+    }
+    if (patch.geminiModel != null) {
+      config.geminiModel = patch.geminiModel;
+      if (tts().id === 'gemini') speech.setModel(config.geminiModel);
+    }
+    if (patch.geminiVoice != null) {
+      config.geminiVoices = { ...config.geminiVoices, [config.look]: patch.geminiVoice };
+      if (tts().id === 'gemini') speech.setVoice(patch.geminiVoice);
+    }
+    if (patch.studioVoice != null) {
+      const id = patch.studioVoice === 'default' ? null : patch.studioVoice;
+      config.studioVoices = { ...config.studioVoices, [config.look]: id };
+      speech.setLocalVoice(id);
+    }
+    if (patch.studioSpeak != null) {
+      config.studioSpeak = patch.studioSpeak;
+      speech.setStudioSpeak?.();
+    }
+    // Listening. Enabling voice does not start the model download from a phone (that would pull
+    // gigabytes over the LAN unasked); the desktop's Listening page owns that.
+    if (patch.voice != null) {
+      config.voice = !!patch.voice;
+      voiceConfig();
+    }
+    if (patch.autoListen != null) config.autoListen = !!patch.autoListen;
+    if (patch.listenEvery != null) {
+      config.listenEvery = !!patch.listenEvery;
+      agentStale = true;
+    }
+    if (patch.listenSecs != null) config.listenSecs = Number(patch.listenSecs);
+    if (patch.snoozeListen != null) config.snoozeListen = !!patch.snoozeListen;
+    if (patch.wakeWord != null) {
+      config.wakeWord = !!patch.wakeWord;
+      agentStale = true;
+      voiceConfig();
+    }
+    if (patch.wakeName != null) {
+      config.wakeName = cleanWakeName(patch.wakeName).name;
+      agentStale = true;
+      voiceConfig();
+    }
+    if (patch.mic != null) {
+      config.mic = patch.mic;
+      micPick();
     }
     saveConfig();
     if (panelOpen) panel();

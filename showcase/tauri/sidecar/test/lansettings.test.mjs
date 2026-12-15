@@ -1,6 +1,7 @@
-// Tests for the General (Settings) page LAN route (/api/settings): read the desktop's settings and
-// write the phone-writable subset. Real HTTP on an ephemeral port; a fake lanConfig records the
-// writes, while the route's own validation (unknown key / wrong type / bad body) is exercised live.
+// Tests for the Settings page LAN route (/api/settings): read the desktop's settings and write the
+// phone-writable keys (General, Appearance, Speaking, Listening). Real HTTP on an ephemeral port; a
+// fake lanConfig records the writes, while the route's own validation (unknown key / bad value /
+// bad body) and the setSettings error mapping are exercised live.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startLanServer } from '../lan.mjs';
@@ -96,5 +97,141 @@ test('the settings route is 501 when no lanConfig is wired', async () => {
     const res = await get(port, '/api/settings');
     assert.equal(res.status, 501);
     assert.equal((await res.json()).error.code, 'unsupported');
+  });
+});
+
+test('valid Appearance/Speaking/Listening values are written through', async () => {
+  const cfg = fakeLanConfig({});
+  const patch = {
+    look: 'jarvis',
+    voiceMode: 'live',
+    replies: 'text',
+    tts: 'gemini',
+    fishModel: 'drama-3',
+    geminiModel: 'gemini-3.8-flash-tts',
+    geminiVoice: 'Kore',
+    studioVoice: 'default',
+    studioSpeak: 'short',
+    voice: true,
+    autoListen: true,
+    listenEvery: false,
+    listenSecs: 10,
+    snoozeListen: true,
+    wakeWord: true,
+    wakeName: 'Friday',
+    mic: '',
+  };
+  await withServer(cfg, async (port) => {
+    const res = await postJson(port, '/api/settings', patch);
+    assert.equal(res.status, 200);
+    assert.deepEqual(cfg.writes, [patch]);
+  });
+});
+
+test('an out-of-range enum value is a 400 and writes nothing', async () => {
+  const cfg = fakeLanConfig({});
+  await withServer(cfg, async (port) => {
+    for (const body of [
+      { look: 'nope' },
+      { voiceMode: 'live2' },
+      { tts: 'x' },
+      { replies: 'maybe' },
+      { fishModel: 'nope' },
+      { geminiModel: 'nope' },
+      { geminiVoice: 'NotAVoice' },
+      { studioSpeak: 'huge' },
+    ]) {
+      const res = await postJson(port, '/api/settings', body);
+      assert.equal(res.status, 400, JSON.stringify(body));
+      assert.equal((await res.json()).error.code, 'bad_request');
+    }
+    assert.equal(cfg.writes.length, 0);
+  });
+});
+
+test('listenSecs must be one of the allowed whole numbers', async () => {
+  const cfg = fakeLanConfig({});
+  await withServer(cfg, async (port) => {
+    for (const bad of [7, '8', 8.5, 100]) {
+      const res = await postJson(port, '/api/settings', { listenSecs: bad });
+      assert.equal(res.status, 400, String(bad));
+    }
+    assert.equal(cfg.writes.length, 0);
+    const ok = await postJson(port, '/api/settings', { listenSecs: 15 });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(cfg.writes, [{ listenSecs: 15 }]);
+  });
+});
+
+test('wakeName must clean to a valid wake name', async () => {
+  const cfg = fakeLanConfig({});
+  await withServer(cfg, async (port) => {
+    for (const bad of ['hi there', 'ab', 'siri', 'hey jarvis x']) {
+      const res = await postJson(port, '/api/settings', { wakeName: bad });
+      assert.equal(res.status, 400, JSON.stringify(bad));
+    }
+    assert.equal(cfg.writes.length, 0);
+  });
+});
+
+test('a setSettings rejection is mapped to its own status and code', async () => {
+  const err = new Error('Add a Gemini key on the computer to hear me talk.');
+  err.statusCode = 400;
+  err.code = 'bad_request';
+  await withServer(
+    {
+      readSettings: () => ({}),
+      setSettings: async () => {
+        throw err;
+      },
+    },
+    async (port) => {
+      const res = await postJson(port, '/api/settings', { replies: 'voice' });
+      assert.equal(res.status, 400);
+      const body = await res.json();
+      assert.equal(body.error.code, 'bad_request');
+      assert.match(body.error.message, /Gemini key/);
+    },
+  );
+});
+
+test('an unexpected setSettings failure is a 500', async () => {
+  await withServer(
+    {
+      readSettings: () => ({}),
+      setSettings: async () => {
+        throw new Error('boom');
+      },
+    },
+    async (port) => {
+      const res = await postJson(port, '/api/settings', { look: 'jarvis' });
+      assert.equal(res.status, 500);
+    },
+  );
+});
+
+test('setSettings is awaited before the fresh settings come back', async () => {
+  const writes = [];
+  const cfg = {
+    readSettings: () => ({ sound: true }),
+    setSettings: async (patch) => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      writes.push(patch);
+    },
+  };
+  await withServer(cfg, async (port) => {
+    const res = await postJson(port, '/api/settings', { look: 'sarah' });
+    assert.equal(res.status, 200);
+    assert.deepEqual(writes, [{ look: 'sarah' }]);
+  });
+});
+
+test('GET passes presence booleans through without any key material', async () => {
+  const cfg = fakeLanConfig({ hasFishKey: true, hasGeminiKey: false, geminiShared: true });
+  await withServer(cfg, async (port) => {
+    const body = await (await get(port, '/api/settings')).json();
+    assert.equal(body.hasFishKey, true);
+    assert.equal(body.hasGeminiKey, false);
+    assert.equal(body.geminiShared, true);
   });
 });

@@ -30,6 +30,12 @@ import { ProviderError } from './agenterror.mjs';
 import { agentView, listProviders } from './agentregistry.mjs';
 import { listFacts, openCommitments } from './store.mjs';
 import { backendModels } from './agentbackends.mjs';
+import { LOOKS } from './looks.mjs';
+import { VOICE_MODES } from './voicemode.mjs';
+import { LISTEN_SECS } from './speech.mjs';
+import { FISH_CHOICES } from './fish.mjs';
+import { GEMINI_CHOICES, GEMINI_VOICES } from './gemini.mjs';
+import { cleanWakeName } from './wakename.mjs';
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 /** Hard cap on a request body (chat text or exec-job code, plus a little JSON overhead). */
@@ -59,8 +65,73 @@ const SESSION_RENAME_RE = /^\/api\/hermes\/sessions\/([^/]*)\/rename$/;
 /** Sanity cap on a session id and a new title at the LAN edge. */
 const SESSION_ID_MAX = 200;
 const SESSION_TITLE_MAX = 200;
-/** The General (Settings) page's phone-writable settings; any other key is a 400. */
-const SETTINGS_KEYS = new Set(['sound', 'allowActions', 'skipAllow', 'learnSkills', 'lite']);
+/**
+ * Settings writable from the phone on the Settings page, each with its value validator. A key
+ * that is not listed here is a 400, and so is a value its validator rejects. This mirrors the
+ * desktop's config writes (the sidekick menu handlers) minus their spoken chatter, and it
+ * deliberately omits desktop-bound controls (overlay size, notch position, mute-while-talking,
+ * speech language) and the TTS key values, which mobile hides rather than writes.
+ */
+const isBool = (v) => typeof v === 'boolean';
+const inSet = (set) => (v) => typeof v === 'string' && set.has(v);
+const LOOK_IDS = new Set(LOOKS.map(([id]) => id));
+const TTS_IDS = new Set(['fish', 'gemini', 'voicestudio']);
+const VOICE_MODE_IDS = new Set(VOICE_MODES);
+const REPLIES_IDS = new Set(['text', 'voice']);
+const FISH_MODEL_IDS = new Set(FISH_CHOICES.map((c) => c.id));
+const GEMINI_MODEL_IDS = new Set(GEMINI_CHOICES.map((c) => c.id));
+const GEMINI_VOICE_IDS = new Set(GEMINI_VOICES.map((v) => v.id));
+const STUDIO_SPEAK_IDS = new Set(['short', 'medium', 'full']);
+/** sidekick.mjs setStudioVoice: 'default' is stored as null; else charset, length, and no '..'. */
+const isStudioVoice = (v) =>
+  v === 'default' ||
+  (typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(v) && !v.includes('..'));
+/** sidekick.mjs mic handler: '' (automatic) or an id of at most 300 characters. */
+const isMic = (v) => v === '' || (typeof v === 'string' && v.length > 0 && v.length <= 300);
+/** wakename.mjs cleanWakeName accepts it; setSettings stores the cleaned r.name (may be ''). */
+const isWakeName = (v) => typeof v === 'string' && cleanWakeName(v).ok;
+const isListenSecs = (v) => Number.isInteger(v) && LISTEN_SECS.includes(v);
+/** key -> validator; the POSTed value must pass it. */
+const SETTINGS_VALIDATORS = {
+  sound: isBool,
+  allowActions: isBool,
+  skipAllow: isBool,
+  learnSkills: isBool,
+  lite: isBool,
+  look: inSet(LOOK_IDS),
+  voiceMode: inSet(VOICE_MODE_IDS),
+  replies: inSet(REPLIES_IDS),
+  tts: inSet(TTS_IDS),
+  fishModel: inSet(FISH_MODEL_IDS),
+  geminiModel: inSet(GEMINI_MODEL_IDS),
+  geminiVoice: inSet(GEMINI_VOICE_IDS),
+  studioVoice: isStudioVoice,
+  studioSpeak: inSet(STUDIO_SPEAK_IDS),
+  voice: isBool,
+  autoListen: isBool,
+  listenEvery: isBool,
+  snoozeListen: isBool,
+  wakeWord: isBool,
+  listenSecs: isListenSecs,
+  mic: isMic,
+  wakeName: isWakeName,
+};
+/** Per-key hints for the 400 message; boolean keys fall through to "a boolean". */
+const SETTING_HINTS = {
+  look: `one of ${[...LOOK_IDS].join(', ')}`,
+  voiceMode: 'classic or live',
+  replies: 'text or voice',
+  tts: 'fish, gemini, or voicestudio',
+  fishModel: `one of ${[...FISH_MODEL_IDS].join(', ')}`,
+  geminiModel: `one of ${[...GEMINI_MODEL_IDS].join(', ')}`,
+  geminiVoice: 'a Gemini voice id',
+  studioVoice: 'a VoiceStudio voice id, or "default"',
+  studioSpeak: 'short, medium, or full',
+  listenSecs: `one of ${LISTEN_SECS.join(', ')}`,
+  wakeName: 'a wake name of 4-20 letters',
+  mic: 'a microphone id, or "" for automatic',
+};
+const settingErrorMessage = (key) => `"${key}" must be ${SETTING_HINTS[key] ?? 'a boolean'}.`;
 /** ProviderError code → HTTP status at the LAN edge. */
 const PROVIDER_ERROR_STATUS = {
   bad_request: 400,
@@ -580,12 +651,25 @@ export function startLanServer(opts = {}) {
           if (body == null || typeof body !== 'object' || Array.isArray(body))
             return sendError(req, res, 400, 'bad_request', 'A JSON object is required.');
           for (const [key, value] of Object.entries(body)) {
-            if (!SETTINGS_KEYS.has(key))
+            const validate = SETTINGS_VALIDATORS[key];
+            if (!validate)
               return sendError(req, res, 400, 'bad_request', `Unknown setting "${key}".`);
-            if (typeof value !== 'boolean')
-              return sendError(req, res, 400, 'bad_request', `"${key}" must be a boolean.`);
+            if (!validate(value))
+              return sendError(req, res, 400, 'bad_request', settingErrorMessage(key));
           }
-          lanConfig.setSettings(body);
+          try {
+            await lanConfig.setSettings(body);
+          } catch (err) {
+            // setSettings throws a typed error for the one guarded write (spoken replies with
+            // no TTS key on the computer); anything else is a genuine failure.
+            return sendError(
+              req,
+              res,
+              Number.isInteger(err?.statusCode) ? err.statusCode : 500,
+              typeof err?.code === 'string' ? err.code : 'internal',
+              err?.message ?? 'Settings write failed.',
+            );
+          }
         }
         return sendJson(req, res, 200, lanConfig.readSettings());
       }
