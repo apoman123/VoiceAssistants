@@ -218,11 +218,10 @@ export async function chatStream({
     'stream-json',
     '--query-file',
     '-',
-    ...(sessionId ? ['--resume', sessionId] : ['--source', 'cli']),
-    '--max-turns',
-    String(maxTurns),
-    // No --run-budget: the hermes gateway rejects it ("Unsupported gateway CLI options");
-    // runBudget is enforced below as a process-kill timeout instead.
+    // --max-turns is a creation-time override: the gateway rejects creation overrides on
+    // resume, so it only tags along with a brand-new session. --run-budget is dropped for the
+    // same reason; runBudget is enforced below as a process-kill timeout instead.
+    ...(sessionId ? ['--resume', sessionId] : ['--source', 'cli', '--max-turns', String(maxTurns)]),
   ];
   const input = execMode === 'phone' ? `${PHONE_EXEC_INSTRUCTION}\n\n${text}` : text;
   let child;

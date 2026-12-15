@@ -600,11 +600,10 @@ export async function chatSend({
     'text',
     '--query-file',
     '-',
-    ...(sessionId ? ['--resume', sessionId] : ['--source', 'cli']),
-    '--max-turns',
-    String(maxTurns),
-    // No --run-budget: the hermes gateway rejects it; runBudget now caps the run as the
-    // process timeout below instead.
+    // --max-turns is a creation-time override the gateway rejects on resume, so it only tags
+    // along with a brand-new session. --run-budget is dropped for the same reason; runBudget
+    // now caps the run as the process timeout below instead.
+    ...(sessionId ? ['--resume', sessionId] : ['--source', 'cli', '--max-turns', String(maxTurns)]),
   ];
   const out = await run(args, {
     env,

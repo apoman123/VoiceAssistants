@@ -2,7 +2,7 @@
 // fake child (args, session resume, the model flag, error paths, cancellation). No real CLI runs.
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { parseHermesLine, HermesEngine } from '../hermesengine.mjs';
+import { parseHermesLine, HermesEngine, chatStream } from '../hermesengine.mjs';
 import { agentEvents } from '../agentstream.mjs';
 
 // --- parseHermesLine: the event shapes, and everything else is skipped, never thrown on ---
@@ -224,6 +224,47 @@ const happy = () =>
   for await (const e of agentEvents(engine.prompt('hi'))) events.push(e);
   assert.equal(events[0].type, 'error');
   assert.match(events[0].error.message, /cancelled/i);
+}
+
+// --- chatStream: the streaming one-shot chat. --max-turns is a creation-time override, so it
+// tags along with a brand-new session but is omitted on resume (the gateway rejects creation
+// overrides on resume). The text event streams through onDelta and the turn resolves.
+{
+  let seenArgs = null;
+  const deltas = [];
+  const fresh = await chatStream({
+    text: 'hi',
+    maxTurns: 7,
+    env: {},
+    spawn: (bin, args) => {
+      seenArgs = args;
+      return happy();
+    },
+    onDelta: (d) => deltas.push(d),
+  });
+  assert.ok(seenArgs.includes('--source') && seenArgs.includes('--max-turns'));
+  assert.equal(seenArgs[seenArgs.indexOf('--max-turns') + 1], '7');
+  assert.ok(!seenArgs.includes('--resume'), 'a fresh session does not resume');
+  assert.deepEqual(deltas, ['Hello']);
+  assert.equal(fresh.reply, 'Hello');
+  assert.equal(fresh.sessionId, 'sess-1');
+}
+{
+  let resumeArgs = null;
+  const resumed = await chatStream({
+    sessionId: 'sess-9',
+    text: 'again',
+    maxTurns: 7,
+    env: {},
+    spawn: (bin, args) => {
+      resumeArgs = args;
+      return happy();
+    },
+  });
+  assert.ok(resumeArgs.includes('--resume') && resumeArgs.includes('sess-9'));
+  assert.ok(!resumeArgs.includes('--max-turns'), 'resume omits the creation-only --max-turns');
+  assert.ok(!resumeArgs.includes('--source'), 'a resume does not restamp the source');
+  assert.equal(resumed.reply, 'Hello');
 }
 
 console.log('hermesengine tests: passed');

@@ -572,7 +572,8 @@ const fakeRun = (output) => {
   );
 }
 {
-  // Continuing a session: --resume replaces --source; guardrails can be overridden.
+  // Continuing a session: --resume replaces --source, and the creation-only --max-turns is
+  // omitted (the gateway rejects creation overrides on resume).
   const seen = [];
   const run = async (args) => {
     seen.push(args);
@@ -581,7 +582,7 @@ const fakeRun = (output) => {
   await chatSend({ sessionId: 'local-x', text: 'again', runBudget: 60, maxTurns: 5, run });
   assert.ok(seen[0].includes('--resume') && seen[0].includes('local-x'));
   assert.ok(!seen[0].includes('--source'), 'a resumed run does not restamp the source');
-  assert.ok(seen[0].includes('5'), 'the max-turns override reaches the CLI');
+  assert.ok(!seen[0].includes('--max-turns'), 'resume omits the creation-only --max-turns');
 }
 {
   // A failing CLI run rejects with the typed error like every other call.
