@@ -218,6 +218,14 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
     getDesktopUrl,
     setDesktopUrl,
     status: () => request('/status'),
+    /** The Home page's Hermes card: presence, gateway state and recent sessions. */
+    home: () => request('/hermes/home'),
+    /** The app's learned facts and open commitments (the desktop Memory page). */
+    memoryFacts: () => request('/memory/facts'),
+    memoryCommitments: () => request('/memory/commitments'),
+    /** One profile's MEMORY.md text (the desktop Memory page's Agent memory tab). */
+    hermesMemory: (profile) =>
+      request(`/hermes/memory?profile=${encodeURIComponent(String(profile))}`),
     profiles: () => request('/hermes/profiles'),
     profile: (name) => request(`/hermes/profiles/${encodeURIComponent(String(name))}`),
     sessions: ({ limit, source, profile } = {}) => {

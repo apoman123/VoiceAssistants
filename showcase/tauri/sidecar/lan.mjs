@@ -25,6 +25,7 @@ import {
 import { PhoneExecError, createPhoneExecQueue } from './phoneexec.mjs';
 import { ProviderError } from './agenterror.mjs';
 import { agentView, listProviders } from './agentregistry.mjs';
+import { listFacts, openCommitments } from './store.mjs';
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 /** Hard cap on a request body (chat text or exec-job code, plus a little JSON overhead). */
@@ -393,6 +394,63 @@ export function startLanServer(opts = {}) {
         const profile = query.get('profile');
         if (profile) cronOpts.profile = profile;
         return sendJson(req, res, 200, await cronStatus(cronOpts));
+      }
+      // The Home page's Hermes card: presence, the gateway's state and recent sessions across
+      // every profile — the same shape the desktop panel's Home shows (sidekick refreshHomeHermes).
+      if (pathname === '/api/hermes/home') {
+        const [presence, gateway, recent] = await Promise.all([
+          hermesPresence(hermesOpts).catch(() => null),
+          cronStatus(hermesOpts).catch(() => null),
+          listAllSessions({ limit: 6, ...hermesOpts }).catch(() => ({ sessions: [] })),
+        ]);
+        return sendJson(req, res, 200, {
+          found: !!presence?.found,
+          version: presence?.version ?? null,
+          gateway: gateway
+            ? {
+                running: !!gateway.gatewayRunning,
+                pid: gateway.pid ?? null,
+                heartbeat: gateway.heartbeat ?? null,
+              }
+            : null,
+          recent: (recent?.sessions ?? []).slice(0, 6).map((s) => ({
+            id: s.id ?? null,
+            title: s.title ?? '(untitled)',
+            profile: s.profile ?? null,
+            lastActive: s.lastActive ?? null,
+          })),
+        });
+      }
+      // The Memory page: the app's own learned facts and open commitments (store.mjs — the same
+      // store the desktop panel reads), and one profile's MEMORY.md read on demand.
+      if (pathname === '/api/memory/facts') {
+        return sendJson(req, res, 200, { facts: listFacts() });
+      }
+      if (pathname === '/api/memory/commitments') {
+        return sendJson(req, res, 200, { commitments: openCommitments() });
+      }
+      if (pathname === '/api/hermes/memory') {
+        const name = String(query.get('profile') ?? '')
+          .trim()
+          .slice(0, 100);
+        if (!name || !/^[A-Za-z0-9._-]+$/.test(name))
+          return sendError(req, res, 400, 'bad_request', 'Choose a profile first.');
+        const info = await profileInfo(name, hermesOpts);
+        if (!info?.path)
+          return sendError(
+            req,
+            res,
+            404,
+            'not_found',
+            `The ${name} profile has no path on this computer.`,
+          );
+        try {
+          const text = await fs.readFile(path.join(info.path, 'memories', 'MEMORY.md'), 'utf8');
+          return sendJson(req, res, 200, { profile: name, text: text.slice(0, 200_000) });
+        } catch (error) {
+          if (error?.code === 'ENOENT') return sendJson(req, res, 200, { profile: name, text: '' });
+          throw error;
+        }
       }
       // The provider-scoped agent API: /api/agents/providers and /api/agents/<id>/<view>[/<arg>].
       if (pathname === '/api/agents/providers')
