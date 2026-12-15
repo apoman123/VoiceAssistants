@@ -268,6 +268,33 @@ const PROVIDERS_ANSWER = {
   );
 }
 
+// --- the Sessions profile picker also picks the profile new chats use ---------------------------
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  // Profiles arrive: the sidebar picker renders and auto-selects the current profile as a filter.
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'profiles',
+    echo: { provider: 'hermes' },
+    profiles: [{ name: 'edith', current: true }, { name: 'joseph' }],
+  });
+  const picker = s.pane
+    .walk()
+    .find((n) => n.tagName === 'SELECT' && n.attributes['aria-label'] === 'Profile');
+  assert.ok(picker, 'the sidebar renders the profile picker once profiles are known');
+  // Picking a profile in the Sessions list makes new chats go out on it.
+  picker.listeners.change({ target: { value: 'joseph' } });
+  s.openChat();
+  const area = s.chatPane.walk().find((n) => n.tagName === 'TEXTAREA');
+  area.listeners.input({ target: { value: 'hi' } });
+  const sendBtn = s.chatPane.walk().find((n) => n.className === 'hz-send-btn');
+  sendBtn.listeners.click();
+  const chatMsg = s.sent.find((m) => m.view === 'chatSend');
+  assert.equal(chatMsg.profile, 'joseph', 'the profile picked in Sessions rides the new chat');
+}
+
 // --- chat folds: a new chat opens the session it created; a one-shot folds locally --------------
 {
   const s = setup();

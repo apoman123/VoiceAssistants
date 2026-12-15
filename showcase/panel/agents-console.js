@@ -319,7 +319,10 @@ window.AgentsConsole = (() => {
   };
 
   // ----- the sidebar: new chat, filters and the thread list -----
-  /** The sidebar's profile filter (hermes only; '' keeps every profile's threads merged). */
+  /**
+   * The sidebar's profile picker (hermes only; '' keeps every profile's threads merged). Picking a
+   * profile also makes it the one new chats use, so the list and the chat share one profile pick.
+   */
   const profilePicker = () => {
     if (!capabilitiesOf(provider)?.profiles) return null;
     const names = cache.get('profiles')?.data?.profiles ?? [];
@@ -334,6 +337,7 @@ window.AgentsConsole = (() => {
           'aria-label': 'Profile',
           onchange: (ev) => {
             profile = ev.target.value;
+            if (profile) newChatProfile = profile; // Also the profile new chats use.
             renderPane();
           },
         },
