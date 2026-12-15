@@ -90,7 +90,8 @@ const happy = () =>
   assert.equal(engine.running, false);
 }
 
-// The args: chat -Q stream-json, the query on stdin, the model on -m, and the resume after a turn.
+// The args: chat -Q stream-json, the query on stdin, --source cli on a fresh session, the
+// model on -m, and the resume after a turn.
 {
   let seenArgs = null;
   let seenQuery = null;
@@ -116,6 +117,8 @@ const happy = () =>
     'stream-json',
     '--query-file',
     '-',
+    '--source',
+    'cli',
     '-m',
     'openai/gpt-6.1-terra',
   ]);

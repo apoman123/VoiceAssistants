@@ -120,6 +120,10 @@ export class HermesEngine {
       '-',
     ];
     if (this.sessionId) args.push('--resume', this.sessionId);
+    // Tag a brand-new voice session 'cli' the same way the Chat tab's chatSend does, so it
+    // surfaces in the Hermes desktop GUI and any source-filtered session view instead of
+    // hiding under whatever default tag a bare `hermes chat -Q` gets.
+    else args.push('--source', 'cli');
     if (o.model) args.push('-m', o.model);
     const spawnFn = o.spawn ?? spawn; // tests inject a fake child
     let child;
