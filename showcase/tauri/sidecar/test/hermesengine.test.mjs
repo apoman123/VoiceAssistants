@@ -267,4 +267,23 @@ const happy = () =>
   assert.equal(resumed.reply, 'Hello');
 }
 
+// setSignal hands the next turn its abort signal, so cancelling that controller cancels the turn.
+{
+  const engine = new HermesEngine({ env: {}, spawn: () => happy() });
+  const controller = new AbortController();
+  engine.setSignal(controller.signal);
+  controller.abort();
+  const events = [];
+  for await (const e of agentEvents(engine.prompt('hi'))) events.push(e);
+  assert.equal(
+    events.some((e) => e.type === 'text_delta'),
+    false,
+    'an aborted turn streams no text',
+  );
+  assert.ok(
+    events.some((e) => e.type === 'error'),
+    'an aborted turn reports an error instead of running',
+  );
+}
+
 console.log('hermesengine tests: passed');
