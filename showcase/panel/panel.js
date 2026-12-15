@@ -883,7 +883,13 @@
                 disabled: !state.canNew,
                 aria: 'Start a new conversation',
               }),
-          mac ? null : btn(`Show ${state.name}`, () => act('show', true), { k: 'show' }),
+          // The button greets the current Hermes profile (the chat's pick, else the CLI's active
+          // one), like the title; "Jarvis" (state.name) stands in until a profile name is known.
+          mac
+            ? null
+            : btn(`Show ${hermesProfileName() || state.name}`, () => act('show', true), {
+                k: 'show',
+              }),
         ),
       ),
       hermesHomeGroup(),
