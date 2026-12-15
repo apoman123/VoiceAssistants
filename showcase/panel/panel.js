@@ -2439,7 +2439,10 @@
         ? el(
             'div',
             { className: 'reveal', 'data-anim': 'studio-voice' },
-            el('p', { className: 'sub', textContent: `Voice for ${state.name}` }),
+            el('p', {
+              className: 'sub',
+              textContent: `Voice for ${hermesProfileName() || state.name}`,
+            }),
             el(
               'span',
               { className: 'px field select' },
@@ -2680,7 +2683,10 @@
           ? el(
               'div',
               { className: 'reveal', 'data-anim': 'gemini-voice' },
-              el('p', { className: 'sub', textContent: `Voice for ${state.name}` }),
+              el('p', {
+                className: 'sub',
+                textContent: `Voice for ${hermesProfileName() || state.name}`,
+              }),
               el(
                 'span',
                 { className: 'px field select' },
