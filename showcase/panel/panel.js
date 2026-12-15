@@ -3282,6 +3282,7 @@
     shortcuts: shortcutsPage,
     settings: generalPage,
     sessions: () => window.AgentsConsole?.page() ?? [],
+    chat: () => window.AgentsConsole?.chatPage() ?? [],
     whatsnew: whatsNewPage,
   };
   // focusKey: what to focus after (a data-k, or an element id); otherwise whatever had focus keeps it.
@@ -3412,6 +3413,8 @@
     .querySelector('.side')
     .addEventListener('animationend', (e) => e.target.classList.remove('ping'));
   for (const t of TABS) navi(t).addEventListener('click', () => show(t));
+  // The agent console asks for the Chat tab when a session is picked in the Sessions list.
+  window.__jarvisTab = show;
   // Up and down walk the sidebar (Home and End jump to its ends); Tab goes on into the page.
   document.querySelector('.side').addEventListener('keydown', (e) => {
     const i = TABS.indexOf(e.target.dataset?.page);

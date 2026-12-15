@@ -238,6 +238,10 @@ window.AgentsConsole = (() => {
 
   /** Redraws the pane directly when it is the visible one (panel re-renders go through page()). */
   const renderPane = () => {
+    // Two panes host the console: the Sessions list and the standalone Chat. Redraw whichever
+    // one is on screen (the Chat first, since picking a session jumps there).
+    const chat = document.getElementById('pane-chat');
+    if (chat && !chat.hidden) return chat.replaceChildren(...chatPage());
     const pane = document.getElementById('pane-sessions');
     if (!pane || pane.hidden) return;
     pane.replaceChildren(...page());
@@ -362,6 +366,8 @@ window.AgentsConsole = (() => {
             profile: profile || undefined,
           });
           renderPane();
+          // Picking a thread means talking in it: hand over to the Chat tab.
+          window.__jarvisTab?.('chat');
         },
       },
       el('span', { class: 'hz-thread-title', text: s.title || s.id.slice(0, 14) }),
@@ -402,6 +408,7 @@ window.AgentsConsole = (() => {
             localConv = [];
             chat.error = null;
             renderPane();
+            window.__jarvisTab?.('chat');
           },
         },
         '+ New chat',
@@ -851,10 +858,12 @@ window.AgentsConsole = (() => {
     ...(execMode === 'phone' ? { execMode: 'phone' } : {}),
   });
 
-  /** The middle column: the welcome state, the new-chat draft, a local conversation or a thread. */
+  /** The conversation column of the Chat tab: a new-chat draft, a local conversation or a thread. */
   const mainColumn = () => {
-    const caps = capabilitiesOf(provider);
-    if (thread === 'new') {
+    // The Chat tab is the only conversation surface, so with nothing picked yet it opens a fresh
+    // session — a null thread means "new" here (the old welcome screen went away with the split).
+    const t = thread ?? 'new';
+    if (t === 'new') {
       const names = capabilitiesOf(provider)?.profiles
         ? (cache.get('profiles')?.data?.profiles ?? [])
         : [];
@@ -908,7 +917,7 @@ window.AgentsConsole = (() => {
         composerDock({ msg: chatMsg }),
       );
     }
-    if (thread === 'local') {
+    if (t === 'local') {
       return el(
         'div',
         { class: 'hz-main' },
@@ -927,58 +936,25 @@ window.AgentsConsole = (() => {
         composerDock({ msg: chatMsg }),
       );
     }
-    if (thread) {
-      return el(
-        'div',
-        { class: 'hz-main' },
-        frame(`session:${provider}:${thread}`, 'No transcript.', (d) =>
-          el(
-            'div',
-            { class: 'hz-transcript' },
-            ...(d.messages ?? []).map(bubble),
-            (d.messages ?? []).length === 0
-              ? el('p', {
-                  class: 'hz-note',
-                  text: 'This session has no recorded messages — say hello below.',
-                })
-              : null,
-            ...streamingTurn(),
-            chatNotes(),
-          ),
-        ),
-        composerDock({ msg: chatMsg }),
-      );
-    }
     return el(
       'div',
       { class: 'hz-main' },
-      el(
-        'div',
-        { class: 'hz-welcome' },
-        el('h3', { class: 'hz-card-title', text: 'Sessions' }),
-        el('p', {
-          class: 'hz-note',
-          text: caps
-            ? `Pick an agent above, pick a thread on the left, or start a new conversation with ${
-                activeProvider()?.label ?? provider
-              }.`
-            : 'Detecting the agents installed on this machine…',
-        }),
+      frame(`session:${provider}:${t}`, 'No transcript.', (d) =>
         el(
-          'button',
-          {
-            type: 'button',
-            class: 'hz-new-btn',
-            onclick: () => {
-              thread = 'new';
-              localConv = [];
-              renderPane();
-            },
-          },
-          '+ New chat',
+          'div',
+          { class: 'hz-transcript' },
+          ...(d.messages ?? []).map(bubble),
+          (d.messages ?? []).length === 0
+            ? el('p', {
+                class: 'hz-note',
+                text: 'This session has no recorded messages — say hello below.',
+              })
+            : null,
+          ...streamingTurn(),
+          chatNotes(),
         ),
-        chatNotes(),
       ),
+      composerDock({ msg: chatMsg }),
     );
   };
 
@@ -1389,6 +1365,77 @@ window.AgentsConsole = (() => {
       ensure(`status:${provider}`, { view: 'status', provider });
       if (caps.artifacts) ensure(`artifacts:${provider}`, { view: 'artifacts', provider });
       if (caps.profiles) ensure('profiles', { view: 'profiles', provider });
+    }
+    ensure('gitStatus', { view: 'gitStatus' });
+    return [
+      el(
+        'div',
+        { class: 'hz-head' },
+        el('h2', { class: 'hz-title', text: 'Sessions' }),
+        el('span', {
+          class: 'hz-sub',
+          text: 'Pick a thread to open it in the Chat tab — or start a new conversation',
+        }),
+        el('button', { type: 'button', class: 'px btn ghost mini', onclick: refresh }, 'Refresh'),
+      ),
+      hermesStatus(),
+      el('div', { class: 'hz-shell' }, sidebar(), detailsColumn()),
+    ];
+  };
+
+  /**
+   * The Chat tab's slim header: the open session's title beside a way to start over. It stays
+   * away on a fresh chat or a local one-shot, where the conversation column heads itself.
+   *
+   * @returns {Element|null} the header, or null when the column's own heading covers it.
+   */
+  const chatHead = () => {
+    if (!thread || thread === 'new' || thread === 'local') return null;
+    const title = cache.get(`session:${provider}:${thread}`)?.data?.title ?? 'Chat';
+    return el(
+      'div',
+      { class: 'hz-chat-head' },
+      el('h3', { class: 'hz-card-title', text: title }),
+      el(
+        'button',
+        {
+          type: 'button',
+          class: 'hz-new-btn hz-chat-new',
+          onclick: () => {
+            thread = 'new';
+            localConv = [];
+            chat.error = null;
+            renderPane();
+          },
+        },
+        '+ New chat',
+      ),
+    );
+  };
+
+  /**
+   * The Chat tab: the standalone conversation surface. With no session picked it opens a fresh
+   * one (mainColumn treats a null thread as "new"); picking a session in Sessions jumps here.
+   *
+   * @returns {Array} the nodes to draw into #pane-chat.
+   */
+  const chatPage = () => {
+    if (!TAURI) {
+      return [
+        el('h2', { class: 'hz-title', text: 'Chat' }),
+        el('p', {
+          class: 'hz-note',
+          text: 'Open the VoiceAssistants app to chat — the browser preview has no sidecar.',
+        }),
+      ];
+    }
+    // The Chat tab defaults to a fresh session: with nothing picked, open a new conversation.
+    // Materializing 'new' here also lets a reply's session bind (the binding keys off thread).
+    if (!thread) thread = 'new';
+    ensure('providers', { view: 'providers' });
+    const caps = capabilitiesOf(provider);
+    if (caps) {
+      if (caps.profiles) ensure('profiles', { view: 'profiles', provider });
       if (thread && thread !== 'new' && thread !== 'local') {
         refreshIfStale(`session:${provider}:${thread}`);
         ensure(`session:${provider}:${thread}`, {
@@ -1399,21 +1446,7 @@ window.AgentsConsole = (() => {
         });
       }
     }
-    ensure('gitStatus', { view: 'gitStatus' });
-    return [
-      el(
-        'div',
-        { class: 'hz-head' },
-        el('h2', { class: 'hz-title', text: 'Sessions' }),
-        el('span', {
-          class: 'hz-sub',
-          text: 'The Hermes agent behind one console — talk by voice or text',
-        }),
-        el('button', { type: 'button', class: 'px btn ghost mini', onclick: refresh }, 'Refresh'),
-      ),
-      hermesStatus(),
-      el('div', { class: 'hz-shell' }, sidebar(), mainColumn(), detailsColumn()),
-    ];
+    return [chatHead(), mainColumn()].filter(Boolean);
   };
 
   /**
@@ -1612,5 +1645,5 @@ window.AgentsConsole = (() => {
     renderPane();
   };
 
-  return { page, onMessage, renderMarkdown };
+  return { page, chatPage, onMessage, renderMarkdown };
 })();

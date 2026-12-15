@@ -1,8 +1,9 @@
 /* agents-theme.css — design tokens for the Sessions console pane. Originally the Hermes desktop's
    light theme; remapped onto the Jarvis LED-panel palette (onboarding.css: --bg/--panel/--ink/
    --accent/--line/--mono) so the console matches every other tab instead of floating light cards
-   on the dark panel. Scoped to #pane-sessions; DESIGN.md rules honored (tokens not literals). */
-#pane-sessions {
+   on the dark panel. Scoped to the console panes (#pane-sessions, #pane-chat); DESIGN.md rules
+   honored (tokens not literals). */
+:is(#pane-sessions, #pane-chat) {
   --hz-foreground: var(--ink);
   --hz-primary: var(--accent);
   --hz-secondary: color-mix(in srgb, var(--accent) 10%, var(--panel));
@@ -37,31 +38,31 @@
 /* The ID rule above outranks panel.css's `.pane[hidden] { display: none }`, so the hidden
    attribute alone would not hide the pane (the bottom half stayed on the Agents page after a
    tab switch). This ID+attribute rule wins and keeps the pane hidden like every other one. */
-#pane-sessions[hidden] {
+:is(#pane-sessions, #pane-chat)[hidden] {
   display: none;
 }
 
-#pane-sessions .hz-head {
+:is(#pane-sessions, #pane-chat) .hz-head {
   display: flex;
   align-items: baseline;
   gap: 0.625rem;
   flex-wrap: wrap;
 }
-#pane-sessions .hz-head .px {
+:is(#pane-sessions, #pane-chat) .hz-head .px {
   margin-left: auto;
 }
-#pane-sessions .hz-title {
+:is(#pane-sessions, #pane-chat) .hz-title {
   margin: 0;
   font-size: 1.05rem;
   font-weight: 650;
   letter-spacing: -0.01em;
 }
-#pane-sessions .hz-sub {
+:is(#pane-sessions, #pane-chat) .hz-sub {
   color: var(--hz-muted);
   font-size: 0.8rem;
 }
 
-#pane-sessions .hz-card {
+:is(#pane-sessions, #pane-chat) .hz-card {
   background: var(--hz-card);
   border: 1px solid var(--hz-stroke-nous);
   border-radius: var(--hz-radius-lg);
@@ -70,13 +71,13 @@
   display: grid;
   gap: 0.5rem;
 }
-#pane-sessions .hz-card-title {
+:is(#pane-sessions, #pane-chat) .hz-card-title {
   margin: 0;
   font-size: 0.85rem;
   font-weight: 600;
 }
 
-#pane-sessions .hz-tabs {
+:is(#pane-sessions, #pane-chat) .hz-tabs {
   display: inline-flex;
   gap: 0.25rem;
   background: var(--hz-chrome);
@@ -84,7 +85,7 @@
   padding: 0.1875rem;
   justify-self: start;
 }
-#pane-sessions .hz-tab {
+:is(#pane-sessions, #pane-chat) .hz-tab {
   border: 0;
   background: transparent;
   color: var(--hz-muted);
@@ -94,22 +95,22 @@
   border-radius: var(--hz-radius-sm);
   cursor: pointer;
 }
-#pane-sessions .hz-tab-on {
+:is(#pane-sessions, #pane-chat) .hz-tab-on {
   background: var(--hz-card);
   color: var(--hz-primary);
   font-weight: 600;
   box-shadow: 0 0.0625rem 0.125rem color-mix(in srgb, #000 5%, transparent);
 }
 
-#pane-sessions .hz-list {
+:is(#pane-sessions, #pane-chat) .hz-list {
   display: grid;
   gap: 0.125rem;
 }
-#pane-sessions .hz-item {
+:is(#pane-sessions, #pane-chat) .hz-item {
   display: grid;
   gap: 0.25rem;
 }
-#pane-sessions .hz-row {
+:is(#pane-sessions, #pane-chat) .hz-row {
   display: flex;
   align-items: baseline;
   gap: 0.625rem;
@@ -124,14 +125,14 @@
   border-radius: var(--hz-radius-sm);
   cursor: pointer;
 }
-#pane-sessions .hz-row:hover {
+:is(#pane-sessions, #pane-chat) .hz-row:hover {
   background: var(--hz-row-hover);
 }
-#pane-sessions .hz-row-open {
+:is(#pane-sessions, #pane-chat) .hz-row-open {
   background: var(--hz-accent-soft);
   border-color: var(--hz-stroke-secondary);
 }
-#pane-sessions .hz-row-title {
+:is(#pane-sessions, #pane-chat) .hz-row-title {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -139,7 +140,7 @@
   white-space: nowrap;
   font-weight: 550;
 }
-#pane-sessions .hz-row-meta {
+:is(#pane-sessions, #pane-chat) .hz-row-meta {
   display: flex;
   align-items: baseline;
   gap: 0.5rem;
@@ -148,7 +149,7 @@
   white-space: nowrap;
 }
 
-#pane-sessions .hz-pill {
+:is(#pane-sessions, #pane-chat) .hz-pill {
   display: inline-block;
   padding: 0.0625rem 0.4375rem;
   border-radius: 999px;
@@ -157,16 +158,16 @@
   background: color-mix(in srgb, var(--hz-foreground) 7%, transparent);
   color: var(--hz-muted);
 }
-#pane-sessions .hz-pill-ok {
+:is(#pane-sessions, #pane-chat) .hz-pill-ok {
   background: color-mix(in srgb, var(--hz-green) 14%, transparent);
   color: var(--hz-green);
 }
-#pane-sessions .hz-pill-bad {
+:is(#pane-sessions, #pane-chat) .hz-pill-bad {
   background: color-mix(in srgb, var(--hz-red) 12%, transparent);
   color: var(--hz-red);
 }
 
-#pane-sessions .hz-note {
+:is(#pane-sessions, #pane-chat) .hz-note {
   margin: 0;
   color: var(--hz-muted);
   font-size: 0.8rem;
@@ -175,14 +176,14 @@
   flex-wrap: wrap;
   align-items: baseline;
 }
-#pane-sessions .hz-note-error {
+:is(#pane-sessions, #pane-chat) .hz-note-error {
   color: var(--hz-red);
 }
-#pane-sessions .hz-note-sub {
+:is(#pane-sessions, #pane-chat) .hz-note-sub {
   font-size: 0.72rem;
 }
 
-#pane-sessions .hz-token {
+:is(#pane-sessions, #pane-chat) .hz-token {
   font-family: var(--hz-font-mono, ui-monospace, monospace);
   font-size: 0.75rem;
   background: var(--hz-secondary);
@@ -191,18 +192,18 @@
   padding: 0.1875rem 0.4375rem;
   user-select: all;
 }
-#pane-sessions .hz-token-row {
+:is(#pane-sessions, #pane-chat) .hz-token-row {
   display: flex;
   gap: 0.5rem;
   align-items: center;
   flex-wrap: wrap;
 }
-#pane-sessions .hz-qr-row {
+:is(#pane-sessions, #pane-chat) .hz-qr-row {
   display: flex;
   gap: 0.75rem;
   align-items: center;
 }
-#pane-sessions .hz-qr {
+:is(#pane-sessions, #pane-chat) .hz-qr {
   width: 8.5rem;
   height: 8.5rem;
   background: #ffffff;
@@ -211,45 +212,45 @@
   image-rendering: pixelated;
 }
 
-#pane-sessions .hz-status {
+:is(#pane-sessions, #pane-chat) .hz-status {
   display: flex;
   gap: 0.75rem;
   flex-wrap: wrap;
   align-items: baseline;
   font-size: 0.8rem;
 }
-#pane-sessions .hz-status-item {
+:is(#pane-sessions, #pane-chat) .hz-status-item {
   color: var(--hz-muted);
 }
 
-#pane-sessions .hz-msgs {
+:is(#pane-sessions, #pane-chat) .hz-msgs {
   display: grid;
   gap: 0.375rem;
   border-left: 2px solid var(--hz-stroke-secondary);
   padding-left: 0.625rem;
 }
-#pane-sessions .hz-msg {
+:is(#pane-sessions, #pane-chat) .hz-msg {
   display: grid;
   grid-template-columns: 4.5rem 1fr;
   gap: 0.5rem;
   font-size: 0.78rem;
 }
-#pane-sessions .hz-msg-role {
+:is(#pane-sessions, #pane-chat) .hz-msg-role {
   font-weight: 650;
   font-size: 0.68rem;
   padding-top: 0.125rem;
   color: var(--hz-muted);
 }
-#pane-sessions .hz-msg-user .hz-msg-role {
+:is(#pane-sessions, #pane-chat) .hz-msg-user .hz-msg-role {
   color: var(--hz-primary);
 }
-#pane-sessions .hz-msg-assistant .hz-msg-role {
+:is(#pane-sessions, #pane-chat) .hz-msg-assistant .hz-msg-role {
   color: var(--hz-green);
 }
-#pane-sessions .hz-msg-tool .hz-msg-role {
+:is(#pane-sessions, #pane-chat) .hz-msg-tool .hz-msg-role {
   color: var(--hz-cyan);
 }
-#pane-sessions .hz-msg-text {
+:is(#pane-sessions, #pane-chat) .hz-msg-text {
   white-space: pre-wrap;
   overflow: hidden;
   display: -webkit-box;
@@ -257,38 +258,38 @@
   -webkit-box-orient: vertical;
 }
 
-#pane-sessions .hz-runs {
+:is(#pane-sessions, #pane-chat) .hz-runs {
   display: grid;
   gap: 0.25rem;
 }
-#pane-sessions .hz-run {
+:is(#pane-sessions, #pane-chat) .hz-run {
   display: flex;
   gap: 0.5rem;
   align-items: baseline;
   font-size: 0.75rem;
   color: var(--hz-muted);
 }
-#pane-sessions .hz-run-at {
+:is(#pane-sessions, #pane-chat) .hz-run-at {
   font-family: var(--hz-font-mono, ui-monospace, monospace);
   white-space: nowrap;
 }
-#pane-sessions .hz-run-detail {
+:is(#pane-sessions, #pane-chat) .hz-run-detail {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-#pane-sessions .hz-picker-row {
+:is(#pane-sessions, #pane-chat) .hz-picker-row {
   display: flex;
 }
-#pane-sessions .hz-picker {
+:is(#pane-sessions, #pane-chat) .hz-picker {
   display: flex;
   gap: 0.5rem;
   align-items: center;
   font-size: 0.78rem;
   color: var(--hz-muted);
 }
-#pane-sessions .hz-picker select {
+:is(#pane-sessions, #pane-chat) .hz-picker select {
   font: inherit;
   color: var(--hz-foreground);
   background: var(--hz-card);
@@ -297,7 +298,7 @@
   padding: 0.25rem 0.5rem;
 }
 
-#pane-sessions .hz-lan-head {
+:is(#pane-sessions, #pane-chat) .hz-lan-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -305,7 +306,7 @@
 }
 
 /* A soft warning line (profiles the CLI could not read while merging). */
-#pane-sessions .hz-warn {
+:is(#pane-sessions, #pane-chat) .hz-warn {
   color: var(--hz-yellow);
   font-size: 0.78rem;
   padding: 0.15rem 0.1rem;
@@ -313,25 +314,25 @@
 
 /* ── Text chat composer ─────────────────────────────────────────────── */
 
-#pane-sessions .hz-detail {
+:is(#pane-sessions, #pane-chat) .hz-detail {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
 }
 
-#pane-sessions .hz-composer-dock {
+:is(#pane-sessions, #pane-chat) .hz-composer-dock {
   display: flex;
   flex-direction: column;
   gap: 0.375rem;
   margin-top: 0.25rem;
 }
 
-#pane-sessions .hz-modes {
+:is(#pane-sessions, #pane-chat) .hz-modes {
   display: flex;
   gap: 0.375rem;
 }
 
-#pane-sessions .hz-mode-btn {
+:is(#pane-sessions, #pane-chat) .hz-mode-btn {
   padding: 0.25rem 0.625rem;
   border: 1px solid var(--hz-stroke-secondary);
   border-radius: var(--hz-radius-md);
@@ -341,18 +342,18 @@
   cursor: pointer;
 }
 
-#pane-sessions .hz-mode-btn-on {
+:is(#pane-sessions, #pane-chat) .hz-mode-btn-on {
   border-color: var(--hz-primary);
   color: var(--hz-foreground);
 }
 
-#pane-sessions .hz-composer {
+:is(#pane-sessions, #pane-chat) .hz-composer {
   display: flex;
   gap: 0.5rem;
   align-items: stretch;
 }
 
-#pane-sessions .hz-composer-input {
+:is(#pane-sessions, #pane-chat) .hz-composer-input {
   flex: 1;
   min-width: 0;
   padding: 0.5rem 0.75rem;
@@ -363,35 +364,36 @@
   font-size: 0.875rem;
 }
 
-#pane-sessions .hz-composer-input::placeholder {
+:is(#pane-sessions, #pane-chat) .hz-composer-input::placeholder {
   color: var(--hz-muted);
 }
 
-#pane-sessions .hz-composer-input:focus {
+:is(#pane-sessions, #pane-chat) .hz-composer-input:focus {
   outline: none;
   border-color: var(--hz-primary);
 }
 
-#pane-sessions .hz-composer-input:disabled,
-#pane-sessions .hz-composer-send:disabled {
+:is(#pane-sessions, #pane-chat) .hz-composer-input:disabled,
+:is(#pane-sessions, #pane-chat) .hz-composer-send:disabled {
   opacity: 0.55;
 }
 
-#pane-sessions .hz-composer-send {
+:is(#pane-sessions, #pane-chat) .hz-composer-send {
   flex-shrink: 0;
 }
 
 /* ── t3code-style shell: thread sidebar / conversation / details ─────── */
 
-#pane-sessions .hz-shell {
+:is(#pane-sessions, #pane-chat) .hz-shell {
   display: grid;
-  grid-template-columns: 15rem minmax(0, 1fr) 17.5rem;
+  /* The chat left this pane: the thread rail sits beside a wide details column. */
+  grid-template-columns: 15rem minmax(0, 1fr);
   gap: 0.75rem;
   align-items: start;
   min-width: 0;
 }
 
-#pane-sessions .hz-side {
+:is(#pane-sessions, #pane-chat) .hz-side {
   display: grid;
   gap: 0.5rem;
   align-content: start;
@@ -403,7 +405,7 @@
   padding: 0.75rem;
 }
 
-#pane-sessions .hz-new-btn {
+:is(#pane-sessions, #pane-chat) .hz-new-btn {
   width: 100%;
   padding: 0.5rem 0.625rem;
   border: 1px solid var(--hz-primary);
@@ -416,7 +418,7 @@
   cursor: pointer;
 }
 
-#pane-sessions .hz-search {
+:is(#pane-sessions, #pane-chat) .hz-search {
   width: 100%;
   padding: 0.375rem 0.625rem;
   border: 1px solid var(--hz-stroke-secondary);
@@ -427,20 +429,20 @@
   font-size: 0.8rem;
 }
 
-#pane-sessions .hz-picker-label {
+:is(#pane-sessions, #pane-chat) .hz-picker-label {
   font-size: 0.72rem;
   color: var(--hz-muted);
   white-space: nowrap;
 }
 
-#pane-sessions .hz-threads {
+:is(#pane-sessions, #pane-chat) .hz-threads {
   display: grid;
   gap: 0.125rem;
   max-height: 56vh;
   overflow-y: auto;
 }
 
-#pane-sessions .hz-thread {
+:is(#pane-sessions, #pane-chat) .hz-thread {
   display: grid;
   gap: 0.125rem;
   width: 100%;
@@ -454,21 +456,21 @@
   border-radius: var(--hz-radius-sm);
   cursor: pointer;
 }
-#pane-sessions .hz-thread:hover {
+:is(#pane-sessions, #pane-chat) .hz-thread:hover {
   background: var(--hz-row-hover);
 }
-#pane-sessions .hz-thread-on {
+:is(#pane-sessions, #pane-chat) .hz-thread-on {
   background: var(--hz-accent-soft);
   border-color: var(--hz-stroke-secondary);
 }
-#pane-sessions .hz-thread-title {
+:is(#pane-sessions, #pane-chat) .hz-thread-title {
   font-size: 0.83rem;
   font-weight: 550;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-#pane-sessions .hz-thread-meta {
+:is(#pane-sessions, #pane-chat) .hz-thread-meta {
   font-size: 0.7rem;
   color: var(--hz-muted);
   overflow: hidden;
@@ -476,21 +478,33 @@
   white-space: nowrap;
 }
 
-#pane-sessions .hz-main {
+:is(#pane-sessions, #pane-chat) .hz-main {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
   min-width: 0;
 }
-#pane-sessions .hz-thread-head {
+:is(#pane-sessions, #pane-chat) .hz-thread-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
   flex-wrap: wrap;
 }
+/* The Chat tab's header: the open session's title beside a compact "new chat" button. */
+:is(#pane-sessions, #pane-chat) .hz-chat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+:is(#pane-sessions, #pane-chat) .hz-chat-head .hz-new-btn {
+  width: auto;
+  padding: 0.3rem 0.625rem;
+}
 
-#pane-sessions .hz-transcript {
+:is(#pane-sessions, #pane-chat) .hz-transcript {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
@@ -498,8 +512,13 @@
   max-height: 52vh;
   padding: 0.25rem;
 }
+/* The Chat tab is a dedicated surface: let the transcript use the room the composer leaves
+   instead of the console's fixed 52vh. */
+#pane-chat .hz-transcript {
+  max-height: calc(100vh - 16rem);
+}
 
-#pane-sessions .hz-bubble {
+:is(#pane-sessions, #pane-chat) .hz-bubble {
   max-width: 85%;
   display: flex;
   gap: 0.375rem;
@@ -509,23 +528,23 @@
   font-size: 0.83rem;
   line-height: 1.45;
 }
-#pane-sessions .hz-bubble-user {
+:is(#pane-sessions, #pane-chat) .hz-bubble-user {
   align-self: flex-end;
   background: var(--hz-secondary);
   border: 1px solid color-mix(in srgb, var(--hz-primary) 25%, transparent);
 }
-#pane-sessions .hz-bubble-assistant {
+:is(#pane-sessions, #pane-chat) .hz-bubble-assistant {
   align-self: flex-start;
   background: var(--hz-card);
   border: 1px solid var(--hz-stroke-nous);
   box-shadow: var(--hz-shadow-nous);
 }
-#pane-sessions .hz-bubble-text {
+:is(#pane-sessions, #pane-chat) .hz-bubble-text {
   white-space: normal; /* the markdown renderer emits <br> and block elements */
   word-break: break-word;
   min-width: 0;
 }
-#pane-sessions .hz-bubble-speak {
+:is(#pane-sessions, #pane-chat) .hz-bubble-speak {
   border: 0;
   background: transparent;
   cursor: pointer;
@@ -534,40 +553,40 @@
   opacity: 0.55;
   flex-shrink: 0;
 }
-#pane-sessions .hz-bubble-speak:hover {
+:is(#pane-sessions, #pane-chat) .hz-bubble-speak:hover {
   opacity: 1;
 }
 
 /* Rendered markdown inside transcript bubbles (agents-console.js renderMarkdown). */
-#pane-sessions .md-body > :first-child {
+:is(#pane-sessions, #pane-chat) .md-body > :first-child {
   margin-top: 0;
 }
-#pane-sessions .md-body > :last-child {
+:is(#pane-sessions, #pane-chat) .md-body > :last-child {
   margin-bottom: 0;
 }
-#pane-sessions .md-body .md-p {
+:is(#pane-sessions, #pane-chat) .md-body .md-p {
   margin: 0 0 0.5rem;
 }
-#pane-sessions .md-body .md-h {
+:is(#pane-sessions, #pane-chat) .md-body .md-h {
   margin: 0.6rem 0 0.3rem;
   font-weight: 650;
   line-height: 1.3;
 }
-#pane-sessions .md-body h1.md-h {
+:is(#pane-sessions, #pane-chat) .md-body h1.md-h {
   font-size: 1.1rem;
 }
-#pane-sessions .md-body h2.md-h {
+:is(#pane-sessions, #pane-chat) .md-body h2.md-h {
   font-size: 1rem;
 }
-#pane-sessions .md-body h3.md-h {
+:is(#pane-sessions, #pane-chat) .md-body h3.md-h {
   font-size: 0.92rem;
 }
-#pane-sessions .md-body h4.md-h,
-#pane-sessions .md-body h5.md-h,
-#pane-sessions .md-body h6.md-h {
+:is(#pane-sessions, #pane-chat) .md-body h4.md-h,
+:is(#pane-sessions, #pane-chat) .md-body h5.md-h,
+:is(#pane-sessions, #pane-chat) .md-body h6.md-h {
   font-size: 0.86rem;
 }
-#pane-sessions .md-body .md-pre {
+:is(#pane-sessions, #pane-chat) .md-body .md-pre {
   margin: 0.4rem 0;
   padding: 0.5rem 0.625rem;
   background: color-mix(in srgb, var(--hz-foreground) 7%, var(--hz-card));
@@ -577,66 +596,66 @@
   max-width: 100%;
   line-height: 1.45;
 }
-#pane-sessions .md-body .md-code {
+:is(#pane-sessions, #pane-chat) .md-body .md-code {
   font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
   background: color-mix(in srgb, var(--hz-foreground) 10%, transparent);
   padding: 0.05rem 0.3rem;
   border-radius: var(--hz-radius-sm);
   font-size: 0.92em;
 }
-#pane-sessions .md-body .md-pre .md-code {
+:is(#pane-sessions, #pane-chat) .md-body .md-pre .md-code {
   background: transparent;
   padding: 0;
   border-radius: 0;
   white-space: pre;
   font-size: 0.78rem;
 }
-#pane-sessions .md-body ul.md-list,
-#pane-sessions .md-body ol.md-list {
+:is(#pane-sessions, #pane-chat) .md-body ul.md-list,
+:is(#pane-sessions, #pane-chat) .md-body ol.md-list {
   margin: 0.3rem 0;
   padding-left: 1.35rem;
 }
-#pane-sessions .md-body ul.md-list {
+:is(#pane-sessions, #pane-chat) .md-body ul.md-list {
   list-style: disc;
 }
-#pane-sessions .md-body ol.md-list {
+:is(#pane-sessions, #pane-chat) .md-body ol.md-list {
   list-style: decimal;
 }
-#pane-sessions .md-body .md-list li {
+:is(#pane-sessions, #pane-chat) .md-body .md-list li {
   margin: 0.1rem 0;
 }
-#pane-sessions .md-body .md-quote {
+:is(#pane-sessions, #pane-chat) .md-body .md-quote {
   margin: 0.4rem 0;
   padding: 0.1rem 0 0.1rem 0.7rem;
   border-left: 2px solid var(--hz-stroke-secondary);
   color: var(--hz-muted);
 }
-#pane-sessions .md-body .md-link {
+:is(#pane-sessions, #pane-chat) .md-body .md-link {
   color: var(--hz-primary);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
-#pane-sessions .md-body .md-hr {
+:is(#pane-sessions, #pane-chat) .md-body .md-hr {
   border: 0;
   border-top: 1px solid var(--hz-stroke-nous);
   margin: 0.6rem 0;
 }
-#pane-sessions .md-body .md-strong {
+:is(#pane-sessions, #pane-chat) .md-body .md-strong {
   font-weight: 650;
 }
-#pane-sessions .md-body .md-em {
+:is(#pane-sessions, #pane-chat) .md-body .md-em {
   font-style: italic;
 }
-#pane-sessions .md-body .md-del {
+:is(#pane-sessions, #pane-chat) .md-body .md-del {
   text-decoration: line-through;
   opacity: 0.75;
 }
 
-#pane-sessions .hz-chat-notes {
+:is(#pane-sessions, #pane-chat) .hz-chat-notes {
   display: grid;
   gap: 0.25rem;
 }
-#pane-sessions .hz-welcome {
+:is(#pane-sessions, #pane-chat) .hz-welcome {
   display: grid;
   gap: 0.5rem;
   justify-items: start;
@@ -647,40 +666,42 @@
   box-shadow: var(--hz-shadow-nous);
 }
 
-#pane-sessions .hz-details {
+:is(#pane-sessions, #pane-chat) .hz-details {
   display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
   gap: 0.75rem;
   align-content: start;
+  align-items: start;
   min-width: 0;
 }
-#pane-sessions .hz-card > summary {
+:is(#pane-sessions, #pane-chat) .hz-card > summary {
   cursor: pointer;
   font-size: 0.85rem;
   font-weight: 600;
 }
-#pane-sessions .hz-btn-primary {
+:is(#pane-sessions, #pane-chat) .hz-btn-primary {
   border-color: var(--hz-primary);
   color: var(--hz-primary);
 }
 
 /* Composer dock: the mode row (permission mode, run target) over the input row. */
-#pane-sessions .hz-mode-row {
+:is(#pane-sessions, #pane-chat) .hz-mode-row {
   display: flex;
   gap: 0.5rem;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
 }
-#pane-sessions .hz-perm {
+:is(#pane-sessions, #pane-chat) .hz-perm {
   display: flex;
   gap: 0.375rem;
   align-items: center;
 }
-#pane-sessions .hz-perm-label {
+:is(#pane-sessions, #pane-chat) .hz-perm-label {
   font-size: 0.72rem;
   color: var(--hz-muted);
 }
-#pane-sessions .hz-perm-select {
+:is(#pane-sessions, #pane-chat) .hz-perm-select {
   font: inherit;
   font-size: 0.75rem;
   color: var(--hz-foreground);
@@ -689,7 +710,7 @@
   border-radius: var(--hz-radius-sm);
   padding: 0.1875rem 0.375rem;
 }
-#pane-sessions .hz-input {
+:is(#pane-sessions, #pane-chat) .hz-input {
   flex: 1;
   min-width: 0;
   padding: 0.5rem 0.75rem;
@@ -701,17 +722,17 @@
   font-size: 0.85rem;
   resize: vertical;
 }
-#pane-sessions .hz-input::placeholder {
+:is(#pane-sessions, #pane-chat) .hz-input::placeholder {
   color: var(--hz-muted);
 }
-#pane-sessions .hz-input:focus {
+:is(#pane-sessions, #pane-chat) .hz-input:focus {
   outline: none;
   border-color: var(--hz-primary);
 }
-#pane-sessions .hz-input:disabled {
+:is(#pane-sessions, #pane-chat) .hz-input:disabled {
   opacity: 0.55;
 }
-#pane-sessions .hz-mic-btn {
+:is(#pane-sessions, #pane-chat) .hz-mic-btn {
   flex-shrink: 0;
   width: 2.5rem;
   border: 1px solid var(--hz-stroke-secondary);
@@ -720,7 +741,7 @@
   cursor: pointer;
   font-size: 1rem;
 }
-#pane-sessions .hz-mic-on {
+:is(#pane-sessions, #pane-chat) .hz-mic-on {
   border-color: var(--hz-red);
   background: color-mix(in srgb, var(--hz-red) 18%, var(--hz-card));
   animation: hz-pulse 1.2s ease-in-out infinite;
@@ -734,7 +755,7 @@
     opacity: 0.55;
   }
 }
-#pane-sessions .hz-send-btn {
+:is(#pane-sessions, #pane-chat) .hz-send-btn {
   flex-shrink: 0;
   padding: 0.5rem 1rem;
   border: 1px solid var(--hz-primary);
@@ -746,24 +767,24 @@
   font-weight: 600;
   cursor: pointer;
 }
-#pane-sessions .hz-send-btn:disabled {
+:is(#pane-sessions, #pane-chat) .hz-send-btn:disabled {
   opacity: 0.55;
   cursor: default;
 }
 
 /* Git workspace card. */
-#pane-sessions .hz-git {
+:is(#pane-sessions, #pane-chat) .hz-git {
   display: grid;
   gap: 0.5rem;
   font-size: 0.8rem;
 }
-#pane-sessions .hz-git-branch {
+:is(#pane-sessions, #pane-chat) .hz-git-branch {
   display: flex;
   gap: 0.375rem;
   align-items: center;
   flex-wrap: wrap;
 }
-#pane-sessions .hz-git-files {
+:is(#pane-sessions, #pane-chat) .hz-git-files {
   margin: 0;
   padding-left: 1.125rem;
   display: grid;
@@ -772,19 +793,19 @@
   color: var(--hz-muted);
   font-family: var(--hz-font-mono, ui-monospace, monospace);
 }
-#pane-sessions .hz-git-actions,
-#pane-sessions .hz-git-commit {
+:is(#pane-sessions, #pane-chat) .hz-git-actions,
+:is(#pane-sessions, #pane-chat) .hz-git-commit {
   display: flex;
   gap: 0.375rem;
   flex-wrap: wrap;
   align-items: center;
 }
-#pane-sessions .hz-git-commit .hz-input {
+:is(#pane-sessions, #pane-chat) .hz-git-commit .hz-input {
   flex: 1;
   min-width: 8rem;
   resize: none;
 }
-#pane-sessions .hz-git-confirm {
+:is(#pane-sessions, #pane-chat) .hz-git-confirm {
   display: flex;
   flex-wrap: wrap;
   gap: 0.375rem;
@@ -794,10 +815,10 @@
   border-radius: var(--hz-radius-sm);
   background: color-mix(in srgb, var(--hz-yellow) 7%, transparent);
 }
-#pane-sessions .hz-git-confirm .hz-note {
+:is(#pane-sessions, #pane-chat) .hz-git-confirm .hz-note {
   flex-basis: 100%;
 }
-#pane-sessions .hz-diff {
+:is(#pane-sessions, #pane-chat) .hz-diff {
   margin: 0;
   padding: 0.5rem;
   background: var(--hz-chrome);
@@ -811,19 +832,19 @@
   overflow: auto;
 }
 
-#pane-sessions .hz-pill-warn {
+:is(#pane-sessions, #pane-chat) .hz-pill-warn {
   background: color-mix(in srgb, var(--hz-yellow) 14%, transparent);
   color: var(--hz-yellow);
 }
 
 /* The provider rail: one pill per agent provider, presence dot inside, the picked one filled. */
-#pane-sessions .hz-rail {
+:is(#pane-sessions, #pane-chat) .hz-rail {
   display: flex;
   flex-wrap: wrap;
   gap: 0.375rem;
   padding: 0 0 0.625rem;
 }
-#pane-sessions .hz-rail-pill {
+:is(#pane-sessions, #pane-chat) .hz-rail-pill {
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
@@ -836,50 +857,45 @@
   font-weight: 600;
   cursor: pointer;
 }
-#pane-sessions .hz-rail-pill:hover {
+:is(#pane-sessions, #pane-chat) .hz-rail-pill:hover {
   border-color: color-mix(in srgb, var(--hz-foreground) 24%, transparent);
 }
-#pane-sessions .hz-rail-on {
+:is(#pane-sessions, #pane-chat) .hz-rail-on {
   background: color-mix(in srgb, var(--hz-primary) 10%, var(--hz-card));
   border-color: color-mix(in srgb, var(--hz-primary) 35%, transparent);
   color: var(--hz-foreground);
 }
-#pane-sessions .hz-rail-ver {
+:is(#pane-sessions, #pane-chat) .hz-rail-ver {
   font-weight: 400;
   font-size: 0.65rem;
   color: var(--hz-muted);
 }
-#pane-sessions .hz-dot {
+:is(#pane-sessions, #pane-chat) .hz-dot {
   width: 0.5rem;
   height: 0.5rem;
   border-radius: 999px;
   background: color-mix(in srgb, var(--hz-foreground) 18%, transparent);
 }
-#pane-sessions .hz-dot-on {
+:is(#pane-sessions, #pane-chat) .hz-dot-on {
   background: var(--hz-green);
 }
 
 /* A failed view: the typed error plus its Retry, stacked in the frame's place. */
-#pane-sessions .hz-frame-error {
+:is(#pane-sessions, #pane-chat) .hz-frame-error {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 0.375rem;
 }
 
-/* Narrow windows: the details wrap below the two columns, then the sidebar stacks too. */
+/* Narrow windows: the rail tightens, then the whole console stacks into one column. */
 @media (max-width: 1150px) {
-  #pane-sessions .hz-shell {
+  :is(#pane-sessions, #pane-chat) .hz-shell {
     grid-template-columns: 13rem minmax(0, 1fr);
-  }
-  #pane-sessions .hz-details {
-    grid-column: 1 / -1;
-    grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
-    align-items: start;
   }
 }
 @media (max-width: 760px) {
-  #pane-sessions .hz-shell {
+  :is(#pane-sessions, #pane-chat) .hz-shell {
     grid-template-columns: minmax(0, 1fr);
   }
 }

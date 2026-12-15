@@ -71,6 +71,8 @@ const setup = ({ tauri = true } = {}) => {
   let nextTimer = 1;
   const pane = fakeNode('section');
   pane.hidden = false;
+  const chatPane = fakeNode('section');
+  chatPane.hidden = true;
   const search = fakeNode('input');
   const sandbox = {
     console,
@@ -83,7 +85,8 @@ const setup = ({ tauri = true } = {}) => {
     clearTimeout: (id) => timers.delete(id),
     document: {
       createElement: (tag) => fakeNode(tag),
-      getElementById: (id) => (id === 'pane-sessions' ? pane : null),
+      getElementById: (id) =>
+        id === 'pane-sessions' ? pane : id === 'pane-chat' ? chatPane : null,
       querySelector: (sel) => (sel.includes('hz-search') ? search : null),
     },
   };
@@ -93,13 +96,22 @@ const setup = ({ tauri = true } = {}) => {
     };
   else sandbox.window = {};
   vm.runInNewContext(code, sandbox);
+  const api = sandbox.window.AgentsConsole;
   return {
     sandbox,
     pane,
+    chatPane,
     search,
     sent,
     timers,
-    console2: sandbox.window.AgentsConsole,
+    console2: api,
+    /** Show the Chat tab the way the app does: it becomes the visible pane and the console
+        redraws into it, because renderPane targets whichever pane is visible. */
+    openChat() {
+      pane.hidden = true;
+      chatPane.hidden = false;
+      chatPane.replaceChildren(...api.chatPage());
+    },
     /** Fires every pending timer whose delay is at most `ms`. */
     fireTimers(ms = Infinity) {
       for (const [id, t] of [...timers]) {
@@ -231,7 +243,7 @@ const PROVIDERS_ANSWER = {
     clearTimeout: (id) => timers.delete(id),
     document: {
       createElement: (tag) => fakeNode(tag),
-      getElementById: () => pane,
+      getElementById: (id) => (id === 'pane-sessions' ? pane : null),
       querySelector: () => null,
     },
     window: {
@@ -261,17 +273,17 @@ const PROVIDERS_ANSWER = {
   const s = setup();
   s.console2.page();
   s.console2.onMessage(PROVIDERS_ANSWER);
-  const newBtn = s.pane.walk().find((n) => n.textContent === '+ New chat');
-  newBtn.listeners.click();
+  // The Chat tab with nothing picked is already a fresh conversation, so it opens straight in.
+  s.openChat();
   // Type a draft through the textarea's oninput, then send through the Send button.
-  const area = s.pane.walk().find((n) => n.tagName === 'TEXTAREA');
+  const area = s.chatPane.walk().find((n) => n.tagName === 'TEXTAREA');
   area.listeners.input({ target: { value: 'hello agent' } });
-  const sendBtn = s.pane.walk().find((n) => n.className === 'hz-send-btn');
+  const sendBtn = s.chatPane.walk().find((n) => n.className === 'hz-send-btn');
   sendBtn.listeners.click();
   const chatMsg = s.sent.find((m) => m.view === 'chatSend');
   assert.equal(chatMsg.text, 'hello agent');
   assert.equal(chatMsg.provider, 'hermes');
-  // The reply carries a session id: the pane opens that session.
+  // The reply carries a session id: the Chat tab opens that session.
   s.console2.onMessage({
     kind: 'agents',
     view: 'chatSend',
@@ -283,12 +295,15 @@ const PROVIDERS_ANSWER = {
     s.sent.some((m) => m.view === 'session' && m.sessionId === 'sess-9'),
     'the created session is fetched',
   );
-  // A chat reply without a session id (a single-shot turn): the conversation stays in the pane.
-  const oneNew = s.pane.walk().find((n) => n.textContent === '+ New chat');
-  oneNew.listeners.click();
-  const oneArea = s.pane.walk().find((n) => n.tagName === 'TEXTAREA');
+  // The session header offers a way back to a fresh chat; a reply without a session id (a
+  // single-shot turn) keeps that conversation in the pane.
+  s.chatPane
+    .walk()
+    .find((n) => n.textContent === '+ New chat')
+    .listeners.click();
+  const oneArea = s.chatPane.walk().find((n) => n.tagName === 'TEXTAREA');
   oneArea.listeners.input({ target: { value: 'one shot' } });
-  s.pane
+  s.chatPane
     .walk()
     .find((n) => n.className === 'hz-send-btn')
     .listeners.click();
@@ -299,7 +314,7 @@ const PROVIDERS_ANSWER = {
     reply: 'done',
     sessionId: null,
   });
-  const texts = s.pane.walk().map((n) => n.textContent);
+  const texts = s.chatPane.walk().map((n) => n.textContent);
   assert.ok(texts.includes('one shot') && texts.includes('done'), 'both turns render locally');
 }
 
@@ -308,12 +323,9 @@ const PROVIDERS_ANSWER = {
   const s = setup();
   s.console2.page();
   s.console2.onMessage(PROVIDERS_ANSWER);
-  // Open a new chat so a composer exists, then arm the voice toggle in its mode row.
-  s.pane
-    .walk()
-    .find((n) => n.textContent === '+ New chat')
-    .listeners.click();
-  const voiceBtn = s.pane
+  // Open the Chat tab (a fresh conversation) so a composer exists, then arm the voice toggle.
+  s.openChat();
+  const voiceBtn = s.chatPane
     .walk()
     .find((n) => n.className?.startsWith('hz-mode-btn') && /Voice/.test(n.textContent));
   assert.ok(voiceBtn, 'the composer carries the voice toggle');
@@ -346,7 +358,7 @@ const PROVIDERS_ANSWER = {
     error: { code: 'voice_off', message: 'Voice input is off.' },
   });
   assert.ok(
-    s.pane.walk().some((n) => /Voice input is off/.test(n.textContent)),
+    s.chatPane.walk().some((n) => /Voice input is off/.test(n.textContent)),
     'the voice error shows',
   );
 }
@@ -416,20 +428,17 @@ const PROVIDERS_ANSWER = {
   const s = setup();
   s.console2.page();
   s.console2.onMessage(PROVIDERS_ANSWER);
-  s.pane
-    .walk()
-    .find((n) => n.textContent === '+ New chat')
-    .listeners.click();
-  const area = s.pane.walk().find((n) => n.tagName === 'TEXTAREA');
+  s.openChat();
+  const area = s.chatPane.walk().find((n) => n.tagName === 'TEXTAREA');
   area.listeners.input({ target: { value: 'hello agent' } });
-  s.pane
+  s.chatPane
     .walk()
     .find((n) => n.className === 'hz-send-btn')
     .listeners.click();
   // Streaming deltas grow the live reply bubble; the sent message rides along as a user bubble.
   s.console2.onMessage({ kind: 'agents', view: 'chatSend', streaming: true, delta: 'Hello ' });
   s.console2.onMessage({ kind: 'agents', view: 'chatSend', streaming: true, delta: 'world' });
-  const texts = s.pane.walk().map((n) => n.textContent);
+  const texts = s.chatPane.walk().map((n) => n.textContent);
   assert.ok(
     texts.some((t) => /Hello world/.test(t)),
     'the reply streams in live',
