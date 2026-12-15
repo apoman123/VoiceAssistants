@@ -1436,7 +1436,9 @@ window.AgentsConsole = (() => {
     const caps = capabilitiesOf(provider);
     if (caps) {
       if (caps.profiles) ensure('profiles', { view: 'profiles', provider });
-      if (thread && thread !== 'new' && thread !== 'local') {
+      // Not mid-turn: a refetch right now folds the user's just-sent message in from the server,
+      // and the reply's commit below would then add it a second time (the message doubles).
+      if (thread && thread !== 'new' && thread !== 'local' && !chat.sending) {
         refreshIfStale(`session:${provider}:${thread}`);
         ensure(`session:${provider}:${thread}`, {
           view: 'session',
@@ -1510,15 +1512,23 @@ window.AgentsConsole = (() => {
           localConv.push({ role: 'user', text: sent }, { role: 'assistant', text: m.reply ?? '' });
         } else {
           const e = cache.get(`session:${provider}:${thread}`);
-          if (e?.data && Array.isArray(e.data.messages))
+          if (e?.data && Array.isArray(e.data.messages)) {
+            const msgs = e.data.messages;
+            // A mid-turn refetch may already have folded the user's message in from the server;
+            // add just the reply then, instead of repeating the exchange.
+            const last = msgs[msgs.length - 1];
+            const sentAlready = last?.role === 'user' && last?.text === sent;
             e.data = {
               ...e.data,
-              messages: [
-                ...e.data.messages,
-                { role: 'user', text: sent },
-                { role: 'assistant', text: m.reply ?? '' },
-              ],
+              messages: sentAlready
+                ? [...msgs, { role: 'assistant', text: m.reply ?? '' }]
+                : [
+                    ...msgs,
+                    { role: 'user', text: sent },
+                    { role: 'assistant', text: m.reply ?? '' },
+                  ],
             };
+          }
         }
         // The voice loop: speak the reply, then re-arm the mic so the conversation continues.
         if (voiceMode && m.reply) {
