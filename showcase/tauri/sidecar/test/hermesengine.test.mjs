@@ -286,4 +286,14 @@ const happy = () =>
   );
 }
 
+// The transcript grows one turn at a time: getMessages returns the user prompt and the assistant reply.
+{
+  const engine = new HermesEngine({ env: {}, spawn: () => happy() });
+  for await (const _ of agentEvents(engine.prompt('hi'))) void _;
+  assert.deepEqual(engine.getMessages(), [
+    { role: 'user', content: 'hi' },
+    { role: 'assistant', content: 'Hello' },
+  ]);
+}
+
 console.log('hermesengine tests: passed');

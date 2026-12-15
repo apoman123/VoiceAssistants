@@ -59,11 +59,13 @@ export class HermesEngine {
    * Stores the options.
    *
    * Args:
-   *   options: { model?, profile?, signal?, env?, spawn? } — model rides `-m`, profile rides
+   *   options: { model?, profile?, signal?, env?, spawn?, priorMessages? } — model rides `-m`, profile rides
    *   `-p` before the subcommand (the same shape hermes.mjs's chatSend uses), signal aborts.
    */
   constructor(options = {}) {
     this.options = options;
+    /** The conversation transcript so far, seeded from priorMessages; grown one turn at a time. */
+    this.messages = [...(options.priorMessages ?? [])];
   }
   /** Whether a run is in flight. */
   get running() {
@@ -80,10 +82,15 @@ export class HermesEngine {
   setSignal(signal) {
     this.options = { ...this.options, signal };
   }
+  /** A copy of the conversation transcript; the desktop chat persists it after each turn. */
+  getMessages() {
+    return [...this.messages];
+  }
   /** Starts one turn for this content as an AgentStream. */
   prompt(content) {
     if (this.#running) throw new Error('Agent is already running');
     this.#running = true;
+    this.messages.push({ role: 'user', content });
     return new AgentStream(this.#run(content), () => {
       this.#running = false;
     });
@@ -91,6 +98,7 @@ export class HermesEngine {
   /** Spawns `hermes chat`, feeds the query on stdin and relays its stream-json events. */
   async *#run(content) {
     const o = this.options;
+    let reply = ''; // the assistant's text this turn, pushed to the transcript on success
     const text =
       typeof content === 'string'
         ? content
@@ -158,8 +166,10 @@ export class HermesEngine {
           buffer = buffer.slice(i + 1);
           const event = parseHermesLine(line);
           if (!event) continue;
-          if (event.type === 'text' && event.text) yield { type: 'text_delta', text: event.text };
-          else if (event.type === 'result') {
+          if (event.type === 'text' && event.text) {
+            reply += event.text;
+            yield { type: 'text_delta', text: event.text };
+          } else if (event.type === 'result') {
             if (event.sessionId) this.sessionId = event.sessionId;
             if (event.error || event.exitCode !== 0)
               failure = event.error || `hermes chat exited with code ${event.exitCode}`;
@@ -170,8 +180,10 @@ export class HermesEngine {
       // A trailing line without its newline still counts.
       if (buffer.trim()) {
         const event = parseHermesLine(buffer);
-        if (event?.type === 'text' && event.text) yield { type: 'text_delta', text: event.text };
-        else if (event?.type === 'result') {
+        if (event?.type === 'text' && event.text) {
+          reply += event.text;
+          yield { type: 'text_delta', text: event.text };
+        } else if (event?.type === 'result') {
           if (event.sessionId) this.sessionId = event.sessionId;
           if (event.error || event.exitCode !== 0)
             failure = event.error || `hermes chat exited with code ${event.exitCode}`;
@@ -188,7 +200,10 @@ export class HermesEngine {
           ? 'Hermes ended the turn without a result.'
           : `hermes chat failed (code ${code ?? 'killed'}): ${stderr.trim().slice(-400)}`;
     if (failure) yield { type: 'error', error: new Error(failure) };
-    else yield { type: 'agent_done', totalTurns: 1, totalUsage: undefined };
+    else {
+      this.messages.push({ role: 'assistant', content: reply });
+      yield { type: 'agent_done', totalTurns: 1, totalUsage: undefined };
+    }
   }
 }
 
