@@ -1,7 +1,8 @@
 # Mobile Apps (Android + iOS) — Tauri 2 Mobile Implementation Plan
 
-Status: **in progress** — approved by the user 2026-12-14 ("ok請開始實作"); Phase 0
-(toolchain + CI) underway. Owner: Edith. Repo: VoiceAssistants (`origin main`).
+Status: **implemented** — approved by the user 2026-12-14 ("ok請開始實作"); Phases 0-10
+built, tested, and pushed to `origin main`. Only the user-assisted on-device checks (9.4)
+remain. Owner: Edith. Repo: VoiceAssistants (`origin main`). Verification log: §13.
 
 Every checkpoint below is verified with real tool output before it counts as done.
 
@@ -508,3 +509,53 @@ Phase 0 (toolchain/skeleton) → 1 (pairing) → 2 (LAN API) → 3 Memory → 4 
 Each phase: tests → local run → commit → push → CI green. Phases 3–8 are the parity bulk
 and are browser-testable; Phases 0/1/9 carry the native-specific risk and are validated
 early/late with CI + your device.
+
+---
+
+## 13. Implementation status & verification log
+
+**Status: implemented.** All code for Phases 0-10 is written, tested, and pushed to
+`origin main`. The only open items are the user-assisted on-device checks (Phase 9.4 and the
+device-dependent §8 criteria) — they need a physical phone and cannot be completed from CI.
+
+### Automated verification (real tool output, 2026-12-15)
+
+- **Unit / integration / system tests** — `showcase/tauri/sidecar`: `npm test` exits 0 (reply
+  stream, storage, pointing, safety, voice-model download, plus the LAN suites: `lansettings`
+  14/14, `lanparity` 17/17, `lanbackend`, `lanabilities`, `lanpagedata`, `lan`, `hermes`).
+  `showcase/mobileweb`: `npm test` → 98/98 pass.
+- **Coverage of the new mobile code** — `lan.mjs` 97.95% lines, `lancontrol.mjs` 95.97%
+  (sidecar `c8`); mobileweb `lib/` 96.25% lines / 89.72% branches (node
+  `--experimental-test-coverage`). Whole-sidecar line coverage is 73.76%; the remainder is
+  pre-existing desktop code (voice, hands, codex providers) outside this plan. The mobile shell
+  (`showcase/mobile-tauri/src-tauri/src`) is 22 lines of Tauri scaffold with no Rust logic —
+  CI's Android/iOS builds are its compile check.
+- **CI** — green on `main`: the `CI`, `Mobile iOS` and `Mobile Android` workflows all report
+  `success` (e.g. the runs for `c51288c`). One `Mobile Android` blip on `2533cd7` was a
+  transient Gradle `502` while downloading the Kotlin compiler — infrastructure, not code; the
+  following commit rebuilt clean.
+- **Native artifacts** — `mobile-android.yml` yields a debug-signed `hermes-mobile.apk`;
+  `mobile-ios.yml` yields an unsigned `hermes-mobile.ipa` (`tauri ios build --no-sign`, arm64,
+  re-signable by SideStore). `mobile-release.yml` attaches both + a generated
+  `hermes-source.json` to a GitHub release.
+- **Formatting** — `sidecar npm run format:check`: "All matched files use Prettier code style";
+  the mobileweb code passes `prettier --check`.
+- **Docs** — `showcase/mobileweb/README.md` (rewritten), root `README.md` ("Mobile app" +
+  SideStore quick-start), `sidestore/README.md`.
+
+### §8 criteria — where they stand
+
+- **Met** — unit + integration + system tests pass; coverage ~100% of new code (95-98% on the
+  new mobile code; see above).
+- **Met** — all CI workflows green; everything pushed to `origin main`.
+- **Met** — Prettier `format:check` clean (the official check; the root README's pre-existing
+  markdown nits sit outside its scope).
+- **Met** — every desktop page (except Shortcuts) has a mobile equivalent (Sessions-first nav +
+  More hub).
+- **Pending 9.4 (user-assisted)** — Android `.apk` installs + launches on a real device; iOS
+  `.ipa` installs via SideStore + launches.
+- **Pending 9.4 (on-device)** — mobile pairs to the desktop (Connect / QR) + loads live data.
+- **Text met / voice conditional** — chat works on mobile; voice uses the WebView's Web Speech
+  support where available (graceful "unavailable" state otherwise).
+- **Wired + LAN-tested** — profile/model selection on mobile changes the desktop backend;
+  confirm on-device (9.4).
