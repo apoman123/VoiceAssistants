@@ -411,6 +411,47 @@ const PROVIDERS_ANSWER = {
   );
 }
 
+// --- streaming chat: deltas grow a live bubble, the final answer commits and opens the session ---
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  s.pane
+    .walk()
+    .find((n) => n.textContent === '+ New chat')
+    .listeners.click();
+  const area = s.pane.walk().find((n) => n.tagName === 'TEXTAREA');
+  area.listeners.input({ target: { value: 'hello agent' } });
+  s.pane
+    .walk()
+    .find((n) => n.className === 'hz-send-btn')
+    .listeners.click();
+  // Streaming deltas grow the live reply bubble; the sent message rides along as a user bubble.
+  s.console2.onMessage({ kind: 'agents', view: 'chatSend', streaming: true, delta: 'Hello ' });
+  s.console2.onMessage({ kind: 'agents', view: 'chatSend', streaming: true, delta: 'world' });
+  const texts = s.pane.walk().map((n) => n.textContent);
+  assert.ok(
+    texts.some((t) => /Hello world/.test(t)),
+    'the reply streams in live',
+  );
+  assert.ok(
+    texts.some((t) => /hello agent/.test(t)),
+    'the sent message shows during the turn',
+  );
+  // The final answer (reply + session id) commits the turn and opens the created session.
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'chatSend',
+    echo: {},
+    reply: 'Hello world',
+    sessionId: 'sess-stream',
+  });
+  assert.ok(
+    s.sent.some((m) => m.view === 'session' && m.sessionId === 'sess-stream'),
+    'the final answer opens the session',
+  );
+}
+
 // --- markdown rendering for transcript bubbles --------------------------------------------------
 {
   const s = setup();

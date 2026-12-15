@@ -109,14 +109,34 @@ window.AgentsConsole = (() => {
   // and error, and whether the review diff is open.
   let git = { message: '', confirm: null, note: '', error: null, diffOpen: false };
   // Chat send state: the in-flight flag, the last error, the message being sent (folded into the
-  // transcript when the reply lands), the phone-run note and the read-aloud note.
-  let chat = { sending: false, error: null, pendingText: '', execNote: '', speakNote: '' };
+  // transcript when the reply lands), the reply streaming in live, the phone-run note and the
+  // read-aloud note.
+  let chat = {
+    sending: false,
+    error: null,
+    pendingText: '',
+    streaming: '',
+    execNote: '',
+    speakNote: '',
+  };
 
   /** The cache entry for a view key, created on first use. */
   const entry = (key) => {
     if (!cache.has(key))
       cache.set(key, { loading: false, fetched: false, error: null, data: null, msg: null });
     return cache.get(key);
+  };
+
+  /**
+   * How long a thread list or an open transcript stays cached before the next render re-asks for
+   * it, so sessions deleted or created outside the pane show up without a manual Refresh. The old
+   * answer stays on screen while the new one is in flight (frame keeps data during a reload).
+   */
+  const AUTO_REFRESH_MS = 20_000;
+  /** Flag a stale, idle entry for re-fetch; its data remains visible until the new answer lands. */
+  const refreshIfStale = (key) => {
+    const e = cache.get(key);
+    if (e?.fetched && !e.loading && Date.now() - (e.ts ?? 0) > AUTO_REFRESH_MS) e.fetched = false;
   };
 
   /** The capabilities the cached providers answer declare for a provider id. */
@@ -165,6 +185,7 @@ window.AgentsConsole = (() => {
     const e = entry(key);
     if (e.loading || e.fetched) return;
     e.fetched = true;
+    e.ts = Date.now();
     e.loading = true;
     e.error = null;
     // The sidecar routes console traffic on m.type, but every caller passes a bare {view:...} —
@@ -785,6 +806,33 @@ window.AgentsConsole = (() => {
       chat.speakNote ? el('p', { class: 'hz-note', text: chat.speakNote }) : null,
     );
 
+  /**
+   * The turn in flight: the user's message as it was sent and the agent's reply as it streams in,
+   * drawn as transcript bubbles so a conversation reads live instead of appearing whole at once.
+   *
+   * Returns: an array of bubble elements; empty between turns.
+   */
+  const streamingTurn = () => {
+    const parts = [];
+    if (chat.pendingText)
+      parts.push(
+        el(
+          'div',
+          { class: 'hz-bubble hz-bubble-user' },
+          el('div', { class: 'hz-bubble-text md-body' }, ...renderMarkdown(chat.pendingText)),
+        ),
+      );
+    if (chat.streaming)
+      parts.push(
+        el(
+          'div',
+          { class: 'hz-bubble hz-bubble-assistant hz-bubble-streaming' },
+          el('div', { class: 'hz-bubble-text md-body' }, ...renderMarkdown(chat.streaming)),
+        ),
+      );
+    return parts;
+  };
+
   /** The message builder for one send in the open conversation (new chat, local or a session). */
   const chatMsg = (text) => ({
     type: 'agent_console',
@@ -847,6 +895,7 @@ window.AgentsConsole = (() => {
               thread2Note(provider) ??
               'Your first message starts the session — it appears in the sidebar once the agent replies.',
           }),
+          ...streamingTurn(),
           chatNotes(),
         ),
         composerDock({ msg: chatMsg }),
@@ -861,7 +910,13 @@ window.AgentsConsole = (() => {
           { class: 'hz-thread-head' },
           el('h3', { class: 'hz-card-title', text: 'Conversation' }),
         ),
-        el('div', { class: 'hz-transcript' }, ...localConv.map(bubble), chatNotes()),
+        el(
+          'div',
+          { class: 'hz-transcript' },
+          ...localConv.map(bubble),
+          ...streamingTurn(),
+          chatNotes(),
+        ),
         composerDock({ msg: chatMsg }),
       );
     }
@@ -880,6 +935,7 @@ window.AgentsConsole = (() => {
                   text: 'This session has no recorded messages — say hello below.',
                 })
               : null,
+            ...streamingTurn(),
             chatNotes(),
           ),
         ),
@@ -1321,17 +1377,20 @@ window.AgentsConsole = (() => {
     ensure('providers', { view: 'providers' });
     const caps = capabilitiesOf(provider);
     if (caps) {
+      refreshIfStale(sessionsKey());
       ensure(sessionsKey(), { view: 'sessions', provider, profile: profile || undefined });
       ensure(`status:${provider}`, { view: 'status', provider });
       if (caps.artifacts) ensure(`artifacts:${provider}`, { view: 'artifacts', provider });
       if (caps.profiles) ensure('profiles', { view: 'profiles', provider });
-      if (thread && thread !== 'new' && thread !== 'local')
+      if (thread && thread !== 'new' && thread !== 'local') {
+        refreshIfStale(`session:${provider}:${thread}`);
         ensure(`session:${provider}:${thread}`, {
           view: 'session',
           sessionId: thread,
           provider,
           profile: profile || undefined,
         });
+      }
     }
     ensure('gitStatus', { view: 'gitStatus' });
     return [
@@ -1373,11 +1432,19 @@ window.AgentsConsole = (() => {
       clearing.timer = null;
     }
     if (m.view === 'chatSend') {
+      // A streaming chunk: grow the live reply bubble and keep the turn open — the final answer
+      // (reply + session id) arrives as a separate, non-streaming message.
+      if (m.streaming) {
+        chat.streaming += m.delta ?? '';
+        renderPane();
+        return;
+      }
       // A chat answer is an event, not a cached view: fold it into the open transcript, open the
       // session a brand-new chat just created, or keep a single-shot provider's conversation local.
       const sent = chat.pendingText;
       chat.sending = false;
       chat.pendingText = '';
+      chat.streaming = ''; // the committed transcript carries the reply now; drop the live bubble
       if (m.error) {
         chat.error = m.error;
         if (voiceMode) voiceMode = false; // a failed turn ends the voice loop instead of spinning

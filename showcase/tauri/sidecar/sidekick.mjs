@@ -6616,6 +6616,16 @@ createInterface({ input: process.stdin })
         git: gitWorkspace,
         speak: speakForConsole,
         voiceListen: listenForConsole,
+        // Streaming chat: forward each text chunk to the panel as it lands, so the reply renders
+        // live instead of arriving whole when the agent's turn finishes. Only chatSend streams.
+        onDelta:
+          m.view === 'chatSend'
+            ? (delta) =>
+                send({
+                  type: 'panel',
+                  msg: { kind: 'agents', view: 'chatSend', streaming: true, delta },
+                })
+            : undefined,
       })
         .then((r) => {
           const e = r?.msg?.error;

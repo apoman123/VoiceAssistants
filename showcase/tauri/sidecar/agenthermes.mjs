@@ -16,6 +16,7 @@ import {
   runHermes,
 } from './hermes.mjs';
 import { ProviderError } from './agenterror.mjs';
+import { chatStream } from './hermesengine.mjs';
 
 /** Split a ruled table row (`│ a │ b │`) into its trimmed cells; [] for anything else. */
 const tableCells = (line) => {
@@ -179,18 +180,24 @@ export async function artifacts(msg = {}, { env, run } = {}) {
   return { artifacts: [...byPath.values()], warnings: all.warnings };
 }
 
-/** One user message to the agent, one reply back (hermes.mjs's guarded chat path). */
-export async function chat(msg = {}, { env, run, profile: profileOpt } = {}) {
+/**
+ * One user message to the agent, one reply back. When the caller supplies onDelta (the console's
+ * chat), the turn streams through chatStream so the panel renders it live; otherwise the guarded
+ * chatSend answer is collected in one piece (the LAN API and tests take this path).
+ */
+export async function chat(msg = {}, { env, run, profile: profileOpt, onDelta } = {}) {
   const text = typeof msg.text === 'string' ? msg.text.trim() : '';
   if (!text) throw new ProviderError('bad_request', 'Missing chat text.');
-  const { reply, sessionId } = await chatSend({
+  const call = {
     sessionId: msg.sessionId || undefined,
     text,
     execMode: msg.execMode === 'phone' ? 'phone' : 'desktop',
     profile: msg.profile || profileOpt,
     env,
-    run,
-  });
+  };
+  const { reply, sessionId } = onDelta
+    ? await chatStream({ ...call, onDelta })
+    : await chatSend({ ...call, run });
   return { reply, sessionId };
 }
 

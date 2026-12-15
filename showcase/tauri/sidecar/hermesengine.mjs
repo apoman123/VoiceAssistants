@@ -5,7 +5,13 @@
 // system/init, text and result lines, one JSON object each.
 import { spawn } from 'node:child_process';
 import { AgentStream } from '@kenkaiiii/gg-agent';
-import { hermesBin } from './hermes.mjs';
+import {
+  hermesBin,
+  HermesCliError,
+  PHONE_EXEC_INSTRUCTION,
+  CHAT_RUN_BUDGET_S,
+  CHAT_MAX_TURNS,
+} from './hermes.mjs';
 
 /**
  * Parses one line of `hermes chat --format stream-json` output.
@@ -175,4 +181,109 @@ export class HermesEngine {
     if (failure) yield { type: 'error', error: new Error(failure) };
     else yield { type: 'agent_done', totalTurns: 1, totalUsage: undefined };
   }
+}
+
+/**
+ * Streams one console `hermes chat` turn: spawns the CLI with --format stream-json, calls
+ * onDelta for every text chunk as it lands (so the panel renders the reply live) and resolves
+ * with the whole reply and the session id. Same guardrails as chatSend — run budget, max turns,
+ * the phone instruction — but it streams instead of collecting.
+ *
+ * Args:
+ *   opts: { profile?, sessionId?, text, execMode?, runBudget?, maxTurns?, env?, onDelta?, spawn? }
+ *   — spawn is injectable for tests (a fake child yielding stream-json lines on stdout).
+ *
+ * Returns: { reply, sessionId } — reply is the concatenated streamed text; sessionId is the
+ *   resumed id, or the one a system/result event named (the id of a brand-new turn).
+ *
+ * Raises: HermesCliError — when the CLI cannot start, exits non-zero, or ends without a result,
+ *   matching chatSend so the caller's typed-error handling is unchanged.
+ */
+export async function chatStream({
+  profile,
+  sessionId,
+  text,
+  execMode = 'desktop',
+  runBudget = CHAT_RUN_BUDGET_S,
+  maxTurns = CHAT_MAX_TURNS,
+  env,
+  onDelta,
+  spawn: spawnFn = spawn,
+} = {}) {
+  const args = [
+    ...(profile ? ['-p', profile] : []),
+    'chat',
+    '-Q',
+    '--format',
+    'stream-json',
+    '--query-file',
+    '-',
+    ...(sessionId ? ['--resume', sessionId] : ['--source', 'cli']),
+    '--max-turns',
+    String(maxTurns),
+    '--run-budget',
+    String(runBudget),
+  ];
+  const input = execMode === 'phone' ? `${PHONE_EXEC_INSTRUCTION}\n\n${text}` : text;
+  let child;
+  try {
+    child = spawnFn(hermesBin(env), args, {
+      env: env ?? process.env,
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+  } catch (e) {
+    throw new HermesCliError('hermes_failed', `Hermes could not start: ${e?.message ?? e}`);
+  }
+  child.stdin.on('error', () => {}); // the child may exit before the query is flushed
+  child.stdin.end(input);
+  let stderr = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (d) => {
+    stderr += d;
+  });
+  child.stdout.setEncoding('utf8');
+  let buffer = '';
+  let reply = '';
+  let sid = sessionId ?? null;
+  let failure = null;
+  let done = false;
+  const handle = (line) => {
+    const event = parseHermesLine(line);
+    if (!event) return;
+    if (event.type === 'system') {
+      if (event.sessionId) sid = event.sessionId;
+    } else if (event.type === 'text') {
+      if (event.text) {
+        reply += event.text;
+        onDelta?.(event.text);
+      }
+    } else if (event.type === 'result') {
+      if (event.sessionId) sid = event.sessionId;
+      if (event.error || event.exitCode !== 0)
+        failure = event.error || `hermes chat exited with code ${event.exitCode}`;
+      done = true;
+    }
+  };
+  try {
+    for await (const chunk of child.stdout) {
+      buffer += chunk;
+      let nl;
+      while ((nl = buffer.indexOf('\n')) >= 0) {
+        handle(buffer.slice(0, nl));
+        buffer = buffer.slice(nl + 1);
+      }
+    }
+    if (buffer.trim()) handle(buffer); // a trailing line without its newline still counts
+  } catch (e) {
+    failure = failure ?? `Hermes stopped answering: ${e?.message ?? e}`;
+  }
+  const code = await new Promise((resolve) => child.on('close', resolve));
+  if (!done && !failure)
+    failure =
+      code === 0
+        ? 'Hermes ended the turn without a result.'
+        : `hermes chat failed (code ${code ?? 'killed'}): ${stderr.trim().slice(-400)}`;
+  if (failure) throw new HermesCliError('hermes_failed', failure);
+  return { reply, sessionId: sid };
 }
