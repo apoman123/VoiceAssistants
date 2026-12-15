@@ -2475,22 +2475,26 @@
   /** Reply volume: scales the PCM of every spoken reply, whichever service is speaking. 0-100%. */
   function volumeRow() {
     const v = state.speechVolume ?? 100;
-    return el(
-      'div',
-      { className: 'effort' },
-      el('p', { className: 'sub', textContent: `Volume — ${v}%` }),
-      el('input', {
-        type: 'range',
-        className: 'effort-range',
-        min: 0,
-        max: 100,
-        step: 5,
-        value: v,
-        'data-k': 'speechvolume',
-        'aria-label': 'Reply volume',
-        on: { change: (e) => act(`speechvolume:${e.target.value}`) },
-      }),
-    );
+    // The number tracks the thumb live while dragging (input); the value commits on release (change).
+    // Without the input handler the label only moved after the server round-trip, so it lagged the drag.
+    const label = el('p', { className: 'sub', textContent: `Volume — ${v}%` });
+    const range = el('input', {
+      type: 'range',
+      className: 'effort-range',
+      min: 0,
+      max: 100,
+      step: 5,
+      value: v,
+      'data-k': 'speechvolume',
+      'aria-label': 'Reply volume',
+      on: {
+        input: (e) => {
+          label.textContent = `Volume — ${e.target.value}%`;
+        },
+        change: (e) => act(`speechvolume:${e.target.value}`),
+      },
+    });
+    return el('div', { className: 'effort' }, label, range);
   }
   /**
    * Clone-a-voice control (Fish Audio): pick an audio sample and it uploads, clones, and reports back.
