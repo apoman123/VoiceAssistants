@@ -45,7 +45,7 @@ const EXEC_RESULT_RE = /^\/api\/hermes\/exec-jobs\/([^/]+)\/result$/;
 const EXEC_STATUS_RE = /^\/api\/hermes\/exec-jobs\/([^/]+)$/;
 /** The provider-scoped agent routes: /api/agents/<id>/<view>[/<arg>]. */
 const AGENT_ROUTE_RE =
-  /^\/api\/agents\/([^/]+)(?:\/(sessions|cron|skills|artifacts|status|profiles|chat))(?:\/([^/]+))?$/;
+  /^\/api\/agents\/([^/]+)(?:\/(sessions|cron|skills|artifacts|status|profiles|chat|mcps|connectors))(?:\/([^/]+))?$/;
 /** The provider chat write route: /api/agents/<id>/chat (the agents API's only write path). */
 const AGENT_CHAT_RE = /^\/api\/agents\/([^/]+)\/chat$/;
 /** ProviderError code → HTTP status at the LAN edge. */

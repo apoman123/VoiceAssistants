@@ -292,6 +292,15 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
     agentSkills: (provider) => request(`/agents/${enc(provider)}/skills`),
     agentArtifacts: (provider) => request(`/agents/${enc(provider)}/artifacts`),
     agentStatus: (provider) => request(`/agents/${enc(provider)}/status`),
+    /** The Abilities page: the profile's MCP server connections and hosted app connectors. */
+    agentMcps: (provider, { profile } = {}) => {
+      const qs = profile ? `?profile=${encodeURIComponent(String(profile))}` : '';
+      return request(`/agents/${enc(provider)}/mcps${qs}`);
+    },
+    agentConnectors: (provider, { profile } = {}) => {
+      const qs = profile ? `?profile=${encodeURIComponent(String(profile))}` : '';
+      return request(`/agents/${enc(provider)}/connectors${qs}`);
+    },
     /**
      * One chat round-trip with one provider: POST /api/agents/<id>/chat with
      * { text, sessionId?, execMode?, profile? } — the same serialized queue as the hermes chat.

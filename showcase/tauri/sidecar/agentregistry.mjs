@@ -25,6 +25,8 @@ export const PROVIDERS = [
       chat: true,
       status: true,
       profiles: true,
+      mcps: true,
+      connectors: true,
     },
   },
 ];
@@ -45,6 +47,8 @@ export const PROVIDER_VIEWS = [
   'chatSend',
   'status',
   'profiles',
+  'mcps',
+  'connectors',
 ];
 
 /** The descriptor for a provider id, or null when the id is unknown. */
@@ -115,6 +119,8 @@ export async function agentView(id, view, msg = {}, opts = {}) {
     chatSend: 'chat',
     status: 'status',
     profiles: 'profiles',
+    mcps: 'mcps',
+    connectors: 'connectors',
   }[view];
   // The capability a view needs: 'session' reads transcripts, 'cronJob' is cron's detail view,
   // 'chatSend' is the chat capability.
