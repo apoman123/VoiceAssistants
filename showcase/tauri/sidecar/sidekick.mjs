@@ -3594,6 +3594,9 @@ async function prompt(
     for (const id of activity.stopped())
       ui({ kind: 'agent', e: { type: 'tool_end', id, isError: true } });
     syncSession();
+    // Let the Chat tab follow the conversation: this voice turn just landed in a Hermes
+    // session, so surface its id — the Chat tab adopts it when nothing of its own is open.
+    if (agent?.sessionId) ui({ kind: 'hermes', view: 'voiceSession', sessionId: agent.sessionId });
     // This request's turns, once they're in the session: the skill pass may learn from them (after their next message).
     if (learnAfter && session) {
       const from = session.messages.findLastIndex((m) => m.role === 'user');

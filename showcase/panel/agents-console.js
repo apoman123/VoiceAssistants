@@ -1529,6 +1529,22 @@ window.AgentsConsole = (() => {
       return;
     }
     if (m.kind !== 'agents' && m.kind !== 'hermes') return;
+    if (m.view === 'voiceSession' && m.sessionId) {
+      // The voice assistant just talked in this Hermes session. When the Chat tab has nothing
+      // of its own open, adopt it so the user lands in the live conversation instead of the
+      // blank welcome screen.
+      if (!thread || thread === 'new' || thread === 'local') {
+        thread = m.sessionId;
+        ensure(`session:${provider}:${m.sessionId}`, {
+          view: 'session',
+          sessionId: m.sessionId,
+          provider,
+          profile: profile || undefined,
+        });
+        renderPane();
+      }
+      return;
+    }
     // Clear the timeout of the entry this answer lands in: it answered, however late.
     const clearing = cache.get(keyOf(m));
     if (clearing?.timer) {

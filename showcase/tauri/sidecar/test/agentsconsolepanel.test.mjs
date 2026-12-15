@@ -387,6 +387,25 @@ const PROVIDERS_ANSWER = {
   assert.ok(texts.includes('one shot') && texts.includes('done'), 'both turns render locally');
 }
 
+// --- the voice assistant's session is adopted by the Chat tab when nothing is open -------------
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  // The overlay voice assistant talks in a hermes session; with nothing selected the Chat tab
+  // follows it instead of sitting on the welcome screen.
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'voiceSession',
+    echo: {},
+    sessionId: 'voice-1',
+  });
+  assert.ok(
+    s.sent.some((m) => m.view === 'session' && m.sessionId === 'voice-1'),
+    'the Chat tab opens the session the voice assistant is talking in',
+  );
+}
+
 // --- the voice loop: a transcript is sent as the next message, the reply is spoken ---------------
 {
   const s = setup();
