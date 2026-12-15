@@ -218,7 +218,7 @@ import {
 import { becauseOf, createLimits, firstFree, isQuota, limitFrom, untilWords } from './limits.mjs';
 import { SLOTS, isSetting, resolveEffort } from './effort.mjs';
 import { pickNotch } from './notch.mjs';
-import { DEFAULT_VOICE, FISH_CHOICES } from './fish.mjs';
+import { DEFAULT_VOICE, FISH_CHOICES, createFishVoice, fishModelState } from './fish.mjs';
 import {
   GEMINI_CHOICES,
   GEMINI_DEFAULT_VOICE,
@@ -486,6 +486,7 @@ const DEFAULTS = {
   studioVoices: {}, // look → its VoiceStudio voice (a saved profile id; none: the selected engine's default voice)
   fishModel: FISH_CHOICES[0].id, // Drama 3 (most expressive) or S2.1 Pro (natural pace, cheaper)
   geminiVoices: {}, // look → the Gemini voice it speaks in, where picked in the setup guide or the panel (else GEMINI_LOOK_VOICES)
+  fishClonedVoice: null, // a voice cloned from the user's own audio (Fish Audio); spoken replies use it over the look's voice when set
   geminiModel: GEMINI_MODEL, // Flash Lite (quick, cheaper) or Flash (studio quality)
 };
 /** Whether Sidekick runs on Linux. */
@@ -511,6 +512,8 @@ const SIZES = [
 const sizeNow = () => (SIZES.some(([s]) => s === config.size) ? config.size : 'default');
 /** The current look's voice id, falling back to the first look. */
 const lookVoice = () => (LOOKS.find(([id]) => id === config.look) ?? LOOKS[0])[2];
+/** The voice spoken replies use: the user's cloned voice when one is set, else the current look's own. */
+const fishReplyVoice = () => config.fishClonedVoice || lookVoice();
 // The look's voice with Gemini and with VoiceStudio: the user's pick for it, else its own default.
 /** The look's Gemini voice: the user's pick, else the look's default, else the global default. */
 const geminiVoice = () =>
@@ -688,7 +691,7 @@ function aimSpeaker(id) {
     speech.setVoice(geminiVoice());
     speech.setModel(config.geminiModel);
   } else {
-    speech.setVoice(lookVoice());
+    speech.setVoice(fishReplyVoice());
     speech.setModel(config.fishModel);
   }
 }
@@ -698,6 +701,54 @@ async function useTts(id, key) {
   if (TTS[id]?.local) return;
   if (key === undefined) [key, ttsKeys[id]] = await voiceKey(id).catch(() => [null, false]);
   if (speech.provider === id) speech.setKey(key);
+}
+
+/**
+ * Clone a voice from the user's uploaded audio samples (Fish Audio) and make it the reply voice.
+ *
+ * Decodes the base64 samples the panel sent, needs a saved Fish key, creates the model in fast mode,
+ * polls until it trains, then stores its id as the cloned reply voice and reports the outcome to the
+ * panel. A missing key, an unreadable sample or a failed training each land as a panel note; the reply
+ * voice is only changed once a clone has actually trained.
+ *
+ * Args: m — the voiceclone message: m.files is [{ name, data(base64) }], m.title is optional.
+ * Returns: nothing — it reports through ui() and panelNote().
+ */
+async function cloneFishVoice(m) {
+  const files = (Array.isArray(m.files) ? m.files : [])
+    .filter((f) => f && typeof f.data === 'string' && f.name)
+    .map((f) => ({ name: String(f.name).slice(0, 120), bytes: Buffer.from(f.data, 'base64') }))
+    .filter((f) => f.bytes.length > 0);
+  if (!files.length)
+    return panelNote('That audio sample could not be read — try a .wav or .mp3.', true);
+  const [key] = await voiceKey('fish').catch(() => [null]);
+  if (!key)
+    return panelNote('Add a Fish Audio key on the Model page first, then clone again.', true);
+  const title =
+    typeof m.title === 'string' && m.title.trim() ? m.title.trim().slice(0, 80) : 'Jarvis voice';
+  ui({ kind: 'voiceclone', state: 'cloning' });
+  try {
+    const made = await createFishVoice(key, { title, files });
+    let state = made.state;
+    for (let i = 0; i < 20 && state !== 'trained' && state !== 'failed'; i++) {
+      await new Promise((r) => setTimeout(r, 1500));
+      state = (await fishModelState(key, made.id)) ?? state;
+    }
+    if (state !== 'trained') {
+      ui({
+        kind: 'voiceclone',
+        state: 'failed',
+        detail: 'Fish Audio could not train that sample.',
+      });
+      return;
+    }
+    config.fishClonedVoice = made.id;
+    saveConfig();
+    if (tts().id === 'fish') speech.setVoice(fishReplyVoice());
+    ui({ kind: 'voiceclone', state: 'trained', id: made.id });
+  } catch (e) {
+    ui({ kind: 'voiceclone', state: 'failed', detail: e?.message || 'The clone failed.' });
+  }
 }
 aimSpeaker(tts().id);
 // Read once, and again later if the keychain couldn't be read yet (locked at login, or its prompt unanswered): before,
@@ -3804,7 +3855,7 @@ function setLook(l) {
   saveConfig();
   agentStale = true; // its name is in the prompt
   // Each look has its own voice with every service.
-  if (tts().id === 'fish') speech.setVoice(lookVoice());
+  if (tts().id === 'fish') speech.setVoice(fishReplyVoice());
   else if (tts().id === 'gemini') speech.setVoice(geminiVoice());
   else speech.setLocalVoice(studioVoice());
   ui({ kind: 'look', look: l });
@@ -6466,7 +6517,7 @@ const lanConfig = {
     if (patch.look != null) {
       config.look = patch.look;
       agentStale = true;
-      if (tts().id === 'fish') speech.setVoice(lookVoice());
+      if (tts().id === 'fish') speech.setVoice(fishReplyVoice());
       else if (tts().id === 'gemini') speech.setVoice(geminiVoice());
       else speech.setLocalVoice(studioVoice());
     }
@@ -6692,7 +6743,9 @@ createInterface({ input: process.stdin })
         given: m.key.slice(0, 1000),
         note: panelNote,
       }).catch((e) => console.error('voice key', e));
-    else if (m.type === 'answer') {
+    else if (m.type === 'voiceclone') {
+      cloneFishVoice(m).catch((e) => console.error('voiceclone', e));
+    } else if (m.type === 'answer') {
       pending.get(m.id)?.(m.text ?? null);
       pending.delete(m.id);
     } else if (m.type === 'ui_ready') {

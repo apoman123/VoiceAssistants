@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { encode, decode } from '../msgpack.mjs';
-import { FishVoice, fishAccount, startRequest, FISH_LIVE } from '../fish.mjs';
+import {
+  FishVoice,
+  createFishVoice,
+  fishAccount,
+  fishModelState,
+  startRequest,
+  FISH_LIVE,
+} from '../fish.mjs';
 
 // MessagePack round trips, including the shapes Fish sends and expects.
 for (const v of [
@@ -291,3 +298,68 @@ console.log('fish voice tests: passed');
   assert.equal(v.rebind({ onAudio() {} }), false);
   console.log('fish rebind tests: passed');
 }
+
+// ---------- createFishVoice / fishModelState: the voice-cloning API ----------
+{
+  // createFishVoice POSTs the samples as multipart and returns the new voice id + state.
+  let captured;
+  const fetchImpl = async (url, opts) => {
+    captured = { url, opts };
+    return { status: 201, ok: true, json: async () => ({ _id: 'voice-123', state: 'trained' }) };
+  };
+  const got = await createFishVoice('key', {
+    title: 'My Voice',
+    files: [{ name: 'a.wav', bytes: new Uint8Array([1, 2, 3, 4]) }],
+    fetchImpl,
+  });
+  assert.deepEqual(got, { id: 'voice-123', state: 'trained' });
+  assert.equal(captured.url, 'https://api.fish.audio/model');
+  assert.equal(captured.opts.method, 'POST');
+  assert.equal(captured.opts.headers.Authorization, 'Bearer key');
+  assert.ok(captured.opts.body instanceof FormData, 'samples upload as multipart/form-data');
+  assert.equal(captured.opts.body.get('type'), 'tts');
+  assert.equal(captured.opts.body.get('title'), 'My Voice');
+  assert.equal(captured.opts.body.get('train_mode'), 'fast');
+  assert.equal(captured.opts.body.get('visibility'), 'private');
+  assert.equal(captured.opts.body.getAll('voices').length, 1, 'the sample is attached');
+}
+{
+  // No samples is a client-side error before any fetch happens.
+  let called = false;
+  await assert.rejects(
+    () =>
+      createFishVoice('key', {
+        files: [],
+        fetchImpl: async () => {
+          called = true;
+          return {};
+        },
+      }),
+    /At least one audio sample/,
+  );
+  assert.equal(called, false, 'an empty file list never reaches the network');
+}
+{
+  // A rejected clone surfaces the API's own reason.
+  const fetchImpl = async () => ({
+    status: 400,
+    ok: false,
+    json: async () => ({ detail: 'sample too short' }),
+  });
+  await assert.rejects(
+    () =>
+      createFishVoice('key', {
+        files: [{ name: 'a.wav', bytes: new Uint8Array([1]) }],
+        fetchImpl,
+      }),
+    /sample too short/,
+  );
+}
+{
+  // fishModelState reads the training state; a model that is gone reads as null.
+  const trained = async () => ({ status: 200, ok: true, json: async () => ({ state: 'trained' }) });
+  assert.equal(await fishModelState('key', 'voice-123', { fetchImpl: trained }), 'trained');
+  const missing = async () => ({ status: 404, ok: false, json: async () => ({}) });
+  assert.equal(await fishModelState('key', 'gone', { fetchImpl: missing }), null);
+}
+console.log('fish voice-clone tests: passed');

@@ -55,6 +55,68 @@ export async function fishAccount(key, { fetchImpl = fetch, timeout = 6000 } = {
 }
 
 /**
+ * Clone a voice: upload reference samples to Fish Audio and get back a reusable voice id.
+ *
+ * POST /model (multipart/form-data — it uploads files). The returned id is a `reference_id` like
+ * any preset voice, so TTS speaks in it with no other change. `train_mode: "fast"` has the model
+ * trained within seconds, so the caller can usually use the id right away (see fishModelState).
+ * Fish runs ASR on the samples when no transcript is given, so a transcript is optional.
+ *
+ * Args:
+ *   key: the Fish Audio API key. opts.title: the model's name. opts.files: [{ name, bytes }] audio
+ *     samples (.wav/.mp3/.m4a/.opus, 1-20). opts.fetchImpl/timeout: injection for tests.
+ *
+ * Returns: { id, state } — state is "created", "training", "trained" or "failed".
+ * Raises: Error carrying the API's own reason on a non-2xx (a bad key, no credit, or a poor sample).
+ */
+export async function createFishVoice(
+  key,
+  { title = 'Jarvis voice', files = [], fetchImpl = fetch, timeout = 120000 } = {},
+) {
+  if (!Array.isArray(files) || !files.length)
+    throw new Error('At least one audio sample is required.');
+  const fd = new FormData();
+  fd.append('type', 'tts');
+  fd.append('title', title);
+  fd.append('train_mode', 'fast');
+  fd.append('visibility', 'private');
+  fd.append('enhance_audio_quality', 'true');
+  for (const f of files) fd.append('voices', new Blob([f.bytes]), f.name || 'sample.wav');
+  const r = await fetchImpl(`${FISH_API}/model`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${key}` },
+    body: fd,
+    signal: AbortSignal.timeout(timeout),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok)
+    throw new Error(
+      typeof j?.detail === 'string'
+        ? j.detail
+        : j?.message || `Fish Audio rejected the clone (HTTP ${r.status}).`,
+    );
+  return { id: j._id, state: j.state };
+}
+
+/**
+ * A cloned model's training state: "created"/"training" until it is "trained" (usable) or "failed".
+ * Fast-mode clones are usually trained by the time createFishVoice returns, so this is a poll the
+ * caller runs only when the create did not already report "trained". Null when the model is gone.
+ *
+ * Args: key, the model id from createFishVoice; opts.fetchImpl/timeout for tests.
+ * Returns: the state string, or null when the fetch fails or the model no longer exists.
+ */
+export async function fishModelState(key, id, { fetchImpl = fetch, timeout = 15000 } = {}) {
+  const r = await fetchImpl(`${FISH_API}/model/${encodeURIComponent(id)}`, {
+    headers: { Authorization: `Bearer ${key}` },
+    signal: AbortSignal.timeout(timeout),
+  });
+  if (!r.ok) return null;
+  const j = await r.json().catch(() => ({}));
+  return j.state ?? null;
+}
+
+/**
  * One reply's voice. say() as many times as needed, then end(). abort() stops at once, silently.
  * onAudio(Uint8Array) gets PCM (whole 16-bit samples); onEnd() once after the last audio; onError(err) instead
  * of onEnd when it fails (heard = whether any audio had arrived, so a caller can retry on another model).
