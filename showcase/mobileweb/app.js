@@ -1071,16 +1071,63 @@ function notifyReply(reply) {
 }
 
 /**
- * The supervised-mode gate: in Supervised the user approves each snippet before it runs on this
- * phone; every other mode runs it straight. confirm() is the browser's own dialog.
+ * Supervised-mode gate: in Supervised the user approves each snippet before it runs on this
+ * phone; every other mode runs it straight. The approval is an inline modal overlay, not
+ * window.confirm — WKWebView does not reliably show native dialogs — and it resolves true on
+ * "Run", false on Cancel, a backdrop click, or Escape.
  */
-async function approveRun(code) {
-  if (!execNeedsApproval(state.permMode)) return true;
-  try {
-    return window.confirm(`Run this code on your phone?\n\n${truncate(String(code ?? ''), 400)}`);
-  } catch {
-    return false;
-  }
+function approveRun(code) {
+  if (!execNeedsApproval(state.permMode)) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let overlay;
+    const finish = (ok) => {
+      overlay?.remove();
+      document.removeEventListener('keydown', onKey, true);
+      resolve(ok);
+    };
+    const onKey = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        finish(false);
+      }
+    };
+    overlay = el(
+      'div',
+      { class: 'exec-approve-overlay' },
+      el(
+        'div',
+        {
+          class: 'exec-approve-dialog',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': 'Run this code on your phone?',
+        },
+        el('h2', { text: 'Run this code on your phone?' }),
+        el('pre', { class: 'exec-approve-code', text: truncate(String(code ?? ''), 600) }),
+        el(
+          'div',
+          { class: 'exec-approve-actions' },
+          el('button', {
+            class: 'filter-chip',
+            type: 'button',
+            text: 'Cancel',
+            onclick: () => finish(false),
+          }),
+          el('button', {
+            class: 'filter-chip exec-approve-run',
+            type: 'button',
+            text: 'Run',
+            onclick: () => finish(true),
+          }),
+        ),
+      ),
+    );
+    overlay.addEventListener('click', (event) => {
+      if (event.target === overlay) finish(false);
+    });
+    document.addEventListener('keydown', onKey, true);
+    document.body.appendChild(overlay);
+  });
 }
 
 /**
@@ -1088,7 +1135,14 @@ async function approveRun(code) {
  * show a progress note while running, then send the results back to the agent as one follow-up
  * message (the round counter bounds the automatic follow-ups).
  */
-async function handlePhoneRunBlocks({ key, sessionId, profile, reply, round, provider = 'hermes' }) {
+async function handlePhoneRunBlocks({
+  key,
+  sessionId,
+  profile,
+  reply,
+  round,
+  provider = 'hermes',
+}) {
   const blocks = extractPhoneRunBlocks(reply);
   if (blocks.length === 0) return;
   state.execNote = {

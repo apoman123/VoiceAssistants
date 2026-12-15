@@ -941,3 +941,64 @@ body {
   border-color: var(--ui-stroke-secondary);
   background: var(--ui-bg-secondary);
 }
+
+/* ── Exec approval dialog (phone-exec, Supervised mode) ────────────── */
+/* Inline replacement for window.confirm: WKWebView does not reliably show native
+   dialogs, so the approval is a real DOM overlay the page builds and controls. */
+
+.exec-approve-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgba(1, 4, 9, 0.66);
+}
+
+.exec-approve-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+  width: 100%;
+  max-width: 26rem;
+  padding: 1rem;
+  border: 1px solid var(--ui-bg-card);
+  border-radius: 12px;
+  background: var(--ui-bg-elevated);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+}
+
+.exec-approve-dialog h2 {
+  margin: 0;
+  font-size: 1rem;
+  color: var(--ui-base);
+}
+
+.exec-approve-code {
+  margin: 0;
+  padding: 0.625rem;
+  max-height: 40vh;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--ui-inline-code-background);
+  color: var(--ui-inline-code-foreground);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.exec-approve-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+.filter-chip.exec-approve-run {
+  background: var(--ui-accent);
+  border-color: var(--ui-accent);
+  color: #0b1220;
+}
