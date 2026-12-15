@@ -71,6 +71,15 @@ export class HermesEngine {
   }
   /** No mid-run steering: the chat queue holds the next turn. */
   steer() {}
+  /**
+   * Swaps in the abort signal for the next turn. The desktop chat builds a fresh AbortController
+   * per turn and hands it over here; the constructor's signal only covers the first turn.
+   *
+   * Args: signal: an AbortSignal. #run re-reads the options on the next turn to arm cancellation.
+   */
+  setSignal(signal) {
+    this.options = { ...this.options, signal };
+  }
   /** Starts one turn for this content as an AgentStream. */
   prompt(content) {
     if (this.#running) throw new Error('Agent is already running');
