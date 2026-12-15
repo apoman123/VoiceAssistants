@@ -1588,11 +1588,11 @@ fn log_stdio(name: &str) -> Stdio {
         .unwrap_or_else(Stdio::null)
 }
 
-/// The app's folder: ~/VoiceAssistants. Before the renames it was ~/Jarvis, and ~/Roamies before that: whichever old one
-/// is there becomes ~/VoiceAssistants the first time it's needed when there's no ~/VoiceAssistants yet (datadir.mjs does
+/// The app's folder: ~/VoiceAssistantsData. Before the renames it was ~/Jarvis, and ~/Roamies before that: whichever old one
+/// is there becomes ~/VoiceAssistantsData the first time it's needed when there's no ~/VoiceAssistantsData yet (datadir.mjs does
 /// the same, whichever runs first). If that rename fails, the old folder is used this run and the next one tries again.
 fn data_root(home: &std::path::Path) -> PathBuf {
-    let root = home.join("VoiceAssistants");
+    let root = home.join("VoiceAssistantsData");
     if root.exists() {
         return root;
     }
@@ -1612,7 +1612,7 @@ fn data_root(home: &std::path::Path) -> PathBuf {
     root
 }
 
-/// Where the app's own logs go: ~/VoiceAssistants/Data/logs. Until the sidecar has moved old data out of ~/.gg (datadir.mjs),
+/// Where the app's own logs go: ~/VoiceAssistantsData/Data/logs. Until the sidecar has moved old data out of ~/.gg (datadir.mjs),
 /// they stay in ~/.gg, so creating the new folder here never makes that move think it's already done.
 fn log_path(home: &std::path::Path, name: &str) -> Option<PathBuf> {
     let data = data_root(home).join("Data");
@@ -2071,14 +2071,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(home.join(".gg").join("sidekick")).unwrap();
         assert_eq!(log_path(&home, "sidekick.log"), Some(home.join(".gg").join("sidekick.log")), "old data not moved yet");
-        assert!(!home.join("VoiceAssistants").exists(), "and Data/ isn't created early");
-        std::fs::create_dir_all(home.join("VoiceAssistants").join("Data")).unwrap();
-        let logs = home.join("VoiceAssistants").join("Data").join("logs");
+        assert!(!home.join("VoiceAssistantsData").exists(), "and Data/ isn't created early");
+        std::fs::create_dir_all(home.join("VoiceAssistantsData").join("Data")).unwrap();
+        let logs = home.join("VoiceAssistantsData").join("Data").join("logs");
         assert_eq!(log_path(&home, "sidekick.log"), Some(logs.join("sidekick.log")), "after the move");
         assert!(logs.is_dir(), "the logs folder is made");
         let fresh = home.join("fresh");
         std::fs::create_dir_all(&fresh).unwrap();
-        assert_eq!(log_path(&fresh, "sidekick-voice.log"), Some(fresh.join("VoiceAssistants").join("Data").join("logs").join("sidekick-voice.log")), "a fresh install");
+        assert_eq!(log_path(&fresh, "sidekick-voice.log"), Some(fresh.join("VoiceAssistantsData").join("Data").join("logs").join("sidekick-voice.log")), "a fresh install");
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -2088,19 +2088,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(home.join("Jarvis").join("Data").join("logs")).unwrap();
         std::fs::write(home.join("Jarvis").join("Data").join("settings.json"), "{}").unwrap();
-        let logs = home.join("VoiceAssistants").join("Data").join("logs");
+        let logs = home.join("VoiceAssistantsData").join("Data").join("logs");
         assert_eq!(log_path(&home, "sidekick.log"), Some(logs.join("sidekick.log")));
-        assert!(home.join("VoiceAssistants").join("Data").join("settings.json").is_file(), "its data came along");
+        assert!(home.join("VoiceAssistantsData").join("Data").join("settings.json").is_file(), "its data came along");
         assert!(!home.join("Jarvis").exists(), "renamed, not copied");
-        // Both there (say, an older copy ran again): ~/VoiceAssistants wins and the old one is left alone.
+        // Both there (say, an older copy ran again): ~/VoiceAssistantsData wins and the old one is left alone.
         std::fs::create_dir_all(home.join("Jarvis")).unwrap();
-        assert_eq!(data_root(&home), home.join("VoiceAssistants"));
+        assert_eq!(data_root(&home), home.join("VoiceAssistantsData"));
         assert!(home.join("Jarvis").exists());
-        // And the name before that: ~/Roamies becomes ~/VoiceAssistants the same way.
+        // And the name before that: ~/Roamies becomes ~/VoiceAssistantsData the same way.
         std::fs::remove_dir_all(&home).unwrap();
         std::fs::create_dir_all(home.join("Roamies").join("Data")).unwrap();
-        assert_eq!(data_root(&home), home.join("VoiceAssistants"));
-        assert!(home.join("VoiceAssistants").join("Data").is_dir());
+        assert_eq!(data_root(&home), home.join("VoiceAssistantsData"));
+        assert!(home.join("VoiceAssistantsData").join("Data").is_dir());
         assert!(!home.join("Roamies").exists());
         let _ = std::fs::remove_dir_all(&home);
     }

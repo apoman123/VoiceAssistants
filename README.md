@@ -117,8 +117,8 @@ installers plus the bare binary, or the debug binary in `dev` mode — into DIR:
 - **Linux** — run the `.AppImage` in `appimage/`, or install the `.deb` / `.rpm` with your package
   manager.
 
-First launch writes settings, memory and logs to `~/VoiceAssistants`
-(`%USERPROFILE%\VoiceAssistants` on Windows); removal is [Uninstall](#uninstall) below.
+First launch writes settings, memory and logs to `~/VoiceAssistantsData`
+(`%USERPROFILE%\VoiceAssistantsData` on Windows); removal is [Uninstall](#uninstall) below.
 
 ## How it works
 
@@ -250,12 +250,12 @@ Risky things start off. Defaults:
 
 ## Settings
 
-- Starters to copy into `~/VoiceAssistants/Data/settings.json` (keys stay in the keychain): [Classic](docs/settings.classic.example.json), [Live](docs/settings.live.example.json)
+- Starters to copy into `~/VoiceAssistantsData/Data/settings.json` (keys stay in the keychain): [Classic](docs/settings.classic.example.json), [Live](docs/settings.live.example.json)
 
 ## Uninstall
 
 1. Quit the app and turn the LAN toggle off.
-2. Delete the data folder: `~/VoiceAssistants` (Windows: `%USERPROFILE%\VoiceAssistants`) —
+2. Delete the data folder: `~/VoiceAssistantsData` (Windows: `%USERPROFILE%\VoiceAssistantsData`) —
    settings, memory, sessions, logs and the LAN pairing token live there and nowhere else.
 3. Remove the app itself from your Applications folder / Start menu / desktop shortcut.
 

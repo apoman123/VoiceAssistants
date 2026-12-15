@@ -1,4 +1,4 @@
-// Sidekick storage: conversation sessions and the commitments memory, under ~/VoiceAssistants/Data/ (datadir.mjs).
+// Sidekick storage: conversation sessions and the commitments memory, under ~/VoiceAssistantsData/Data/ (datadir.mjs).
 // Writes are atomic (temp file, fsync, rename) and serialised per file, files are private (0600),
 // and a file that fails to parse is kept aside as *.corrupt-<time> instead of being overwritten.
 import { dataPaths, voiceassistantsDir } from './datadir.mjs';
@@ -7,7 +7,7 @@ import { existsSync, readFileSync, renameSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-// Everything lives in one visible VoiceAssistants folder in their home: agents' work, skills, and app data in DIR (VoiceAssistants/Data).
+// Everything lives in one visible VoiceAssistantsData folder in their home: agents' work, skills, and app data in DIR (VoiceAssistantsData/Data).
 /** The VoiceAssistants root folder in the user's home. */
 export const voiceassistantsRoot = () => voiceassistantsDir();
 export const DIR = dataPaths().dir;

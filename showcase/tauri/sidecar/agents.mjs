@@ -1,5 +1,5 @@
 // Background agents: a request like "send an agent to make me a landing page" runs as its own process
-// (agentrun.mjs) while the chat carries on. Each one works in its own folder under ~/VoiceAssistants/Agents, shows as a row
+// (agentrun.mjs) while the chat carries on. Each one works in its own folder under ~/VoiceAssistantsData/Agents, shows as a row
 // in the overlay's corner (voiceassistants/agent-home.js), and ends with a short result: one line and the files it made.
 // Pure helpers first (tested in test/agents.test.mjs), then the manager and the chat's tools.
 import fs from 'node:fs';
@@ -10,7 +10,7 @@ import { askedLine, exactWords, userWordsBlock, withWords } from './quote.mjs';
 import { voiceassistantsRoot } from './store.mjs';
 import { withRole } from './subagents.mjs';
 
-// ~/VoiceAssistants (datadir.mjs): one visible folder, so no macOS privacy prompt; VOICEASSISTANTS_DATA_DIR moves it for tests.
+// ~/VoiceAssistantsData (datadir.mjs): one visible folder, so no macOS privacy prompt; VOICEASSISTANTS_DATA_DIR moves it for tests.
 export const agentsRoot = voiceassistantsRoot;
 export const AGENT_TYPES = ['maker', 'researcher', 'organizer', 'operator'];
 // What it hands back: files when something was asked to be made, a written answer (to the chat) otherwise.
@@ -524,7 +524,7 @@ const exists = (p) =>
   );
 
 /**
- * deps: fork (node:child_process's), ui (to the overlay), root (~/VoiceAssistants), userName, runner (agentrun.mjs),
+ * deps: fork (node:child_process's), ui (to the overlay), root (~/VoiceAssistantsData), userName, runner (agentrun.mjs),
  * config: { model() → what to run on, creds(model) → { apiKey, accountId }, allowActions(), image() → this request's
  * snap or null, open(path), reveal(path) }, safety: { checkRead, checkWrite, checkOpen } from safety.mjs, home.
  */
@@ -1137,7 +1137,7 @@ export function createAgents({
   const tools = [
     {
       name: 'send_agent',
-      description: `Start a background agent: it works on its own in its own folder (~/VoiceAssistants/Agents) while you keep talking, and shows as a row in the top-right corner of the screen. Use it when ${userName} asks for an agent or for work in the background, or for long hands-off work (a website, a document or slides, deep research, tidying a folder) after offering it and hearing yes. Never for a quick answer or anything on the screen. type: maker (makes files: pages, documents, code, pictures), researcher (finds things out on the web and writes notes), organizer (moves and renames files, with one yes for the batch), operator (works other apps on the screen for a long multi-step task, with the same Allow prompts: only when the live state says to use one). title: 2 to 5 words for its row. brief: everything it needs, complete and specific, because it sees none of this conversation: what to make or find, for whom, the style, every name and detail ${userName} gave (quote their own words where they matter, never reword a name or a number), and what done looks like. Their exact words are attached to the brief for you, so the agent always has them. subagent: a specialist from the Subagents list in the live state (its type and model are then set for you, so type and model can be left out); give it a prompt for its own part of the job. model: only when they named a model for this agent ("use Gemini for it", "have Opus do it"): its name as they said it; otherwise leave it out. inputs: paths of files it should have, or "snap" for the picture sent with this request. deliver_to: a folder they named for the result ("on my Desktop" → ~/Desktop). continue: the id of a finished agent, to carry on in its folder. returns: files when they asked for something made (a page, a document, slides, a picture, "save it as…"); answer when they want something found out or done (a question, a check, tidying, a lookup), and then it reports back to you, with no file. Left out: files for a maker, answer otherwise. Once it starts, say nothing more: its launch on screen is your reply.`,
+      description: `Start a background agent: it works on its own in its own folder (~/VoiceAssistantsData/Agents) while you keep talking, and shows as a row in the top-right corner of the screen. Use it when ${userName} asks for an agent or for work in the background, or for long hands-off work (a website, a document or slides, deep research, tidying a folder) after offering it and hearing yes. Never for a quick answer or anything on the screen. type: maker (makes files: pages, documents, code, pictures), researcher (finds things out on the web and writes notes), organizer (moves and renames files, with one yes for the batch), operator (works other apps on the screen for a long multi-step task, with the same Allow prompts: only when the live state says to use one). title: 2 to 5 words for its row. brief: everything it needs, complete and specific, because it sees none of this conversation: what to make or find, for whom, the style, every name and detail ${userName} gave (quote their own words where they matter, never reword a name or a number), and what done looks like. Their exact words are attached to the brief for you, so the agent always has them. subagent: a specialist from the Subagents list in the live state (its type and model are then set for you, so type and model can be left out); give it a prompt for its own part of the job. model: only when they named a model for this agent ("use Gemini for it", "have Opus do it"): its name as they said it; otherwise leave it out. inputs: paths of files it should have, or "snap" for the picture sent with this request. deliver_to: a folder they named for the result ("on my Desktop" → ~/Desktop). continue: the id of a finished agent, to carry on in its folder. returns: files when they asked for something made (a page, a document, slides, a picture, "save it as…"); answer when they want something found out or done (a question, a check, tidying, a lookup), and then it reports back to you, with no file. Left out: files for a maker, answer otherwise. Once it starts, say nothing more: its launch on screen is your reply.`,
       parameters: z.object({
         type: z.enum(AGENT_TYPES).optional(),
         subagent: z.string().max(40).optional(),

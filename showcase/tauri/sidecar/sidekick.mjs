@@ -384,16 +384,16 @@ const BRAIN_NAME = brainName(
     })(),
   }),
 );
-// The chat works from ~/VoiceAssistants: commands run there and files given without a full path land there (Data/ and
+// The chat works from ~/VoiceAssistantsData: commands run there and files given without a full path land there (Data/ and
 // Skills/ inside it stay write-protected by safety.mjs). Made up front so Claude Code always has a folder to start in.
-/** The folder the chat works from: ~/VoiceAssistants, made up front for Claude Code. */
+/** The folder the chat works from: ~/VoiceAssistantsData, made up front for Claude Code. */
 const WORKDIR = VOICEASSISTANTS_DIR;
 try {
   mkdirSync(WORKDIR, { recursive: true });
 } catch (e) {
   console.error(`[workdir] couldn't make ${WORKDIR}: ${e.message}`);
 }
-// Settings, sessions, memory and logs are in ~/VoiceAssistants/Data (datadir.mjs; VOICEASSISTANTS_DATA_DIR moves it for tests and
+// Settings, sessions, memory and logs are in ~/VoiceAssistantsData/Data (datadir.mjs; VOICEASSISTANTS_DATA_DIR moves it for tests and
 // benchmarks); sign-in stays in ~/.gg.
 // The only sign-ins: Claude runs through Claude Code (downloaded once, about 140 MB; it keeps the token, auth.json
 // a marker), ChatGPT is Continue with ChatGPT. Everything else, Kimi, Grok and Gemini included, takes an API key.
@@ -2130,7 +2130,7 @@ function commitmentsText() {
 }
 
 // ---------- agent ----------
-// The conversation lives in `session` (saved to ~/VoiceAssistants/Data/sessions). The Agent is rebuilt from it
+// The conversation lives in `session` (saved to ~/VoiceAssistantsData/Data/sessions). The Agent is rebuilt from it
 // whenever settings change, so switching model or toggling a setting never loses the conversation.
 /** The chat agent and its request state: controller, busy, quiet and the running promise. */
 let agent = null,
@@ -2837,7 +2837,7 @@ const toolT = new Map(); // tool call id → start time, for the activity log
 /** Each tool call's name, which its end event doesn't carry. */
 const toolNames = new Map(); // tool call id → tool name (tool_call_end doesn't carry it)
 
-// Activity log: ~/VoiceAssistants/Data/logs/YYYY-MM-DD.log, one line per event, kept 7 days. What Sidekick did and how it
+// Activity log: ~/VoiceAssistantsData/Data/logs/YYYY-MM-DD.log, one line per event, kept 7 days. What Sidekick did and how it
 // went (tools, steps, timings, errors), for working out what went wrong. Typed text is reduced to its length.
 /** Where the day-by-day activity log files live. */
 const LOG_DIR = path.join(DATA_DIR, 'logs');
@@ -2912,7 +2912,7 @@ process.on('uncaughtException', (e, origin) => {
   // A sync throw leaves state unknown; exit after the log line lands so the app restarts us cleanly.
   setTimeout(() => process.exit(1), 200);
 });
-/** One line per request in ~/VoiceAssistants/Data/usage.jsonl: token counts and timings only, never what was said. */
+/** One line per request in ~/VoiceAssistantsData/Data/usage.jsonl: token counts and timings only, never what was said. */
 const USAGE_FILE = path.join(DATA_DIR, 'usage.jsonl');
 /** Today's request and token counts, reset when the day changes. */
 const usageToday = { day: '', requests: 0, tokens: 0 };

@@ -11,7 +11,7 @@ import {
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 
-// Its folder (~/.gg) is made first: since data moved to ~/VoiceAssistants nothing else makes it, and saving a key on a fresh
+// Its folder (~/.gg) is made first: since data moved to ~/VoiceAssistantsData nothing else makes it, and saving a key on a fresh
 // install failed on the lock file beside auth.json (E30, #121, #123).
 /** AuthStorage for `file`, making its folder first. */
 export function openAuth(file) {

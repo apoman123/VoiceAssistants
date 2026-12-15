@@ -56,7 +56,7 @@ const order = [
   ...all.filter((f) => !FIRST.includes(f)).sort(),
 ];
 for (const f of order) {
-  // Each file gets its own home folder, so no test ever reads or migrates the real ~/.gg or ~/VoiceAssistants.
+  // Each file gets its own home folder, so no test ever reads or migrates the real ~/.gg or ~/VoiceAssistantsData.
   const data = mkdtempSync(path.join(os.tmpdir(), 'voiceassistants-test-'));
   const r = spawnSync(process.execPath, [path.join(dir, f)], {
     stdio: 'inherit',

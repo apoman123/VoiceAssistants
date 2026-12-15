@@ -952,7 +952,7 @@ cases('read-only loopholes', cmd, [
   // An agent's own folder: overwriting inside it is fine without a yes; outside it, or through a link that leads out
   // of it, still asks, and protected files stay blocked.
   {
-    const own = nodePath.join(home, 'VoiceAssistants', 'Agents', 'Dog page');
+    const own = nodePath.join(home, 'VoiceAssistantsData', 'Agents', 'Dog page');
     fs.mkdirSync(nodePath.join(own, 'files'), { recursive: true });
     fs.writeFileSync(nodePath.join(own, 'files', 'index.html'), 'x');
     fs.writeFileSync(nodePath.join(home, 'notes.txt'), 'x');
@@ -963,7 +963,7 @@ cases('read-only loopholes', cmd, [
       'overwriting in its own folder needs no yes',
     );
     assert.equal(
-      w('~/VoiceAssistants/Agents/Dog page/files/index.html').level,
+      w('~/VoiceAssistantsData/Agents/Dog page/files/index.html').level,
       SAFE,
       'also written from ~',
     );
@@ -1246,42 +1246,43 @@ console.log('safety loophole tests: passed');
   console.log('MCP safety tests: passed');
 }
 
-// Skills live in ~/VoiceAssistants/Skills: only save_skill and install_skill (screened, and asked) write there, never
+// Skills live in ~/VoiceAssistantsData/Skills: only save_skill and install_skill (screened, and asked) write there, never
 // write_file or a shell redirect, so a page can't plant one; the agents' folder beside it stays writable.
 {
   const H = '/Users/k';
-  assert.equal(checkWrite('~/VoiceAssistants/Skills/x/SKILL.md', H).level, BLOCK);
+  assert.equal(checkWrite('~/VoiceAssistantsData/Skills/x/SKILL.md', H).level, BLOCK);
   assert.equal(checkWrite('/Users/k/Jarvis/skills/x/notes.md', H).level, BLOCK, 'any case');
   assert.equal(
-    checkWrite('~/VoiceAssistants/Agents/a/files/x.md', H).level,
+    checkWrite('~/VoiceAssistantsData/Agents/a/files/x.md', H).level,
     SAFE,
     'agents still save their work',
   );
   assert.equal(
-    classifyCommand('echo hi > ~/VoiceAssistants/Skills/x/SKILL.md', H, { exists: () => false })
+    classifyCommand('echo hi > ~/VoiceAssistantsData/Skills/x/SKILL.md', H, { exists: () => false })
       .level,
     BLOCK,
   );
   assert.equal(
-    classifyCommand('cp a.md ~/VoiceAssistants/Skills/x/SKILL.md', H, { exists: () => false })
+    classifyCommand('cp a.md ~/VoiceAssistantsData/Skills/x/SKILL.md', H, { exists: () => false })
       .level,
     ASK,
     'a copy asks first',
   );
   assert.equal(
-    classifyCommand('cat ~/VoiceAssistants/Skills/pdf/SKILL.md', H, { exists: () => false }).level,
+    classifyCommand('cat ~/VoiceAssistantsData/Skills/pdf/SKILL.md', H, { exists: () => false })
+      .level,
     SAFE,
     'reading one is fine',
   );
   console.log('safety (skills folder) tests: passed');
 }
 
-// VoiceAssistants' own data (~/VoiceAssistants/Data: settings, memory, chats) is protected as ~/.gg was: readable, never written by a
+// VoiceAssistants' own data (~/VoiceAssistantsData/Data: settings, memory, chats) is protected as ~/.gg was: readable, never written by a
 // tool, and the Windows key store there is never read.
 {
   const H = '/Users/k',
     WH = 'C:\\Users\\ken';
-  assert.equal(checkWrite('~/VoiceAssistants/Data/settings.json', H).level, BLOCK);
+  assert.equal(checkWrite('~/VoiceAssistantsData/Data/settings.json', H).level, BLOCK);
   assert.equal(checkWrite('/Users/k/jarvis/data/memory.json', H).level, BLOCK, 'any case');
   assert.equal(
     checkWrite('C:\\Users\\ken\\Jarvis\\Data\\settings.json', WH).level,
@@ -1289,33 +1290,34 @@ console.log('safety loophole tests: passed');
     'on Windows too',
   );
   assert.equal(
-    classifyCommand('echo {} > ~/VoiceAssistants/Data/settings.json', H, { exists: () => false })
-      .level,
+    classifyCommand('echo {} > ~/VoiceAssistantsData/Data/settings.json', H, {
+      exists: () => false,
+    }).level,
     BLOCK,
   );
   assert.equal(
-    classifyCommand('rm -rf ~/VoiceAssistants/Data', H, { exists: () => true }).level,
+    classifyCommand('rm -rf ~/VoiceAssistantsData/Data', H, { exists: () => true }).level,
     ASK,
     'deleting asks first, as for ~/.gg',
   );
   assert.equal(
-    checkRead('~/VoiceAssistants/Data/secrets.json', H).level,
+    checkRead('~/VoiceAssistantsData/Data/secrets.json', H).level,
     BLOCK,
     'the Windows key store',
   );
   assert.equal(checkRead('C:\\Users\\ken\\Jarvis\\Data\\secrets.json', WH).level, BLOCK);
   assert.equal(
-    checkRead('~/VoiceAssistants/Data/logs/2026-11-18.log', H).level,
+    checkRead('~/VoiceAssistantsData/Data/logs/2026-11-18.log', H).level,
     SAFE,
     'reading its own logs is fine',
   );
   assert.equal(
-    checkWrite('~/VoiceAssistants/Database/x.md', H).level,
+    checkWrite('~/VoiceAssistantsData/Database/x.md', H).level,
     SAFE,
     'only the Data folder itself',
   );
   assert.equal(
-    checkWrite('~/VoiceAssistants/Agents/a/files/Data/x.md', H).level,
+    checkWrite('~/VoiceAssistantsData/Agents/a/files/Data/x.md', H).level,
     SAFE,
     'an agent folder named Data is theirs',
   );

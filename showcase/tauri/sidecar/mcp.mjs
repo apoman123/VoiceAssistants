@@ -1,5 +1,5 @@
 // MCP connections: other apps and services VoiceAssistants can use through their MCP servers (a remote address, or a
-// program on this computer). The list is ~/VoiceAssistants/Data/mcp.json in the Claude-compatible { mcpServers } shape; keys
+// program on this computer). The list is ~/VoiceAssistantsData/Data/mcp.json in the Claude-compatible { mcpServers } shape; keys
 // and tokens in env or headers live in the secret store (secrets.mjs), never in the file. The client is gg's
 // (@kenkaiiii/ggcoder/mcp), which also screens tool descriptions (McpToolGuard) and handles OAuth sign-in.
 // Every call still goes through safety.mjs (checkMcpServer to add, checkMcpCall to use) in tools.mjs.

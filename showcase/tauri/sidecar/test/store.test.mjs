@@ -421,11 +421,14 @@ console.log('store tests: all passed');
     env: { ...process.env, VOICEASSISTANTS_DATA_DIR: dir },
   });
   assert.equal(r.status, 0, String(r.stderr));
-  const saved = fsx.readdirSync(path2.join(dir, 'VoiceAssistants', 'Data', 'sessions'));
+  const saved = fsx.readdirSync(path2.join(dir, 'VoiceAssistantsData', 'Data', 'sessions'));
   assert.equal(saved.length, 1, 'session saved before exit');
   assert.equal(
     JSON.parse(
-      fsx.readFileSync(path2.join(dir, 'VoiceAssistants', 'Data', 'sessions', saved[0]), 'utf8'),
+      fsx.readFileSync(
+        path2.join(dir, 'VoiceAssistantsData', 'Data', 'sessions', saved[0]),
+        'utf8',
+      ),
     ).messages.length,
     4000,
   );

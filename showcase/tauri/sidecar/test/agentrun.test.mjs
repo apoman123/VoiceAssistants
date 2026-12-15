@@ -93,7 +93,7 @@ assert.deepEqual(
 );
 assert.equal(
   a.dir,
-  path.join(tmp, 'data', 'VoiceAssistants', 'Agents', a.folder),
+  path.join(tmp, 'data', 'VoiceAssistantsData', 'Agents', a.folder),
   'its folder is under VOICEASSISTANTS_DATA_DIR',
 );
 // What the model was given: its brief, only its tools, a prompt about its folder.

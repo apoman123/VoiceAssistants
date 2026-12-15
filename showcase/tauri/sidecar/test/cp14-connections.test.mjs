@@ -370,7 +370,7 @@ function startSidekick(home) {
 
   // Computer control: "Allow File Edits & Commands" from the menu is saved, and the hands helper runs only with it on.
   sk.send({ type: 'set_actions', on: true });
-  const cfgPath = path.join(home, 'data', 'VoiceAssistants', 'Data', 'settings.json');
+  const cfgPath = path.join(home, 'data', 'VoiceAssistantsData', 'Data', 'settings.json');
   for (
     let i = 0;
     i < 100 &&

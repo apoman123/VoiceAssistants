@@ -551,7 +551,7 @@ export function createTools({
   jobs = null,
   skills = null,
 }) {
-  // Relative paths (and run_command) start in workdir: ~/VoiceAssistants for the chat, its own folder for an agent.
+  // Relative paths (and run_command) start in workdir: ~/VoiceAssistantsData for the chat, its own folder for an agent.
   // fileDir: where the file tools' relative paths and run_command start instead, when set (the chat's second brain,
   // secondbrain.mjs), so `grep x _context/…` finds the same notes read_file does. Its read-only folders still hold.
   // readOnly: folders write_file and run_command never change (the second brain's _raw, safety.mjs).

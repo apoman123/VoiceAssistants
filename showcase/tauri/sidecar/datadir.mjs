@@ -1,11 +1,13 @@
-// Where VoiceAssistants keeps everything: one visible folder, ~/VoiceAssistants, with Agents/, Skills/ and Data/ (settings, memory,
+// Where VoiceAssistants keeps everything: one visible folder, ~/VoiceAssistantsData, with Agents/, Skills/ and Data/ (settings, memory,
 // chats, logs, usage, jobs, MCP servers, sync state, catalogs). Sign-in stays in ~/.gg/auth.json (shared with GG Coder).
 // Data used to live in ~/.gg/sidekick and ~/.gg/sidekick.json. The first run after the update copies it across,
 // checks the copy and only then switches; the old copy is never deleted, and if anything fails this run keeps using it.
 // VOICEASSISTANTS_DATA_DIR (tests and benchmarks) stands in for the home folder, so they exercise the same migration.
+// The folder is VoiceAssistantsData, not VoiceAssistants: ~/VoiceAssistants is where the source repo lives for anyone
+// developing the app, so using it as the data root made the app write a Data/ folder into the checkout and skip this migration.
 // Before the renames the folder was ~/Jarvis, and ~/Roamies before that: the first run after the update renames it to
-// ~/VoiceAssistants (only when there's no ~/VoiceAssistants yet); if that rename fails, this run keeps using the old
-// folder and the next one tries again.
+// ~/VoiceAssistantsData (only when there's no ~/VoiceAssistantsData yet); if that rename fails, this run keeps using the
+// old folder and the next one tries again.
 import {
   chmodSync,
   closeSync,
@@ -32,8 +34,8 @@ const TMP = /^\.Data-(\d+)\.tmp$/;
 /** The folder data lives under: VOICEASSISTANTS_DATA_DIR (or the older JARVIS_DATA_DIR), else the home folder. */
 export const baseDir = (env = process.env) =>
   env.VOICEASSISTANTS_DATA_DIR || env.JARVIS_DATA_DIR || os.homedir();
-// The folder in use: ~/VoiceAssistants (or an old ~/Jarvis / ~/Roamies while it can't be renamed; see moveOldRoot).
-/** The data root in use: ~/VoiceAssistants, or the old folder until it can be renamed. */
+// The folder in use: ~/VoiceAssistantsData (or an old ~/Jarvis / ~/Roamies while it can't be renamed; see moveOldRoot).
+/** The data root in use: ~/VoiceAssistantsData, or the old folder until it can be renamed. */
 export const voiceassistantsDir = (env = process.env) => dataPaths(env).root;
 
 // The old layout: ~/.gg/sidekick and ~/.gg/sidekick.json, or <VOICEASSISTANTS_DATA_DIR>/sidekick(.json) in tests.
@@ -45,7 +47,7 @@ export const oldBase = (env = process.env) =>
 export const OLD_ROOT_NAMES = ['Jarvis', 'Roamies'];
 
 /**
- * Renames an old data folder (<base>/Jarvis, or <base>/Roamies before that) to <base>/VoiceAssistants once, when the
+ * Renames an old data folder (<base>/Jarvis, or <base>/Roamies before that) to <base>/VoiceAssistantsData once, when the
  * old one is there and the new one isn't. Returns the root to use this run: the new one, or the old one if the rename
  * failed (or `agent`, which never moves anything, finds only the old one).
  */
@@ -53,7 +55,7 @@ export function moveOldRoot(
   base,
   { agent = false, log = (m) => console.error(`[datadir] ${m}`) } = {},
 ) {
-  const root = path.join(base, 'VoiceAssistants');
+  const root = path.join(base, 'VoiceAssistantsData');
   if (existsSync(root)) return root;
   const oldRoot = OLD_ROOT_NAMES.map((n) => path.join(base, n)).find(isDir);
   if (!oldRoot) return root;
@@ -68,9 +70,9 @@ export function moveOldRoot(
   }
 }
 
-/** Every path, new and old: `base` holds VoiceAssistants/, `old` holds the old sidekick/ and sidekick.json. `root`,
- *  when given, is the folder to use instead of <base>/VoiceAssistants (an old ~/Jarvis or ~/Roamies, while it can't be renamed). */
-export function layout(base, old, root = path.join(base, 'VoiceAssistants')) {
+/** Every path, new and old: `base` holds VoiceAssistantsData/, `old` holds the old sidekick/ and sidekick.json. `root`,
+ *  when given, is the folder to use instead of <base>/VoiceAssistantsData (an old ~/Jarvis or ~/Roamies, while it can't be renamed). */
+export function layout(base, old, root = path.join(base, 'VoiceAssistantsData')) {
   return {
     root,
     dir: path.join(root, 'Data'),
@@ -160,7 +162,7 @@ function verify(files, tmp) {
 }
 
 /**
- * Moves old data into VoiceAssistants/Data once: copy to a temporary folder, check it, rename it into place in one step.
+ * Moves old data into VoiceAssistantsData/Data once: copy to a temporary folder, check it, rename it into place in one step.
  * Returns the paths to use this run; `legacy` means the copy failed and the old location is still in use.
  * `agent` (a background agent's process) never migrates, it follows whatever the main process left.
  * `afterCopy(tmp)` is for tests.

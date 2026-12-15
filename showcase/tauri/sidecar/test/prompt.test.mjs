@@ -426,7 +426,7 @@ console.log('prompt (live handoff) tests: passed');
 console.log('prompt (own code) tests: passed');
 
 // "Fill this in from what you know about me" (Eric's sponsor doc in a Live call): it took screenshots, ran grep with
-// paths relative to ~/VoiceAssistants and never typed. One rule for Classic and Live: list the blank fields, answer each from
+// paths relative to ~/VoiceAssistantsData and never typed. One rule for Classic and Live: list the blank fields, answer each from
 // memory then the second brain with the file tools, fill each yourself and check it, ask only for what's missing.
 assert.match(
   side,

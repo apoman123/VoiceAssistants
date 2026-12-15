@@ -324,7 +324,7 @@ console.log('skills ok');
 }
 assert.equal(
   K.SKILLS_DIR,
-  path.join(TMP, 'VoiceAssistants', 'Skills'),
-  'skills sit in the visible VoiceAssistants folder, beside Agents',
+  path.join(TMP, 'VoiceAssistantsData', 'Skills'),
+  'skills sit in the visible VoiceAssistantsData folder, beside Agents',
 );
 console.log('skills folder tests: passed');

@@ -1,4 +1,4 @@
-// Moving data from ~/.gg/sidekick into ~/VoiceAssistants/Data: a fresh install, a full move, running twice, a failed copy
+// Moving data from ~/.gg/sidekick into ~/VoiceAssistantsData/Data: a fresh install, a full move, running twice, a failed copy
 // falling back to the old place, leftover temporary folders, the speech model, MOVED.txt and settings.json.
 // Every case uses its own temp folders. Run: npm test
 import assert from 'node:assert/strict';
@@ -14,10 +14,10 @@ const { migrateData, moveOldRoot, dataPaths, DATA_DIR, CONFIG_PATH, VOICEASSISTA
 
 assert.equal(
   VOICEASSISTANTS_DIR,
-  path.join(TMP, 'import', 'VoiceAssistants'),
+  path.join(TMP, 'import', 'VoiceAssistantsData'),
   'VOICEASSISTANTS_DATA_DIR stands in for the home folder',
 );
-assert.equal(DATA_DIR, path.join(TMP, 'import', 'VoiceAssistants', 'Data'));
+assert.equal(DATA_DIR, path.join(TMP, 'import', 'VoiceAssistantsData', 'Data'));
 assert.equal(CONFIG_PATH, path.join(DATA_DIR, 'settings.json'));
 
 let n = 0;
@@ -64,10 +64,10 @@ const full = {
   const p = t.run();
   assert.deepEqual(
     [p.dir, p.legacy, p.migrated],
-    [path.join(t.home, 'VoiceAssistants', 'Data'), false, false],
+    [path.join(t.home, 'VoiceAssistantsData', 'Data'), false, false],
   );
   assert.ok(
-    !fs.existsSync(path.join(t.home, 'VoiceAssistants')),
+    !fs.existsSync(path.join(t.home, 'VoiceAssistantsData')),
     'nothing is created until something is saved',
   );
 }
@@ -118,7 +118,7 @@ const full = {
   assert.ok(moved.includes(D));
   assert.match(moved, /You can delete them/);
   assert.deepEqual(
-    fs.readdirSync(path.join(t.home, 'VoiceAssistants')),
+    fs.readdirSync(path.join(t.home, 'VoiceAssistantsData')),
     ['Data'],
     'no temporary folder left',
   );
@@ -165,7 +165,7 @@ const full = {
   assert.equal(p.dir, path.join(t.old, 'sidekick'));
   assert.equal(p.config, path.join(t.old, 'sidekick.json'));
   assert.deepEqual(
-    fs.readdirSync(path.join(t.home, 'VoiceAssistants')),
+    fs.readdirSync(path.join(t.home, 'VoiceAssistantsData')),
     [],
     'the temporary folder is removed and Data/ never appears',
   );
@@ -196,8 +196,8 @@ const full = {
 // Temporary folders left by a crash are cleared first; a live process's is left alone.
 {
   const t = setup(full);
-  const dead = path.join(t.home, 'VoiceAssistants', '.Data-999999999.tmp'),
-    live = path.join(t.home, 'VoiceAssistants', `.Data-${process.ppid}.tmp`);
+  const dead = path.join(t.home, 'VoiceAssistantsData', '.Data-999999999.tmp'),
+    live = path.join(t.home, 'VoiceAssistantsData', `.Data-${process.ppid}.tmp`);
   fs.mkdirSync(path.join(dead, 'sessions'), { recursive: true });
   fs.writeFileSync(path.join(dead, 'memory.json'), 'half');
   fs.mkdirSync(live, { recursive: true });
@@ -211,25 +211,25 @@ const full = {
   const t = setup(full);
   const p = t.run({ agent: true });
   assert.equal(p.legacy, true);
-  assert.ok(!fs.existsSync(path.join(t.home, 'VoiceAssistants')));
+  assert.ok(!fs.existsSync(path.join(t.home, 'VoiceAssistantsData')));
   t.run();
   assert.equal(t.run({ agent: true }).legacy, false, 'and the new place once it exists');
 }
 
-// dataPaths resolves once per folder, migrating VOICEASSISTANTS_DATA_DIR's old layout (sidekick/ beside VoiceAssistants/).
+// dataPaths resolves once per folder, migrating VOICEASSISTANTS_DATA_DIR's old layout (sidekick/ beside VoiceAssistantsData/).
 {
   const base = path.join(TMP, 'env');
   fs.mkdirSync(path.join(base, 'sidekick'), { recursive: true });
   fs.writeFileSync(path.join(base, 'sidekick', 'memory.json'), memory);
   fs.writeFileSync(path.join(base, 'sidekick.json'), settings);
   const p = dataPaths({ VOICEASSISTANTS_DATA_DIR: base });
-  assert.equal(p.dir, path.join(base, 'VoiceAssistants', 'Data'));
+  assert.equal(p.dir, path.join(base, 'VoiceAssistantsData', 'Data'));
   assert.ok(p.migrated);
   assert.equal(fs.readFileSync(path.join(p.dir, 'settings.json'), 'utf8'), settings);
   assert.equal(dataPaths({ VOICEASSISTANTS_DATA_DIR: base }), p, 'resolved once');
 }
-// Before the renames the folder was ~/Jarvis (and ~/Roamies before that): it becomes ~/VoiceAssistants, whole, once;
-// never over an existing ~/VoiceAssistants.
+// Before the renames the folder was ~/Jarvis (and ~/Roamies before that): it becomes ~/VoiceAssistantsData, whole, once;
+// never over an existing ~/VoiceAssistantsData.
 {
   const t = setup();
   const oldRoot = path.join(t.home, 'Jarvis');
@@ -237,7 +237,7 @@ const full = {
   fs.mkdirSync(path.join(oldRoot, 'Agents', 'site'), { recursive: true });
   fs.writeFileSync(path.join(oldRoot, 'Data', 'settings.json'), settings);
   const p = t.run();
-  assert.equal(p.root, path.join(t.home, 'VoiceAssistants'));
+  assert.equal(p.root, path.join(t.home, 'VoiceAssistantsData'));
   assert.equal(
     fs.readFileSync(path.join(p.dir, 'settings.json'), 'utf8'),
     settings,
@@ -245,24 +245,24 @@ const full = {
   );
   assert.ok(fs.existsSync(path.join(p.root, 'Agents', 'site')), "and the agents' folders");
   assert.ok(!fs.existsSync(oldRoot), 'the old folder is gone (renamed, not copied)');
-  assert.ok(t.logs.some((m) => /moved .*Jarvis to .*VoiceAssistants/.test(m)));
+  assert.ok(t.logs.some((m) => /moved .*Jarvis to .*VoiceAssistantsData/.test(m)));
   assert.equal(t.run().root, p.root, 'running again changes nothing');
 }
 {
-  // The name before that, ~/Roamies, becomes ~/VoiceAssistants the same way.
+  // The name before that, ~/Roamies, becomes ~/VoiceAssistantsData the same way.
   const t = setup();
   fs.mkdirSync(path.join(t.home, 'Roamies', 'Data'), { recursive: true });
-  assert.equal(moveOldRoot(t.home, { log: () => {} }), path.join(t.home, 'VoiceAssistants'));
+  assert.equal(moveOldRoot(t.home, { log: () => {} }), path.join(t.home, 'VoiceAssistantsData'));
   assert.ok(!fs.existsSync(path.join(t.home, 'Roamies')));
 }
 {
   const t = setup();
   fs.mkdirSync(path.join(t.home, 'Jarvis', 'Data'), { recursive: true });
-  fs.mkdirSync(path.join(t.home, 'VoiceAssistants', 'Data'), { recursive: true });
+  fs.mkdirSync(path.join(t.home, 'VoiceAssistantsData', 'Data'), { recursive: true });
   assert.equal(
     moveOldRoot(t.home, { log: () => {} }),
-    path.join(t.home, 'VoiceAssistants'),
-    'an existing ~/VoiceAssistants wins',
+    path.join(t.home, 'VoiceAssistantsData'),
+    'an existing ~/VoiceAssistantsData wins',
   );
   assert.ok(fs.existsSync(path.join(t.home, 'Jarvis')), 'and the old one is left alone');
 }
@@ -276,7 +276,7 @@ const full = {
   );
   assert.equal(
     moveOldRoot(path.join(t.home, 'nowhere'), { log: () => {} }),
-    path.join(t.home, 'nowhere', 'VoiceAssistants'),
+    path.join(t.home, 'nowhere', 'VoiceAssistantsData'),
     'no old folder: the new place',
   );
 }
@@ -285,6 +285,6 @@ const full = {
   const base = path.join(TMP, 'legacy-env');
   fs.mkdirSync(base, { recursive: true });
   const p = dataPaths({ JARVIS_DATA_DIR: base });
-  assert.equal(p.root, path.join(base, 'VoiceAssistants'));
+  assert.equal(p.root, path.join(base, 'VoiceAssistantsData'));
 }
 console.log('datadir tests: passed');

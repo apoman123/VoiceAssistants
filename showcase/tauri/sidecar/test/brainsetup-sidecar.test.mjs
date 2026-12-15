@@ -67,7 +67,7 @@ function start(home) {
     send,
     config: () =>
       JSON.parse(
-        fs.readFileSync(path.join(data, 'VoiceAssistants', 'Data', 'settings.json'), 'utf8'),
+        fs.readFileSync(path.join(data, 'VoiceAssistantsData', 'Data', 'settings.json'), 'utf8'),
       ),
     async hello() {
       const from = out.length;
@@ -257,7 +257,7 @@ try {
       wiki = path.join(home, 'Documents', 'Wiki'),
       other = path.join(home, 'Other');
     for (const d of [notes, wiki, other]) fs.mkdirSync(d, { recursive: true });
-    const settings = path.join(home, 'data', 'VoiceAssistants', 'Data', 'settings.json');
+    const settings = path.join(home, 'data', 'VoiceAssistantsData', 'Data', 'settings.json');
     fs.mkdirSync(path.dirname(settings), { recursive: true });
     const layout = { root: notes, raw: '', context: wiki, research: '', projects: '', agents: '' };
     fs.writeFileSync(settings, JSON.stringify({ onboarded: true, secondBrain: layout }));

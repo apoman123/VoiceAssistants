@@ -82,7 +82,9 @@ function start() {
 }
 const isState = (m) => m.type === 'onboard' && m.msg?.kind === 'state';
 const config = () =>
-  JSON.parse(fs.readFileSync(path.join(data, 'VoiceAssistants', 'Data', 'settings.json'), 'utf8'));
+  JSON.parse(
+    fs.readFileSync(path.join(data, 'VoiceAssistantsData', 'Data', 'settings.json'), 'utf8'),
+  );
 const settle = (ms = 300) => new Promise((r) => setTimeout(r, ms));
 // Polls settings.json until `pred` holds (saves can be debounced; a fixed sleep is flaky on a slow CI runner).
 async function saved(pred, what) {
@@ -93,7 +95,7 @@ async function saved(pred, what) {
     await settle(50);
   }
   assert.fail(
-    `${what}: settings.json is ${fs.existsSync(path.join(data, 'VoiceAssistants', 'Data', 'settings.json')) ? JSON.stringify(config()) : 'missing'}`,
+    `${what}: settings.json is ${fs.existsSync(path.join(data, 'VoiceAssistantsData', 'Data', 'settings.json')) ? JSON.stringify(config()) : 'missing'}`,
   );
 }
 async function hello(s) {
@@ -261,7 +263,7 @@ try {
       'CP-12: a malformed key gets a fix-it message',
     );
     await settle();
-    const secretsFile = path.join(data, 'VoiceAssistants', 'Data', 'test-secrets.json');
+    const secretsFile = path.join(data, 'VoiceAssistantsData', 'Data', 'test-secrets.json');
     assert.ok(
       !fs.existsSync(secretsFile) || !fs.readFileSync(secretsFile, 'utf8').includes(BAD),
       'CP-12: a refused key is not stored',
