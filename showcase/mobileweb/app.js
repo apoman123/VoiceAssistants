@@ -202,7 +202,6 @@ function retryView(view) {
 
 /** Header title per view. */
 const VIEW_TITLES = {
-  providers: 'Agents',
   sessions: 'Sessions',
   profiles: 'Profiles',
   cron: 'Cron',
@@ -918,12 +917,10 @@ async function loadChatProfiles() {
  */
 async function renderChat() {
   const key = 'chat:new';
-  // The detection load shares the Agents view's cache; the app is the Hermes agent's interface.
-  const detection = await loadProviders();
-  const activeLabel =
-    (detection.data ?? []).find((p) => p.id === state.activeProvider)?.label ??
-    'Hermes Agent';
-  const profiles = state.activeProvider === 'hermes' ? await loadChatProfiles() : [];
+  // The app is the Hermes agent's interface, so the composer targets Hermes directly — no
+  // provider detection gates the chat (a slow /api/agents/providers call must not hang it).
+  const activeLabel = 'Hermes Agent';
+  const profiles = await loadChatProfiles();
   const cache =
     state.sessionCache?.key === key && state.sessionCache?.phase === 'ready'
       ? state.sessionCache.body
@@ -1582,7 +1579,6 @@ function backButton(href) {
 
 /** View name → async renderer. */
 const RENDERERS = {
-  providers: renderProviders,
   sessions: renderSessions,
   profiles: renderProfiles,
   cron: renderCron,
