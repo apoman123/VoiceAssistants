@@ -2507,6 +2507,32 @@
    */
   function cloneVoiceRow() {
     const st = ui.cloneState;
+    // While a clone runs or has finished, show the outcome instead of the picker: re-rendering
+    // after a sample is chosen would otherwise hand back an empty file input ("No file selected"),
+    // which reads as if the choice never took.
+    if (st) {
+      const done = st.state === 'trained' || st.state === 'failed';
+      return el(
+        'div',
+        {},
+        el('p', { className: 'sub', textContent: 'Clone a voice' }),
+        el('p', {
+          className: 'sub',
+          textContent:
+            st.state === 'cloning'
+              ? 'Cloning your voice from the sample…'
+              : st.state === 'trained'
+                ? "Cloned — I'll speak my replies in that voice. Choose Fish Audio as the voice provider to hear it."
+                : st.detail || 'The clone failed.',
+        }),
+        done
+          ? link(st.state === 'trained' ? 'Clone another voice' : 'Try again', () => {
+              ui.cloneState = null;
+              render();
+            })
+          : null,
+      );
+    }
     const input = el('input', {
       type: 'file',
       accept: 'audio/*,.wav,.mp3,.m4a,.opus',
@@ -2528,7 +2554,11 @@
               title: 'Jarvis voice',
             });
           };
-          reader.onerror = () => note('That audio sample could not be read.', true);
+          reader.onerror = () => {
+            ui.cloneState = null;
+            note('That audio sample could not be read.', true);
+            render();
+          };
           reader.readAsDataURL(file);
         },
       },
@@ -2543,17 +2573,6 @@
           'Upload a clear 10–60 second sample of the voice you want me to speak in. I clone it with Fish Audio and use it for spoken replies. Needs a Fish Audio key.',
       }),
       input,
-      st
-        ? el('p', {
-            className: 'sub',
-            textContent:
-              st.state === 'cloning'
-                ? 'Cloning your voice…'
-                : st.state === 'trained'
-                  ? "Cloned — I'll speak my replies in that voice. Choose Fish Audio as the voice provider to hear it."
-                  : st.detail || 'The clone failed.',
-          })
-        : null,
     );
   }
 
