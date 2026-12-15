@@ -10,10 +10,10 @@ import os from 'node:os';
 import path from 'node:path';
 
 const HERMES_TIMEOUT_MS = 20_000;
-/** Chat guardrails: --run-budget hard-caps one agent run; the process timeout adds a margin. */
+/** Chat guardrails: --max-turns caps the turn count; runBudget caps the run as the process
+ *  timeout (the hermes gateway rejects a --run-budget flag). */
 export const CHAT_RUN_BUDGET_S = 300;
 export const CHAT_MAX_TURNS = 20;
-const CHAT_TIMEOUT_MS = (CHAT_RUN_BUDGET_S + 60) * 1000;
 /**
  * The execution-context instruction prepended to every phone-mode message. Single source both
  * consoles share: it tells the agent how to hand code to the phone (`phone-run` fenced blocks)
@@ -603,13 +603,13 @@ export async function chatSend({
     ...(sessionId ? ['--resume', sessionId] : ['--source', 'cli']),
     '--max-turns',
     String(maxTurns),
-    '--run-budget',
-    String(runBudget),
+    // No --run-budget: the hermes gateway rejects it; runBudget now caps the run as the
+    // process timeout below instead.
   ];
   const out = await run(args, {
     env,
     input: execMode === 'phone' ? `${PHONE_EXEC_INSTRUCTION}\n\n${text}` : text,
-    timeout: CHAT_TIMEOUT_MS,
+    timeout: (runBudget + 60) * 1000,
     mergeStderr: true, // the session_id marker rides on stderr in quiet mode
   });
   return parseChatOutput(out);

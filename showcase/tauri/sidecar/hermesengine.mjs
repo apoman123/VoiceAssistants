@@ -221,8 +221,8 @@ export async function chatStream({
     ...(sessionId ? ['--resume', sessionId] : ['--source', 'cli']),
     '--max-turns',
     String(maxTurns),
-    '--run-budget',
-    String(runBudget),
+    // No --run-budget: the hermes gateway rejects it ("Unsupported gateway CLI options");
+    // runBudget is enforced below as a process-kill timeout instead.
   ];
   const input = execMode === 'phone' ? `${PHONE_EXEC_INSTRUCTION}\n\n${text}` : text;
   let child;
@@ -235,6 +235,18 @@ export async function chatStream({
   } catch (e) {
     throw new HermesCliError('hermes_failed', `Hermes could not start: ${e?.message ?? e}`);
   }
+  // The gateway will not cap the run for us (--run-budget is rejected there), so enforce the
+  // budget here: kill the child if it outlives the budget plus a margin.
+  const killer = setTimeout(
+    () => {
+      try {
+        child.kill();
+      } catch {
+        /* the child already exited */
+      }
+    },
+    (runBudget + 60) * 1000,
+  );
   child.stdin.on('error', () => {}); // the child may exit before the query is flushed
   child.stdin.end(input);
   let stderr = '';
@@ -278,7 +290,12 @@ export async function chatStream({
   } catch (e) {
     failure = failure ?? `Hermes stopped answering: ${e?.message ?? e}`;
   }
-  const code = await new Promise((resolve) => child.on('close', resolve));
+  const code = await new Promise((resolve) =>
+    child.on('close', (closeCode) => {
+      clearTimeout(killer);
+      resolve(closeCode);
+    }),
+  );
   if (!done && !failure)
     failure =
       code === 0

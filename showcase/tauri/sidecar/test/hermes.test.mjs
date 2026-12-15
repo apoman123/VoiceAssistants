@@ -520,8 +520,6 @@ const fakeRun = (output) => {
     'cli',
     '--max-turns',
     '20',
-    '--run-budget',
-    '300',
   ]);
   assert.equal(seen[0].opts.input, 'hello "quoted" $text', 'the text rides on stdin');
   assert.equal(
@@ -564,8 +562,6 @@ const fakeRun = (output) => {
       'cli',
       '--max-turns',
       '20',
-      '--run-budget',
-      '300',
     ],
     'phone mode does not change the CLI shape',
   );
@@ -585,7 +581,7 @@ const fakeRun = (output) => {
   await chatSend({ sessionId: 'local-x', text: 'again', runBudget: 60, maxTurns: 5, run });
   assert.ok(seen[0].includes('--resume') && seen[0].includes('local-x'));
   assert.ok(!seen[0].includes('--source'), 'a resumed run does not restamp the source');
-  assert.ok(seen[0].includes('60') && seen[0].includes('5'), 'guardrail overrides reach the CLI');
+  assert.ok(seen[0].includes('5'), 'the max-turns override reaches the CLI');
 }
 {
   // A failing CLI run rejects with the typed error like every other call.
