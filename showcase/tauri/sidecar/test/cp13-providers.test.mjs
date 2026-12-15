@@ -118,7 +118,10 @@ const callbacks = (log) => ({
   const ac = new AbortController();
   const p = signInWithClaudeCode(auth, callbacks([]), claudeOpts(ac.signal));
   setTimeout(() => ac.abort(), 100);
-  await assert.rejects(p, /cancelled/i);
+  // The abort surfaces as either gg-core's "cancelled" error or Node's raw
+  // AbortError ("The operation was aborted"); errors.mjs E11 treats both as a
+  // sign-in cancellation, so match either.
+  await assert.rejects(p, /cancel|abort/i);
   assert.equal(await auth.hasClaudeCodeLogin(), false);
 }
 
