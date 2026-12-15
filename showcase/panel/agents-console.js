@@ -806,6 +806,10 @@ window.AgentsConsole = (() => {
       chat.speakNote ? el('p', { class: 'hz-note', text: chat.speakNote }) : null,
     );
 
+  // The live reply bubble's text container, captured on render so streaming chunks can update it
+  // in place; a full pane rebuild per chunk is what made streaming jank.
+  let streamNode = null;
+
   /**
    * The turn in flight: the user's message as it was sent and the agent's reply as it streams in,
    * drawn as transcript bubbles so a conversation reads live instead of appearing whole at once.
@@ -822,14 +826,17 @@ window.AgentsConsole = (() => {
           el('div', { class: 'hz-bubble-text md-body' }, ...renderMarkdown(chat.pendingText)),
         ),
       );
-    if (chat.streaming)
-      parts.push(
-        el(
-          'div',
-          { class: 'hz-bubble hz-bubble-assistant hz-bubble-streaming' },
-          el('div', { class: 'hz-bubble-text md-body' }, ...renderMarkdown(chat.streaming)),
-        ),
+    if (chat.streaming) {
+      const body = el(
+        'div',
+        { class: 'hz-bubble-text md-body' },
+        ...renderMarkdown(chat.streaming),
       );
+      streamNode = body;
+      parts.push(el('div', { class: 'hz-bubble hz-bubble-assistant hz-bubble-streaming' }, body));
+    } else {
+      streamNode = null;
+    }
     return parts;
   };
 
@@ -1436,7 +1443,10 @@ window.AgentsConsole = (() => {
       // (reply + session id) arrives as a separate, non-streaming message.
       if (m.streaming) {
         chat.streaming += m.delta ?? '';
-        renderPane();
+        // Grow the live bubble in place. A full pane rebuild per chunk is what made streaming
+        // jank; only the first chunk (before the bubble is on screen) pays for one full render.
+        if (streamNode) streamNode.replaceChildren(...renderMarkdown(chat.streaming));
+        else renderPane();
         return;
       }
       // A chat answer is an event, not a cached view: fold it into the open transcript, open the
