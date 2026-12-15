@@ -229,20 +229,20 @@ Notation: `[ ]` = task. Each phase ends with its tests + a green CI run + push (
 Goal: prove a Tauri 2 Mobile project builds to an installable `.apk` (and `.ipa` via CI)
 before any parity work.
 
-- [ ] **0.1** Create `showcase/mobile-tauri/` Tauri v2 project:
+- [x] **0.1** Create `showcase/mobile-tauri/` Tauri v2 project:
   - `src-tauri/Cargo.toml` (tauri v2, mobile-capable; no desktop-only crates),
     `src-tauri/build.rs`, `src-tauri/src/lib.rs` + `src-tauri/src/main.rs` (default shell),
     `src-tauri/tauri.conf.json` (identifier `com.hermes.mobile`,
     `build.frontendDist` → `../../mobileweb`, productName "Hermes").
   - `src-tauri/capabilities/` default capability (core:default).
   - Rationale: separate crate (D1); frontend reuses mobileweb (D2).
-- [ ] **0.2** Run `cargo tauri android init --ci` in `showcase/mobile-tauri/` → generates
+- [x] **0.2** Run `cargo tauri android init --ci` in `showcase/mobile-tauri/` → generates
   `src-tauri/gen/android/`. Verify generation succeeds on Windows (no SDK needed to init).
   - Verify: `ls showcase/mobile-tauri/src-tauri/gen/android` shows the Gradle project.
-- [ ] **0.3** Add `.github/workflows/mobile-android.yml` (skeleton build, §6). Push.
+- [x] **0.3** Add `.github/workflows/mobile-android.yml` (skeleton build, §6). Push.
   - Verify: CI green; `.apk` artifact produced. (First run also validates the runner's
     Android SDK + rustup target setup.)
-- [ ] **0.4** Add `.github/workflows/mobile-ios.yml` (skeleton build, §6). Push.
+- [x] **0.4** Add `.github/workflows/mobile-ios.yml` (skeleton build, §6). Push.
   - Verify: macOS CI green; `.ipa` artifact produced. (This is the first real signal on
     whether the iOS build + export path works for SideStore — see Phase 9.)
 - [ ] **0.5** Voice feasibility probe (C5): in the built Android app (or an emulator via
@@ -256,15 +256,15 @@ before any parity work.
 
 Goal: the native app can find, authenticate to, and load data from the desktop.
 
-- [ ] **1.1** `mobileweb/lib/api.js`: make the base URL configurable —
+- [x] **1.1** `mobileweb/lib/api.js`: make the base URL configurable —
   `createApi({ base })` already supports it; add storage-backed desktop-URL resolution
   (native: absolute `http://host:port/api`; LAN web: same-origin). Keep token handling.
-- [ ] **1.2** Add a **Connect screen** to `mobileweb/` (new view, e.g. `renderConnect()`):
+- [x] **1.2** Add a **Connect screen** to `mobileweb/` (new view, e.g. `renderConnect()`):
   fields for desktop URL + pairing token, or a QR scan (desktop already shows a pairing
   QR — confirm it encodes URL+token). On success persist + `GET /api/status` to validate.
-- [ ] **1.3** Typed connection errors (desktop unreachable / bad token / wrong shape) with
+- [x] **1.3** Typed connection errors (desktop unreachable / bad token / wrong shape) with
   Retry — never an endless spinner (same rule as the desktop console).
-- [ ] **1.4** Tests: unit (`api.js` base/token), integration (pairing against a real LAN
+- [x] **1.4** Tests: unit (`api.js` base/token), integration (pairing against a real LAN
   server with fake hermes), system (browser connect flow). ~100% on new code.
 - **Phase 1 verify:** the CI `.apk` pairs to the desktop and shows live data. **CI green +
   pushed.**
@@ -274,96 +274,96 @@ Goal: the native app can find, authenticate to, and load data from the desktop.
 Goal: every desktop page's data is reachable over the LAN API. Each endpoint: handler in
 `sidecar/lan.mjs` + client method in `mobileweb/lib/api.js` + unit + integration tests.
 
-- [ ] **2.1 Home:** `GET /api/hermes/home` → `{ found, version, gateway:{running,pid,
+- [x] **2.1 Home:** `GET /api/hermes/home` → `{ found, version, gateway:{running,pid,
   heartbeat}, recent:[{id,title,profile,lastActive}] }` (reuse the sidekick's
   `refreshHomeHermes` data shape; fake-hermes in tests).
-- [ ] **2.2 Memory:** `GET /api/memory/facts`, `GET /api/memory/commitments` (app memory —
+- [x] **2.2 Memory:** `GET /api/memory/facts`, `GET /api/memory/commitments` (app memory —
   wire to the sidekick's fact/commitment store), `GET /api/hermes/memory?profile=<p>` →
   the profile's `MEMORY.md` text (via `profileInfo`/hermes, like the desktop
   `hermemem` route).
-- [ ] **2.3 Model:** `GET /api/model/catalog` (models from `model_catalog.json` via
+- [x] **2.3 Model:** `GET /api/model/catalog` (models from `model_catalog.json` via
   `backendModels`), `GET /api/backend` → current `{provider,model,profile,auto}`,
   `POST /api/backend/profile` `{profile}` (set `hermesProfile`), `POST
   /api/backend/model` `{model}` (set `agentBackend.model`). Writes validated + typed.
-- [ ] **2.4 Abilities:** `GET /api/agents/hermes/connectors`,
+- [x] **2.4 Abilities:** `GET /api/agents/hermes/connectors`,
   `GET /api/agents/hermes/mcps` (extend `AGENT_ROUTE_RE` views; skills already exists via
   `/api/agents/hermes/skills`). Backed by `agenthermes.mjs` `connectors`/`mcps`.
-- [ ] **2.5 Settings:** `GET /api/config` (safe subset: sound, voice, tts, speechLang,
+- [x] **2.5 Settings:** `GET /api/config` (safe subset: sound, voice, tts, speechLang,
   appearance/look/size, listening/autoListen/listenEvery/listenSecs, lite, etc.),
   `POST /api/config` (apply a whitelisted subset; reject unknown keys).
-- [ ] **2.6 Whatsnew:** `GET /api/whatsnew` → the whatsnew.json entries.
-- [ ] **2.7** Auth: every new route requires the Bearer token (extend `lan.mjs` auth
+- [x] **2.6 Whatsnew:** `GET /api/whatsnew` → the whatsnew.json entries.
+- [x] **2.7** Auth: every new route requires the Bearer token (extend `lan.mjs` auth
   gate); 401 on missing/bad.
-- [ ] **2.8** Tests: unit + integration per endpoint (real sidecar, fake hermes); auth
+- [x] **2.8** Tests: unit + integration per endpoint (real sidecar, fake hermes); auth
   accept/reject; ~100% on new handlers.
 - **Phase 2 verify:** `curl` each endpoint with a valid token returns correct shape; bad
   token → 401. **CI green + pushed.**
 
 ### Phase 3 — Mobile parity: Memory
 
-- [ ] **3.1** `mobileweb/app.js`: `renderMemory()` with three tabs — What I remember
+- [x] **3.1** `mobileweb/app.js`: `renderMemory()` with three tabs — What I remember
   (facts), Commitments, Agent memory (the picked profile's MEMORY.md) — mirroring
   `panel.js memory()` :1136.
-- [ ] **3.2** `lib/api.js`: `memoryFacts()`, `memoryCommitments()`, `hermesMemory(profile)`.
-- [ ] **3.3** Register the view in `lib/state.js` `VIEWS` + add a nav tab in `index.html`.
-- [ ] **3.4** Profile pick for Agent memory (reuse the profiles view's selection).
-- [ ] **3.5** Tests: unit (view render/state), integration (view + mock API), system
+- [x] **3.2** `lib/api.js`: `memoryFacts()`, `memoryCommitments()`, `hermesMemory(profile)`.
+- [x] **3.3** Register the view in `lib/state.js` `VIEWS` + add a nav tab in `index.html`.
+- [x] **3.4** Profile pick for Agent memory (reuse the profiles view's selection).
+- [x] **3.5** Tests: unit (view render/state), integration (view + mock API), system
   (browser). ~100% on new code.
 - **Phase 3 verify:** Memory shows the same facts/commitments/MEMORY.md as desktop.
   **CI green + pushed.**
 
 ### Phase 4 — Mobile parity: Model
 
-- [ ] **4.1** `renderModel()`: profile picker + model list from the catalog (current
+- [x] **4.1** `renderModel()`: profile picker + model list from the catalog (current
   marked), mirroring the desktop `modelPage()` Hermes pick.
-- [ ] **4.2** `lib/api.js`: `modelCatalog()`, `backend()`, `setProfile(p)`, `setModel(m)`.
-- [ ] **4.3** Wire writes to `POST /api/backend/*`; reflect the new backend in the header.
-- [ ] **4.4** Tests (unit/integration/system). ~100%.
+- [x] **4.2** `lib/api.js`: `modelCatalog()`, `backend()`, `setProfile(p)`, `setModel(m)`.
+- [x] **4.3** Wire writes to `POST /api/backend/*`; reflect the new backend in the header.
+- [x] **4.4** Tests (unit/integration/system). ~100%.
 - **Phase 4 verify:** picking profile/model on mobile changes the desktop chat backend
   (and the reverse syncs on refresh). **CI green + pushed.**
 
 ### Phase 5 — Mobile parity: Abilities
 
-- [ ] **5.1** `renderAbilities()`: Skills / Connections / Routines tabs (the picked
+- [x] **5.1** `renderAbilities()`: Skills / Connections / Routines tabs (the picked
   profile's data), mirroring `panel.js abilitiesPage()` :1252.
-- [ ] **5.2** `lib/api.js`: `agentSkills` (exists), `agentConnectors()`, `agentMcps()`,
+- [x] **5.2** `lib/api.js`: `agentSkills` (exists), `agentConnectors()`, `agentMcps()`,
   `agentCron` (exists) for Routines.
-- [ ] **5.3** Profile-scoped (reuse the profiles selection).
-- [ ] **5.4** Tests. ~100%.
+- [x] **5.3** Profile-scoped (reuse the profiles selection).
+- [x] **5.4** Tests. ~100%.
 - **Phase 5 verify:** shows the picked profile's skills / connected apps + MCPs / cron
   jobs, matching desktop. **CI green + pushed.**
 
 ### Phase 6 — Mobile parity: Home
 
-- [ ] **6.1** `renderHome()`: Hermes agent card (gateway state, active profile/model,
+- [x] **6.1** `renderHome()`: Hermes agent card (gateway state, active profile/model,
   recent sessions) + quick links, mirroring `panel.js home()` :850 / `hermesHomeGroup()`.
-- [ ] **6.2** `lib/api.js`: `hermesHome()`.
+- [x] **6.2** `lib/api.js`: `hermesHome()`.
 - [ ] **6.3** Make Home the default landing view on mobile.
-- [ ] **6.4** Tests. ~100%.
+- [x] **6.4** Tests. ~100%.
 - **Phase 6 verify:** Home matches the desktop Home card. **CI green + pushed.**
 
 ### Phase 7 — Mobile parity: Settings (Appearance / Speaking / Listening / General)
 
-- [ ] **7.1** `renderSettings()` with sections mirroring `appearancePage()` :2314,
+- [x] **7.1** `renderSettings()` with sections mirroring `appearancePage()` :2314,
   `speakingPage()` :2465, `listeningPage()` :2771, `generalPage()` :3049 — **excluding**
   mouse-only controls and the Shortcuts page (D7).
-- [ ] **7.2** `lib/api.js`: `getConfig()`, `setConfig(patch)`.
-- [ ] **7.3** Voice: use `lib/voice.js` (Web Speech) where the WebView supports it
+- [x] **7.2** `lib/api.js`: `getConfig()`, `setConfig(patch)`.
+- [x] **7.3** Voice: use `lib/voice.js` (Web Speech) where the WebView supports it
   (Phase 0 probe); otherwise integrate a Tauri speech plugin or show a clear
   "voice unavailable on this device" state (C5).
-- [ ] **7.4** Notifications: `lib/notify.js` for the web; a Tauri notification plugin for
+- [x] **7.4** Notifications: `lib/notify.js` for the web; a Tauri notification plugin for
   native (reply-while-hidden alerts).
-- [ ] **7.5** Tests (unit/integration/system); voice/notification paths with fakes.
+- [x] **7.5** Tests (unit/integration/system); voice/notification paths with fakes.
 - **Phase 7 verify:** settings changes apply on desktop; dictation/read-aloud work or show
   the documented fallback. **CI green + pushed.**
 
 ### Phase 8 — Whatsnew + touch polish
 
-- [ ] **8.1** `renderWhatsNew()` mirroring `whatsNewPage()` :3201 (`GET /api/whatsnew`).
+- [x] **8.1** `renderWhatsNew()` mirroring `whatsNewPage()` :3201 (`GET /api/whatsnew`).
 - [ ] **8.2** Touch pass across all views: remove hover-dependent affordances, ensure
   tap-target sizes, long-press/swipe where desktop right-clicks/drag (D7).
-- [ ] **8.3** Confirm no app-owned agent features exist on mobile (M8).
-- [ ] **8.4** Tests + prettier `format:check`.
+- [x] **8.3** Confirm no app-owned agent features exist on mobile (M8).
+- [x] **8.4** Tests + prettier `format:check`.
 - **Phase 8 verify:** UI is touch-native; no mouse-only interactions remain. **CI green +
   pushed.**
 
