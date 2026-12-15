@@ -355,15 +355,22 @@ window.AgentsConsole = (() => {
   };
 
   /** One thread row: the title plus its profile and last-activity meta; clicking opens it. */
-  /** Deletes one session: the sidecar removes it, then onMessage re-reads the list (the row drops). */
+  /** Deletes one session: hides the row at once, then the sidecar removes it and onMessage reconciles. */
   const deleteThread = (s) => {
     confirmDeleteId = null;
+    // Optimistic: a hermes delete takes seconds, so drop the row now instead of leaving the user
+    // poking a row that is already gone. onMessage keeps it dropped on success, restores it on error.
+    const se = entry(sessionsKey());
+    if (se?.data && Array.isArray(se.data.sessions))
+      se.data.sessions = se.data.sessions.filter((x) => x.id !== s.id);
     send({
       type: 'agent_console',
       view: 'sessionDelete',
       sessionId: s.id,
       provider,
-      profile: s.profile || undefined,
+      // The row's own profile when the merged list tagged it; otherwise the active profile filter —
+      // a single-profile list is untagged and every row in it lives in that filter's store.
+      profile: s.profile || profile || undefined,
     });
     renderPane();
   };
@@ -1693,17 +1700,16 @@ window.AgentsConsole = (() => {
       return;
     }
     if (m.view === 'sessionDelete') {
-      // The delete landed: drop the confirm. On success re-read the list (the gone row falls out)
-      // and close the thread if the one deleted was the one open; a failure keeps it and says why.
+      // The delete landed: drop the confirm, close the thread if the one deleted was the open one,
+      // and re-read the list — the optimistic row drop is kept on success and restored on failure,
+      // so the list always ends up matching the server.
       confirmDeleteId = null;
       if (m.error) chat.error = m.error;
-      else {
-        if (thread === m.sessionId) thread = null;
-        const se = entry(sessionsKey());
-        se.fetched = false;
-        clearTimeout(se.timer);
-        ensure(sessionsKey(), { view: 'sessions', provider, profile: profile || undefined });
-      }
+      else if (thread === m.sessionId) thread = null;
+      const se = entry(sessionsKey());
+      se.fetched = false;
+      clearTimeout(se.timer);
+      ensure(sessionsKey(), { view: 'sessions', provider, profile: profile || undefined });
       renderPane();
       return;
     }
