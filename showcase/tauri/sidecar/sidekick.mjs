@@ -719,11 +719,23 @@ async function cloneFishVoice(m) {
     .filter((f) => f && typeof f.data === 'string' && f.name)
     .map((f) => ({ name: String(f.name).slice(0, 120), bytes: Buffer.from(f.data, 'base64') }))
     .filter((f) => f.bytes.length > 0);
-  if (!files.length)
-    return panelNote('That audio sample could not be read — try a .wav or .mp3.', true);
+  if (!files.length) {
+    ui({
+      kind: 'voiceclone',
+      state: 'failed',
+      detail: 'That audio sample could not be read — try a .wav or .mp3.',
+    });
+    return;
+  }
   const [key] = await voiceKey('fish').catch(() => [null]);
-  if (!key)
-    return panelNote('Add a Fish Audio key on the Model page first, then clone again.', true);
+  if (!key) {
+    ui({
+      kind: 'voiceclone',
+      state: 'failed',
+      detail: 'Add a Fish Audio key on the Model page first, then clone again.',
+    });
+    return;
+  }
   const title =
     typeof m.title === 'string' && m.title.trim() ? m.title.trim().slice(0, 80) : 'Jarvis voice';
   ui({ kind: 'voiceclone', state: 'cloning' });
