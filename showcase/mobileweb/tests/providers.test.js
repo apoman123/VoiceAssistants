@@ -115,7 +115,9 @@ test('agentChat() POSTs the provider chat route with the payload', async () => {
 
 test('agentChat() errors normalize to { code, message, status }', async () => {
   const fx = fixtureFetch(
-    fakeRes(404, { error: { code: 'provider_missing', message: 'Codex is not installed. Install it first.' } }),
+    fakeRes(404, {
+      error: { code: 'provider_missing', message: 'Codex is not installed. Install it first.' },
+    }),
   );
   const api = makeApi(fx);
   await assert.rejects(

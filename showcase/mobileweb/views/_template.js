@@ -39,5 +39,10 @@ export async function render(param) {
   //   } catch (err) {
   //     return errorBlock(err, () => render(param));
   //   }
-  return el('div', {}, loadingBlock(), emptyBlock('Template view', 'Copy this file to start a new view.'));
+  return el(
+    'div',
+    {},
+    loadingBlock(),
+    emptyBlock('Template view', 'Copy this file to start a new view.'),
+  );
 }

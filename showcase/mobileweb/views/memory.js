@@ -51,9 +51,7 @@ function dueLabel(due) {
 /** One heading + group section: the heading with its count, then the rows (or the empty panel). */
 function section(title, rows) {
   const body =
-    rows.length > 0
-      ? rows
-      : [emptyBlock(`No ${title.toLowerCase()} yet`, EMPTY_MESSAGES[title])];
+    rows.length > 0 ? rows : [emptyBlock(`No ${title.toLowerCase()} yet`, EMPTY_MESSAGES[title])];
   return el(
     'div',
     {},
@@ -115,9 +113,7 @@ async function loadPage() {
 
   return {
     facts: Array.isArray(factsBody?.facts) ? factsBody.facts : [],
-    commitments: Array.isArray(commitmentsBody?.commitments)
-      ? commitmentsBody.commitments
-      : [],
+    commitments: Array.isArray(commitmentsBody?.commitments) ? commitmentsBody.commitments : [],
     profiles,
     profilesError: profilesRes.error ?? null,
     picked,
@@ -176,10 +172,7 @@ function agentMemorySection(data, refresh) {
   if (data.profilesError != null) {
     content = errorBlock(data.profilesError, refresh);
   } else if (data.profiles.length === 0) {
-    content = emptyBlock(
-      'No profiles',
-      'Hermes profiles created on the desktop will appear here.',
-    );
+    content = emptyBlock('No profiles', 'Hermes profiles created on the desktop will appear here.');
   } else if (data.memoryError != null) {
     content = errorBlock(data.memoryError, refresh);
   } else if (!data.memoryText) {
