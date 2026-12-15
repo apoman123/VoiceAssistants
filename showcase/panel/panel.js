@@ -2492,6 +2492,67 @@
       }),
     );
   }
+  /**
+   * Clone-a-voice control (Fish Audio): pick an audio sample and it uploads, clones, and reports back.
+   *
+   * The file is read to a base64 data URL in the browser and sent as a voiceclone message; the sidecar
+   * does the cloning and pushes the outcome back (ui kind 'voiceclone'), which __panel turns into a note
+   * and this row's status line. Shown on the Speaking page for every provider — cloning needs a Fish key.
+   *
+   * Returns: the row element.
+   */
+  function cloneVoiceRow() {
+    const st = ui.cloneState;
+    const input = el('input', {
+      type: 'file',
+      accept: 'audio/*,.wav,.mp3,.m4a,.opus',
+      'aria-label': 'Audio sample to clone a voice from',
+      on: {
+        change: () => {
+          const file = input.files && input.files[0];
+          if (!file) return;
+          if (file.size > 25 * 1024 * 1024)
+            return note('That sample is too large — keep it under 25 MB.', true);
+          const reader = new FileReader();
+          reader.onload = () => {
+            const url = String(reader.result);
+            ui.cloneState = { state: 'cloning' };
+            render();
+            send({
+              type: 'voiceclone',
+              files: [{ name: file.name, data: url.slice(url.indexOf(',') + 1) }],
+              title: 'Jarvis voice',
+            });
+          };
+          reader.onerror = () => note('That audio sample could not be read.', true);
+          reader.readAsDataURL(file);
+        },
+      },
+    });
+    return el(
+      'div',
+      {},
+      el('p', { className: 'sub', textContent: 'Clone a voice' }),
+      el('p', {
+        className: 'sub',
+        textContent:
+          'Upload a clear 10–60 second sample of the voice you want me to speak in. I clone it with Fish Audio and use it for spoken replies. Needs a Fish Audio key.',
+      }),
+      input,
+      st
+        ? el('p', {
+            className: 'sub',
+            textContent:
+              st.state === 'cloning'
+                ? 'Cloning your voice…'
+                : st.state === 'trained'
+                  ? "Cloned — I'll speak my replies in that voice. Choose Fish Audio as the voice provider to hear it."
+                  : st.detail || 'The clone failed.',
+          })
+        : null,
+    );
+  }
+
   function speakingPage() {
     // The service that speaks, each with its own key: Fish Audio's voice is the look's and it has models to pick
     // from; Gemini has a list of voices and two models; VoiceStudio runs on this computer and needs no key.
@@ -2568,6 +2629,7 @@
           },
         ),
         volumeRow(),
+        cloneVoiceRow(),
         local ? el('div', { className: 'reveal', 'data-anim': 'studio' }, studioRows()) : null,
         local
           ? el(
@@ -3641,6 +3703,14 @@
           : "Couldn't copy it. Select the command and copy it instead.",
         !m.ok,
       );
+    } else if (m.kind === 'voiceclone') {
+      ui.cloneState = m;
+      render();
+      if (m.state === 'trained')
+        note(
+          "Cloned — I'll speak my replies in that voice. Choose Fish Audio as the voice provider to hear it.",
+        );
+      else if (m.state === 'failed') note(m.detail || 'The voice clone failed.', true);
     }
   };
   send({ type: 'panel_open' });
