@@ -2402,7 +2402,12 @@
     );
     return g;
   }
-  const TTS_NAMES = { fish: 'Fish Audio', gemini: 'Gemini', voicestudio: 'VoiceStudio' };
+  const TTS_NAMES = {
+    fish: 'Fish Audio',
+    gemini: 'Gemini',
+    voicestudio: 'VoiceStudio',
+    neutts: 'NeuTTS',
+  };
   /** The Speaking page: voice mode, replies, provider, voices, models and the key. */
   /** Reply volume: scales the PCM of every spoken reply, whichever service is speaking. 0-100%. */
   function volumeRow() {
@@ -2528,6 +2533,7 @@
     for (const v of state.studio?.voices ?? [])
       studio.push([`voicepick:voicestudio:${v.id}`, v.name ?? v.id]);
     groups.push(['VoiceStudio', studio]);
+    groups.push(['NeuTTS', [['voicepick:neutts', 'NeuTTS (this computer)']]]);
     let current = '';
     if (tts === 'fish') current = 'voicepick:fish';
     else if (tts === 'gemini') current = `voicepick:gemini:${state.geminiVoice}`;
@@ -2535,6 +2541,7 @@
       current = state.studio?.voice
         ? `voicepick:voicestudio:${state.studio.voice}`
         : 'voicepick:voicestudio:default';
+    else if (tts === 'neutts') current = 'voicepick:neutts';
     return el(
       'div',
       { className: 'reveal', 'data-anim': 'voicepick' },
@@ -2554,7 +2561,7 @@
               change: (e) => {
                 const value = e.target.value,
                   prov = value.split(':')[1];
-                if (prov !== 'voicestudio' && !state[`${prov}Key`]) {
+                if (prov !== 'voicestudio' && prov !== 'neutts' && !state[`${prov}Key`]) {
                   ui.key = prov;
                   note(`Add a ${TTS_NAMES[prov]} key to use that voice.`);
                 }
@@ -2581,7 +2588,7 @@
     // from; Gemini has a list of voices and two models; VoiceStudio runs on this computer and needs no key.
     const tts = TTS_NAMES[state.tts] ? state.tts : 'fish',
       T = TTS_NAMES[tts],
-      local = tts === 'voicestudio',
+      local = tts === 'voicestudio' || tts === 'neutts',
       hasKey = local || !!state[`${tts}Key`];
     // Gemini can speak with the key the AI already has (the Model page), until the voice gets one of its own.
     const shared = tts === 'gemini' && hasKey && !!state.geminiShared;
@@ -2634,7 +2641,7 @@
         unifiedVoiceRow(),
         volumeRow(),
         cloneVoiceRow(),
-        local
+        tts === 'voicestudio'
           ? el(
               'div',
               { className: 'reveal', 'data-anim': 'studio-speak' },

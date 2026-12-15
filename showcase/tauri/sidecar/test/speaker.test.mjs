@@ -744,6 +744,97 @@ console.log('bundled beats: passed');
   console.log('speaker provider tests: passed');
 }
 {
+  // NeuTTS (local) as the provider: no key needed, its PCM goes out at the server's rate, and a Fish key handed
+  // over meanwhile does not pull the speaker off it.
+  made.length = 0;
+  const voices = [],
+    out = [],
+    problems = [];
+  class FakeNeutts {
+    constructor(o) {
+      Object.assign(this, o);
+      this.said = [];
+      this.ended = false;
+      this.aborted = false;
+      voices.push(this);
+    }
+    open() {
+      this.opened = true;
+      return this;
+    }
+    say(s) {
+      this.said.push(s);
+    }
+    end() {
+      this.ended = true;
+    }
+    abort() {
+      this.aborted = true;
+    }
+  }
+  const sp = createSpeaker({
+    emit: (m) => out.push(m),
+    onProblem: (p) => problems.push(p),
+    FishVoiceImpl: FakeVoice,
+    account: async () => ({ ok: true, credit: 5 }),
+    beatPhrases: [],
+    bundled: () => null,
+    NeuttsVoiceImpl: FakeNeutts,
+    neuttsStatusImpl: async () => ({ ok: true, reason: null, message: null, loaded_s: 16 }),
+  });
+  sp.setProvider('neutts');
+  await tick();
+  assert.equal(sp.provider, 'neutts');
+  assert.equal(sp.on, true, 'NeuTTS needs no key');
+  assert.equal(sp.neutts.ok, true);
+  const r = sp.start();
+  assert.ok(voices.at(-1).opened, 'its voice opens as the reply starts');
+  assert.equal(r.beat(), false, 'no beats in NeuTTS');
+  r.say('Hello there.');
+  r.end();
+  assert.deepEqual(voices.at(-1).said, ['Hello there.']);
+  assert.ok(voices.at(-1).ended);
+  voices.at(-1).onAudio(new Uint8Array([4, 0]), 24000);
+  assert.deepEqual(out.at(-1), {
+    kind: 'speech',
+    id: r.id,
+    rate: 24000,
+    pcm: Buffer.from([4, 0]).toString('base64'),
+  });
+  voices.at(-1).onEnd();
+  assert.deepEqual(out.at(-1), { kind: 'speech', id: r.id, end: true, chars: 12 });
+  assert.equal(made.length, 0, 'Fish was never used');
+
+  // A Fish key handed over while NeuTTS is the pick is ignored (a local provider takes no key).
+  sp.setKey('fish-key');
+  await tick();
+  assert.equal(sp.provider, 'neutts', 'a Fish key does not pull us off NeuTTS');
+
+  // Unavailable before any audio: reported with its reason, the reply ends as text, and Fish is NOT tried.
+  const n = made.length;
+  const r2 = sp.start();
+  r2.say('Hi.');
+  voices.at(-1).onError(
+    Object.assign(new Error('The NeuTTS speech server isn’t running.'), {
+      reason: 'offline',
+      heard: false,
+    }),
+  );
+  assert.equal(problems.at(-1).provider, 'neutts');
+  assert.deepEqual(out.at(-1), { kind: 'speech', id: r2.id, end: true });
+  assert.equal(made.length, n, 'no Fish socket opened as a fallback');
+  assert.equal(sp.neutts.reason, 'offline', 'the panel shows the latest reason');
+
+  // Switching providers stops the NeuTTS reply.
+  const r3 = sp.start();
+  r3.say('Local.');
+  const playing = voices.at(-1);
+  sp.setProvider('fish');
+  assert.ok(playing.aborted, 'switching stops the old provider');
+  assert.equal(sp.provider, 'fish');
+  console.log('speaker neuTTS tests: passed');
+}
+{
   // A key check doesn't prove the service will speak (#72): probe says one line, and a refusal comes back with its reason.
   const { sp } = setup();
   sp.setKey('k');

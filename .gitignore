@@ -13,6 +13,10 @@ showcase/tauri/src-tauri/gen/
 # Dependencies
 node_modules/
 
+# Python bytecode (the NeuTTS speech server is the only Python here)
+__pycache__/
+*.pyc
+
 # OS / editor / logs
 .DS_Store
 *.log

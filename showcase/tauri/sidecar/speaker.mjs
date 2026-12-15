@@ -17,6 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_VOICE, FISH_MODELS, FREE_MODEL, FishVoice, RATE, fishAccount } from './fish.mjs';
 import { StudioVoice, studioStatus } from './voicestudio.mjs';
+import { NeuttsVoice, neuttsStatus } from './neutts.mjs';
 import { cueFeel } from './speech.mjs';
 import {
   GEMINI_DEFAULT_VOICE,
@@ -215,6 +216,8 @@ export function createSpeaker({
   beatStore = null,
   LocalVoiceImpl = StudioVoice,
   localStatus = studioStatus,
+  NeuttsVoiceImpl = NeuttsVoice,
+  neuttsStatusImpl = neuttsStatus,
   prewarmMs = PREWARM_MS,
   keepWarmMs = KEEP_WARM_MS,
   keepWarmIdleMs = KEEP_WARM_IDLE_MS,
@@ -369,6 +372,10 @@ export function createSpeaker({
     localVoice = null,
     local = null,
     studioMode = 'short';
+  // NeuTTS: on while picked (it needs no key either, the model runs on this computer); neutts is its server's
+  // last status ({ ok, reason, message }). It has no keep-warm (the server keeps its model loaded) and no beats.
+  let neuttsOn = false,
+    neutts = null;
   let lastReq = -Infinity,
     lastReply = -Infinity; // VoiceStudio: when its last request went out, and its last real reply
   let warmTimer = null,
@@ -382,6 +389,17 @@ export function createSpeaker({
     }));
     local = s;
     log('voicestudio_status', { ok: s.ok, reason: s.reason, engine: s.engine });
+    return s;
+  }
+  /** Is the NeuTTS server up with its model loaded? Never throws; the answer is kept for the panel. */
+  async function checkNeutts() {
+    const s = await neuttsStatusImpl().catch((e) => ({
+      ok: false,
+      reason: 'offline',
+      message: e.message,
+    }));
+    neutts = s;
+    log('neutts_status', { ok: s.ok, reason: s.reason });
     return s;
   }
   /**
@@ -519,6 +537,91 @@ export function createSpeaker({
   }
 
   /**
+   * A reply in NeuTTS: the resident server synthesizes one sentence at a time and each one's audio is played as it
+   * comes back. No keep-warm (the server keeps its model loaded) and no beats (each would take seconds to make).
+   */
+  function startNeutts() {
+    stopAll();
+    const id = `s${++seq}`,
+      said = [];
+    let heard = false,
+      done = false,
+      v = null;
+    /** Ends the reply's audio; whole: it played to its end, so the spoken character count goes with it. */
+    const finish = (whole = false) => {
+      if (done) return;
+      done = true;
+      const chars = whole && heard ? said.join(' ').replace(/\[[^\]]*\]\s*/g, '').length : 0;
+      emit({ kind: 'speech', id, end: true, ...(chars ? { chars } : {}) });
+      if (current === me) current = null;
+    };
+    const me = {
+      id,
+      /** Queues a sentence for NeuTTS to speak. */
+      say(s) {
+        if (done) return;
+        said.push(s);
+        v.say(s);
+      },
+      /** NeuTTS has no beats: always false. */
+      beat() {
+        return false;
+      },
+      /** Signals the end of the reply's text. */
+      end() {
+        if (!done) v.end();
+      },
+      /** Stops the reply and drops it as current. */
+      abort() {
+        if (done) return;
+        done = true;
+        v?.abort();
+        if (current === me) current = null;
+      },
+    };
+    v = new NeuttsVoiceImpl({
+      onAudio: (pcm, rate) => {
+        if (done) return;
+        if (!heard) {
+          heard = true;
+          log('speech_first_audio', { id, provider: 'neutts' });
+          if (neutts && !neutts.ok) checkNeutts();
+        } // working again: refresh the panel's status
+        emit({
+          kind: 'speech',
+          id,
+          rate,
+          pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString('base64'),
+        });
+      },
+      onEnd: () => finish(true),
+      onError: (err) => {
+        if (done) return;
+        log('speech_error', {
+          id,
+          provider: 'neutts',
+          heard: !!err.heard,
+          reason: err.reason,
+          message: err.message,
+        });
+        if (err.reason)
+          neutts = { ...(neutts ?? {}), ok: false, reason: err.reason, message: err.message };
+        if (!heard)
+          onProblem({
+            provider: 'neutts',
+            reason: err.reason ?? 'error',
+            message: err.message,
+          });
+        finish();
+      },
+    });
+    log('speech_start', { id, provider: 'neutts' });
+    v.open?.();
+    current = me;
+    return me;
+  }
+
+  /**
    * Fish only: open the socket now, while the user is still talking, so the reply's first sentence doesn't wait for
    * the connection (0.4-1.4 s). The socket has placeholder callbacks until start() takes it; one nothing takes is
    * closed after prewarmMs.
@@ -574,6 +677,7 @@ export function createSpeaker({
   /** A new reply's voice, its socket opening now. say(sentence) as they come, then end(). */
   function start() {
     if (localOn) return startLocal();
+    if (neuttsOn) return startNeutts();
     if (!key) return null;
     stopAll();
     const id = `s${++seq}`,
@@ -713,7 +817,7 @@ export function createSpeaker({
   return {
     /** Sets the API key: beats and the warm socket are dropped when it changes; a key starts the account check. */
     setKey(k) {
-      if (localOn) return;
+      if (localOn || neuttsOn) return;
       if ((k || null) !== key) {
         beats = new Map();
         dropPrewarm();
@@ -739,9 +843,9 @@ export function createSpeaker({
      * { ok: true } or { ok: false, status, message }.
      */
     probe(text = 'Hi.') {
-      if (localOn || !key)
+      if (localOn || neuttsOn || !key)
         return Promise.resolve(
-          localOn ? { ok: true } : { ok: false, status: null, message: 'no key' },
+          localOn || neuttsOn ? { ok: true } : { ok: false, status: null, message: 'no key' },
         );
       return new Promise((done) => {
         const v = new P.Voice({
@@ -771,8 +875,9 @@ export function createSpeaker({
       dropPrewarm(); // a socket opened for the old service is never used for the new one
       if (id === 'voicestudio') {
         if (localOn) return;
-        if (key) stopAll();
+        if (key || neuttsOn) stopAll();
         localOn = true;
+        neuttsOn = false;
         key = null;
         checking = null;
         warming = null;
@@ -780,10 +885,24 @@ export function createSpeaker({
         checkLocal();
         return;
       }
-      if (!p || (p === P && !localOn)) return;
+      if (id === 'neutts') {
+        if (neuttsOn) return;
+        if (key || localOn) stopAll();
+        stopWarm();
+        neuttsOn = true;
+        localOn = false;
+        key = null;
+        checking = null;
+        warming = null;
+        beats = new Map();
+        checkNeutts();
+        return;
+      }
+      if (!p || (p === P && !localOn && !neuttsOn)) return;
       stopWarm();
-      if (key || localOn) stopAll(); // nothing can be playing without a key or VoiceStudio (and nothing is sent when the app is just starting)
+      if (key || localOn || neuttsOn) stopAll(); // nothing can be playing without a key or a local service (and nothing is sent when the app is just starting)
       localOn = false;
+      neuttsOn = false;
       P = p;
       key = null;
       checking = null;
@@ -794,7 +913,7 @@ export function createSpeaker({
       model = pref;
     },
     get provider() {
-      return localOn ? 'voicestudio' : P.id;
+      return localOn ? 'voicestudio' : neuttsOn ? 'neutts' : P.id;
     },
     /** How the reply is cut for the SpeechText: VoiceStudio's first chunk is short and its spoken part is capped; others as before. */
     localOpts() {
@@ -821,6 +940,11 @@ export function createSpeaker({
       return local;
     },
     checkLocal,
+    /** The NeuTTS server's last status ({ ok, reason, message } or null), for the panel. */
+    get neutts() {
+      return neutts;
+    },
+    checkNeutts,
     get ready() {
       return beats.size + beatPhrases.filter((p) => !beats.has(p) && shipped()?.has(p)).length;
     },
@@ -828,7 +952,7 @@ export function createSpeaker({
       return model;
     },
     get on() {
-      return localOn || !!key;
+      return localOn || neuttsOn || !!key;
     },
     check,
     start,

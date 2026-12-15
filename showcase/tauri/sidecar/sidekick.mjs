@@ -194,6 +194,7 @@ import {
   speakable,
 } from './speech.mjs';
 import { createSpeaker, scalePcm, voiceProblemText, voiceWhy } from './speaker.mjs';
+import { ensureNeuttsServer, stopNeuttsServer } from './neutts.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
 import { handoffNote } from './quote.mjs';
 import {
@@ -612,6 +613,8 @@ const TTS = {
   gemini: { id: 'gemini', name: 'Gemini', secret: 'gemini-tts', site: 'aistudio.google.com' },
   // On this computer: no key, never falls back to a paid service when it isn't running.
   voicestudio: { id: 'voicestudio', name: 'VoiceStudio', local: true },
+  // On this computer too: a local model served by neutts-server.py, which the sidecar starts. No key.
+  neutts: { id: 'neutts', name: 'NeuTTS', local: true },
 };
 /** The speech service currently configured, defaulting to Fish Audio. */
 const tts = () => TTS[config.tts] ?? TTS.fish;
@@ -689,8 +692,10 @@ async function syncGeminiVoiceKey() {
 function aimSpeaker(id) {
   speech.setProvider(id);
   speech.setStudioSpeak?.(config.studioSpeak); // how much VoiceStudio says out loud
-  if (TTS[id]?.local) speech.setLocalVoice(studioVoice());
-  else if (id === 'gemini') {
+  if (id === 'voicestudio') speech.setLocalVoice(studioVoice());
+  else if (id === 'neutts') {
+    /* NeuTTS speaks with the reference voice its server bundles; there is no voice to pick. */
+  } else if (id === 'gemini') {
     speech.setVoice(geminiVoice());
     speech.setModel(config.geminiModel);
   } else {
@@ -766,6 +771,11 @@ async function cloneFishVoice(m) {
   }
 }
 aimSpeaker(tts().id);
+// If NeuTTS is the configured voice, start its local server at boot so the model is loading by the first reply.
+if (tts().id === 'neutts')
+  ensureNeuttsServer({ dataDir: DATA_DIR, log: (kind, data) => logLine(kind, data) })
+    .then(() => speech.checkNeutts())
+    .catch((e) => console.error('neutts server', e?.message));
 // Read once, and again later if the keychain couldn't be read yet (locked at login, or its prompt unanswered): before,
 // one failed read left spoken replies off until the app restarted.
 /** Loads every service's key once, retrying while the keychain can't be read. */
@@ -3930,10 +3940,13 @@ async function setTts(id) {
   await useTts(id);
   menu();
   if (onboarding) obState();
-  if (TTS[id].local) {
+  if (id === 'voicestudio') {
     if (!(await studioReady())) return;
     if (!VOICE_ON())
       return say('VoiceStudio is ready. Turn on Voice and text to hear it.', 'happy');
+  } else if (id === 'neutts') {
+    if (!(await neuttsReady())) return;
+    if (!VOICE_ON()) return say('NeuTTS is ready. Turn on Voice and text to hear it.', 'happy');
   }
   if (VOICE_ON()) speakLine('This is how I sound.');
 }
@@ -3941,6 +3954,23 @@ async function setTts(id) {
 /** VoiceStudio checked now; when it isn't ready, the reason is said (and shown where it was asked from). */
 async function studioReady() {
   const s = await speech.checkLocal();
+  menu();
+  if (onboarding) obState();
+  if (s.ok) return true;
+  say(s.message, 'concerned');
+  panelNote(s.message, true);
+  return false;
+}
+/**
+ * NeuTTS made ready now: its server started if it wasn't running, then waited for the model to load. When it
+ * isn't ready, the reason is said (and shown where it was asked from).
+ */
+async function neuttsReady() {
+  const s = await ensureNeuttsServer({
+    dataDir: DATA_DIR,
+    log: (kind, data) => logLine(kind, data),
+  }).catch((e) => ({ ok: false, reason: 'error', message: e.message }));
+  await speech.checkNeutts();
   menu();
   if (onboarding) obState();
   if (s.ok) return true;
@@ -3978,6 +4008,17 @@ const studioState = () => {
     engine: l.engineName ?? l.engine ?? null,
     voices: (l.voices ?? []).slice(0, 200).map((v) => ({ id: v.id, name: v.name })),
     voice: speech.localVoice,
+  };
+};
+/** NeuTTS for the Voice page and the guide: checked yet, ready or why not, and how long its model took to load. */
+const neuttsState = () => {
+  const s = speech.neutts;
+  if (!s) return { checking: true };
+  return {
+    ok: !!s.ok,
+    reason: s.reason ?? null,
+    message: s.message ?? null,
+    loaded_s: s.loaded_s ?? null,
   };
 };
 
@@ -4990,6 +5031,7 @@ function panelState() {
     geminiModel: config.geminiModel,
     geminiModels: GEMINI_CHOICES,
     studio: studioState(),
+    neutts: neuttsState(),
     voice: VOICE_OK
       ? {
           on: !!config.voice,
@@ -5674,6 +5716,8 @@ async function onMenu(id, via) {
     await speech.checkLocal();
     menu();
     if (onboarding) obState();
+  } else if (id === 'neutts_check') {
+    await neuttsReady();
   } else if (id.startsWith('geminimodel:') && GEMINI_CHOICES.some((c) => c.id === id.slice(12))) {
     config.geminiModel = id.slice(12);
     saveConfig();
@@ -6194,6 +6238,7 @@ function obState() {
     geminiShared: ttsKeys.gemini === 'shared',
     liveVoice: liveVoiceOf(config, geminiVoice()), // the voice a Live call speaks in (the reply step in Live picks it)
     studio: studioState(),
+    neutts: neuttsState(),
     // The "Your second brain" step: the one saved (its root, or null) and where the default one goes.
     brain: {
       root: migrateBrain(config.secondBrain)?.root || null,
@@ -6503,6 +6548,7 @@ const lanConfig = {
         ? config.studioSpeak
         : 'short',
     studio: studioState(),
+    neutts: neuttsState(),
     voice: VOICE_OK
       ? {
           on: !!config.voice,
@@ -6970,6 +7016,7 @@ createInterface({ input: process.stdin })
     liveCall.hangUp('quit');
     agents.stopAll();
     mcp.dispose();
+    stopNeuttsServer();
     closeSpare();
     Promise.race([flushWrites(), new Promise((r) => setTimeout(r, 3000))]).finally(() =>
       process.exit(0),
