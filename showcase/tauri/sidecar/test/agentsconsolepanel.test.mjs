@@ -295,6 +295,48 @@ const PROVIDERS_ANSWER = {
   assert.equal(chatMsg.profile, 'joseph', 'the profile picked in Sessions rides the new chat');
 }
 
+// --- deleting a session: the row's × asks, Delete sends it, the answered delete re-reads -----
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'sessions',
+    echo: { provider: 'hermes' },
+    sessions: [
+      { id: 's1', title: 'Keep me', workspace: '/w', lastActive: '2m ago', profile: 'edith' },
+      { id: 's2', title: 'Delete me', workspace: '/w', lastActive: '1m ago', profile: 'edith' },
+    ],
+  });
+  const crosses = s.pane.walk().filter((n) => n.className === 'hz-thread-del');
+  assert.equal(crosses.length, 2, 'every session row carries a delete affordance');
+  crosses[1].listeners.click(); // the × on "Delete me"
+  assert.ok(
+    s.pane.walk().some((n) => n.textContent === 'Delete this session?'),
+    'the × raises an inline confirm instead of deleting outright',
+  );
+  const before = s.sent.length;
+  s.pane
+    .walk()
+    .find((n) => n.className === 'hz-confirm-yes')
+    .listeners.click();
+  const delMsg = s.sent.find((m) => m.view === 'sessionDelete');
+  assert.equal(delMsg.sessionId, 's2', 'Delete sends the delete for the row it was raised on');
+  assert.equal(delMsg.profile, 'edith', 'the session profile pins the store');
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'sessionDelete',
+    echo: {},
+    sessionId: 's2',
+    ok: true,
+  });
+  assert.ok(
+    s.sent.slice(before).some((m) => m.view === 'sessions'),
+    'the list re-reads once the delete lands, so the gone row drops out',
+  );
+}
+
 // --- chat folds: a new chat opens the session it created; a one-shot folds locally --------------
 {
   const s = setup();

@@ -62,6 +62,12 @@ assert.equal(r2.msg.sessions[0].id, 's1');
 // An unknown view falls back to providers; a provider view without a provider is bad_request.
 assert.equal((await handleAgentConsole({ view: 'bogus' }, base)).msg.view, 'providers');
 assert.equal((await handleAgentConsole({ view: 'sessions' }, base)).msg.error.code, 'bad_request');
+// A session delete with no id is a bad request; the delete itself is hermes.mjs's deleteSession,
+// tested there, so only the guard and the routing (sessionDelete is a known view) are checked here.
+assert.equal(
+  (await handleAgentConsole({ view: 'sessionDelete', provider: 'hermes' }, base)).msg.error.code,
+  'bad_request',
+);
 
 // Typed error shaping: provider errors keep code+message+hint, CLI and queue errors keep theirs,
 // and anything unexpected becomes the generic internal state — never a throw into the loop.

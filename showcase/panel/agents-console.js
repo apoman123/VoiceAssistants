@@ -94,6 +94,7 @@ window.AgentsConsole = (() => {
   let provider = 'hermes'; // the active provider the page talks to
   let profile = ''; // hermes' profile filter ('' = every profile / the CLI's active one)
   let newChatProfile = ''; // profile picked for a new hermes chat ('' = the CLI's active one)
+  let confirmDeleteId = null; // the session id whose delete is waiting on the inline confirm
   let thread = null; // the open conversation: null (welcome) | 'new' | 'local' | a session id
   let localConv = []; // a single-shot provider's conversation (no session id to fold into)
   let lan = null; // last lan_control result
@@ -354,32 +355,82 @@ window.AgentsConsole = (() => {
   };
 
   /** One thread row: the title plus its profile and last-activity meta; clicking opens it. */
-  const threadRow = (s) =>
-    el(
-      'button',
-      {
-        type: 'button',
-        class: `hz-thread${thread === s.id ? ' hz-thread-on' : ''}`,
-        onclick: () => {
-          thread = s.id;
-          chat.error = null;
-          ensure(`session:${provider}:${s.id}`, {
-            view: 'session',
-            sessionId: s.id,
-            provider,
-            profile: profile || undefined,
-          });
-          renderPane();
-          // Picking a thread means talking in it: hand over to the Chat tab.
-          window.__jarvisTab?.('chat');
+  /** Deletes one session: the sidecar removes it, then onMessage re-reads the list (the row drops). */
+  const deleteThread = (s) => {
+    confirmDeleteId = null;
+    send({
+      type: 'agent_console',
+      view: 'sessionDelete',
+      sessionId: s.id,
+      provider,
+      profile: s.profile || undefined,
+    });
+    renderPane();
+  };
+
+  const threadRow = (s) => {
+    // Waiting on the confirm: the row becomes "Delete this session? [Delete] [Cancel]".
+    if (confirmDeleteId === s.id)
+      return el(
+        'div',
+        { class: 'hz-thread-row hz-thread-confirm' },
+        el('span', { class: 'hz-confirm-label', text: 'Delete this session?' }),
+        el('button', {
+          type: 'button',
+          class: 'hz-confirm-yes',
+          text: 'Delete',
+          onclick: () => deleteThread(s),
+        }),
+        el('button', {
+          type: 'button',
+          class: 'hz-confirm-no',
+          text: 'Cancel',
+          onclick: () => {
+            confirmDeleteId = null;
+            renderPane();
+          },
+        }),
+      );
+    return el(
+      'div',
+      { class: 'hz-thread-row' },
+      el(
+        'button',
+        {
+          type: 'button',
+          class: `hz-thread${thread === s.id ? ' hz-thread-on' : ''}`,
+          onclick: () => {
+            thread = s.id;
+            chat.error = null;
+            ensure(`session:${provider}:${s.id}`, {
+              view: 'session',
+              sessionId: s.id,
+              provider,
+              profile: profile || undefined,
+            });
+            renderPane();
+            // Picking a thread means talking in it: hand over to the Chat tab.
+            window.__jarvisTab?.('chat');
+          },
         },
-      },
-      el('span', { class: 'hz-thread-title', text: s.title || s.id.slice(0, 14) }),
-      el('span', {
-        class: 'hz-thread-meta',
-        text: [s.profile, s.lastActive].filter(Boolean).join(' · '),
+        el('span', { class: 'hz-thread-title', text: s.title || s.id.slice(0, 14) }),
+        el('span', {
+          class: 'hz-thread-meta',
+          text: [s.profile, s.lastActive].filter(Boolean).join(' · '),
+        }),
+      ),
+      el('button', {
+        type: 'button',
+        class: 'hz-thread-del',
+        'aria-label': `Delete ${s.title || 'session'}`,
+        text: '×',
+        onclick: () => {
+          confirmDeleteId = s.id;
+          renderPane();
+        },
       }),
     );
+  };
 
   /** The sessions list key for the active provider and profile filter. */
   const sessionsKey = () => `sessions:${provider}:${profile}`;
@@ -1637,6 +1688,21 @@ window.AgentsConsole = (() => {
         e.fetched = false;
         clearTimeout(e.timer);
         ensure('gitStatus', { view: 'gitStatus' });
+      }
+      renderPane();
+      return;
+    }
+    if (m.view === 'sessionDelete') {
+      // The delete landed: drop the confirm. On success re-read the list (the gone row falls out)
+      // and close the thread if the one deleted was the one open; a failure keeps it and says why.
+      confirmDeleteId = null;
+      if (m.error) chat.error = m.error;
+      else {
+        if (thread === m.sessionId) thread = null;
+        const se = entry(sessionsKey());
+        se.fetched = false;
+        clearTimeout(se.timer);
+        ensure(sessionsKey(), { view: 'sessions', provider, profile: profile || undefined });
       }
       renderPane();
       return;
