@@ -62,8 +62,19 @@ jobs:
         run: tauri android init --ci
 
       # Debug APK: signed with the auto-generated debug keystore, no secrets needed.
+      # Maven Central intermittently rate-limits (429) or 502s GitHub's runners while
+      # Gradle fetches the Kotlin toolchain, so retry the build before giving up.
       - name: Build the debug APK
-        run: tauri android build --apk --debug
+        run: |
+          for attempt in 1 2 3; do
+            if tauri android build --apk --debug; then
+              exit 0
+            fi
+            echo "::warning::Android build attempt $attempt failed (transient Maven 429/502?); retrying in 45s"
+            sleep 45
+          done
+          echo "::error::Android build failed after 3 attempts"
+          exit 1
 
       - name: Upload the APK
         uses: actions/upload-artifact@v4
