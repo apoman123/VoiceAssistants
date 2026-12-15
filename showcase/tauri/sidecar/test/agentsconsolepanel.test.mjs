@@ -173,30 +173,18 @@ const PROVIDERS_ANSWER = {
   assert.match(pills[0].textContent, /Hermes Agent/);
   assert.match(pills[0].textContent, /0\.23\.0/, 'the version rides on the pill');
   const asked = s.sent.map((m) => m.view);
-  for (const v of ['sessions', 'status', 'cron', 'skills', 'artifacts', 'profiles', 'gitStatus'])
+  for (const v of ['sessions', 'status', 'artifacts', 'profiles', 'gitStatus'])
     assert.ok(asked.includes(v), `hermes asked for ${v}`);
 }
-// --- a capability the descriptor withholds: its views are not asked; hint cards stand in ------
+// --- cron and skills live in the Abilities tab: the Sessions console never asks for them -------
 {
   const s = setup();
   s.console2.page();
-  const desc = PROVIDERS_ANSWER.providers[0];
-  s.console2.onMessage({
-    ...PROVIDERS_ANSWER,
-    providers: [{ ...desc, capabilities: { ...desc.capabilities, cron: false, skills: false } }],
-  });
+  // The provider reports cron:true and skills:true; the console must still not request them.
+  s.console2.onMessage(PROVIDERS_ANSWER);
   const asked = s.sent.map((m) => m.view);
-  assert.ok(!asked.includes('cron'), 'a withheld capability is not asked');
-  assert.ok(!asked.includes('skills'));
-  const texts = s.pane.walk().map((n) => n.textContent);
-  assert.ok(
-    texts.some((t) => /Hermes Agent has no cron jobs/.test(t)),
-    'the cron hint card',
-  );
-  assert.ok(
-    texts.some((t) => /Hermes Agent does not report skills/.test(t)),
-    'the skills hint card',
-  );
+  assert.ok(!asked.includes('cron'), 'cron is not asked for here (Abilities > Routines has it)');
+  assert.ok(!asked.includes('skills'), 'skills is not asked for here (Abilities > Skills has it)');
 }
 
 // --- the never-stuck contract: a silent view times out, says so, and Retry re-sends ------------

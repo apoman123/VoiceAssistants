@@ -137,10 +137,6 @@ window.AgentsConsole = (() => {
         return `sessions:${who}:${echo.profile ?? ''}`;
       case 'session':
         return `session:${who}:${echo.sessionId}`;
-      case 'cron':
-        return `cron:${who}`;
-      case 'skills':
-        return `skills:${who}`;
       case 'artifacts':
         return `artifacts:${who}`;
       case 'status':
@@ -1085,78 +1081,6 @@ window.AgentsConsole = (() => {
     );
   };
 
-  /** The cron card: the active provider's scheduled jobs, or its honest "none" with the hint. */
-  const cronCard = () => {
-    const caps = capabilitiesOf(provider);
-    if (!caps) return null;
-    if (!caps.cron)
-      return hintCard(
-        'Cron',
-        `${activeProvider()?.label ?? provider} has no cron jobs of its own.`,
-        'The project’s scheduled jobs are in the Jobs card below.',
-      );
-    return el(
-      'details',
-      { class: 'hz-card', open: true },
-      el('summary', { text: 'Cron' }),
-      frame(`cron:${provider}`, 'No scheduled jobs.', (m) =>
-        el(
-          'div',
-          { class: 'hz-list' },
-          ...(m.cron?.jobs ?? []).map((j) =>
-            el(
-              'div',
-              { class: 'hz-run' },
-              el('span', { class: 'hz-run-at', text: j.name ?? j.id }),
-              pill(j.state, j.state === 'active' ? 'ok' : null),
-              el('span', { class: 'hz-run-detail', text: j.schedule ?? '' }),
-              j.lastRun
-                ? el('span', {
-                    class: 'hz-run-detail',
-                    text: `last ${j.lastRun.status ?? ''}`.trim(),
-                  })
-                : null,
-            ),
-          ),
-        ),
-      ),
-    );
-  };
-
-  /** The skills card: the active provider's installed skills, or its honest "none". */
-  const skillsCard = () => {
-    const caps = capabilitiesOf(provider);
-    if (!caps) return null;
-    if (!caps.skills)
-      return hintCard(
-        'Skills',
-        `${activeProvider()?.label ?? provider} does not report skills.`,
-        activeProvider()?.hint ?? null,
-      );
-    return el(
-      'details',
-      { class: 'hz-card', open: true },
-      el('summary', { text: 'Skills' }),
-      frame(`skills:${provider}`, 'No skills installed.', (m) =>
-        el(
-          'div',
-          { class: 'hz-list' },
-          ...m.skills.map((s) =>
-            el(
-              'div',
-              { class: 'hz-run' },
-              el('span', { class: 'hz-run-at', text: s.name }),
-              el('span', {
-                class: 'hz-run-detail',
-                text: [s.category, s.status].filter(Boolean).join(' · ') || s.description || '',
-              }),
-            ),
-          ),
-        ),
-      ),
-    );
-  };
-
   /** The artifacts card: the folders the agent's recent sessions worked in. */
   const artifactsCard = () => {
     const caps = capabilitiesOf(provider);
@@ -1200,8 +1124,6 @@ window.AgentsConsole = (() => {
       statusCard(),
       lanCard(),
       gitCard(),
-      cronCard(),
-      skillsCard(),
       artifactsCard(),
       profilesCard(),
     );
@@ -1227,11 +1149,8 @@ window.AgentsConsole = (() => {
     if (caps) {
       ensure(sessionsKey(), { view: 'sessions', provider, profile: profile || undefined });
       ensure(`status:${provider}`, { view: 'status', provider });
-      if (caps.cron)
-        ensure(`cron:${provider}`, { view: 'cron', provider, profile: profile || undefined });
-      if (caps.skills) ensure(`skills:${provider}`, { view: 'skills', provider });
       if (caps.artifacts) ensure(`artifacts:${provider}`, { view: 'artifacts', provider });
-      if (caps.profiles) ensure('profiles', { view: 'profiles' });
+      if (caps.profiles) ensure('profiles', { view: 'profiles', provider });
       if (thread && thread !== 'new' && thread !== 'local')
         ensure(`session:${provider}:${thread}`, {
           view: 'session',
