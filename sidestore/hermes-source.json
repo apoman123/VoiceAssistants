@@ -1,0 +1,28 @@
+{
+  "name": "Hermes Mobile",
+  "identifier": "com.hermes.mobile.source",
+  "sourceURL": "",
+  "apps": [
+    {
+      "name": "Hermes",
+      "bundleIdentifier": "com.hermes.mobile",
+      "developerName": "apoman123",
+      "subtitle": "Hermes voice assistant (sideloaded)",
+      "localizedDescription": "Hermes for iOS and Android. This .ipa is unsigned: SideStore re-signs it with your own (free) Apple ID. Free Apple IDs expire after 7 days — refresh the app from this source (or with SideStore's auto-refresh) before then.",
+      "iconURL": "https://raw.githubusercontent.com/apoman123/VoiceAssistants/main/showcase/mobile-tauri/src-tauri/icons/128x128.png",
+      "version": "0.0.0",
+      "versionDate": "",
+      "downloadURL": "",
+      "size": 0,
+      "versions": [
+        {
+          "version": "0.0.0",
+          "date": "",
+          "downloadURL": "",
+          "size": 0,
+          "localizedDescription": "Built by .github/workflows/mobile-release.yml."
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,219 @@
+# Builds the Hermes mobile app (Tauri 2, showcase/mobile-tauri) for Android (.apk, debug-signed) and iOS
+# (unsigned .ipa, SideStore re-signs it with the user's free Apple ID) and attaches both — plus a generated
+# AltStore/SideStore source JSON — to a GitHub release, so the app can be sideloaded with SideStore.
+#
+# Triggers:
+#   - push of a `v*` tag: attaches the mobile assets to the SAME release the desktop workflow (release.yml)
+#     builds, as a draft for you to review and publish (repo convention — see AGENTS.md). SideStore can only
+#     download assets from a PUBLISHED release, so publish the release before pointing SideStore at it.
+#   - workflow_dispatch (no tag): rebuilds and republishes a rolling PRE-RELEASE under the stable tag
+#     `mobile-latest`. Pre-releases are excluded from `releases/latest`, so the desktop installers
+#     (get.sh/get.ps1) are untouched, and the release is published immediately — no publish step needed for
+#     SideStore testing. The previous `mobile-latest` release is deleted and replaced.
+#
+# SideStore setup (once per release):
+#   1. In SideStore: Sources tab → "+" → paste the source URL:
+#        tag release:   https://github.com/<owner>/<repo>/releases/download/<tag>/hermes-source.json
+#        rolling build: https://github.com/<owner>/<repo>/releases/download/mobile-latest/hermes-source.json
+#   2. My Apps → Hermes → install. SideStore re-signs the unsigned .ipa with your Apple ID.
+#   3. Free Apple IDs sign apps for 7 days: keep SideStore's auto-refresh on (or refresh manually) so the
+#      app doesn't expire. New builds: republish/re-run this workflow; SideStore offers the update when the
+#      source JSON's version/date is newer.
+#
+# The source JSON is generated from the committed template sidestore/hermes-source.json (AltStore/SideStore
+# source schema, see https://github.com/SideStore/sidestore-source-types): version from
+# showcase/mobile-tauri/src-tauri/tauri.conf.json, downloadURL pointing at this release's hermes-mobile.ipa
+# asset (stable name, no version — same convention as the desktop installers).
+name: Mobile Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: showcase/mobile-tauri
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: showcase/mobile-tauri/src-tauri -> target
+
+      # Same steps as mobile-android.yml (debug APK: auto-generated debug keystore, no secrets needed).
+      - name: Install the Tauri CLI
+        run: npm i -g @tauri-apps/cli@^2
+
+      - name: Init the Android project
+        run: tauri android init --ci
+
+      - name: Build the debug APK
+        run: tauri android build --apk --debug
+
+      - name: Collect the APK
+        run: |
+          mkdir -p "$RUNNER_TEMP/dist"
+          APK=$(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -type f | head -1)
+          echo "found: $APK"
+          test -n "$APK"
+          cp "$APK" "$RUNNER_TEMP/dist/hermes-mobile.apk"
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: hermes-mobile-release-android
+          path: ${{ runner.temp }}/dist/hermes-mobile.apk
+          if-no-files-found: error
+
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: showcase/mobile-tauri
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: showcase/mobile-tauri/src-tauri -> target
+
+      # Same steps as mobile-ios.yml: `--no-sign` archives and zips an unsigned Payload-style .ipa;
+      # SideStore re-signs it with the user's own Apple ID.
+      - name: Install the Tauri CLI
+        run: npm i -g @tauri-apps/cli@^2
+
+      - name: Init the iOS project
+        run: tauri ios init --ci
+
+      - name: Build the unsigned IPA
+        run: tauri ios build --ci --no-sign
+
+      - name: Collect the IPA
+        run: |
+          mkdir -p "$RUNNER_TEMP/dist"
+          IPA=$(find src-tauri/gen/apple/build -name '*.ipa' -type f | head -1)
+          echo "found: $IPA"
+          test -n "$IPA"
+          cp "$IPA" "$RUNNER_TEMP/dist/hermes-mobile.ipa"
+
+      - name: Upload the IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: hermes-mobile-release-ios
+          path: ${{ runner.temp }}/dist/hermes-mobile.ipa
+          if-no-files-found: error
+
+  release:
+    needs: [android, ios]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download the builds
+        uses: actions/download-artifact@v4
+        with:
+          pattern: hermes-mobile-release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Determine the release tag
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then TAG="mobile-latest"; fi
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "Rolling channel: $TAG"
+
+      - name: Generate the SideStore source JSON
+        run: |
+          node -e '
+            const fs = require("fs");
+            const tpl = JSON.parse(fs.readFileSync("sidestore/hermes-source.json", "utf8"));
+            const conf = JSON.parse(fs.readFileSync("showcase/mobile-tauri/src-tauri/tauri.conf.json", "utf8"));
+            const ver = conf.version;
+            const date = new Date().toISOString().slice(0, 10);
+            const base = `https://github.com/${process.env.GITHUB_REPOSITORY}/releases/download/${process.env.RELEASE_TAG}`;
+            const size = Number(fs.statSync("dist/hermes-mobile.ipa").size);
+            const app = tpl.apps[0];
+            // Flat fields (AltStore classic) + versions[] (SideStore prefers this); both point at this release.
+            app.version = ver;
+            app.versionDate = date;
+            app.downloadURL = `${base}/hermes-mobile.ipa`;
+            app.size = Number(fs.statSync("dist/hermes-mobile.ipa").size);
+            app.versions = [{
+              version: ver,
+              date,
+              downloadURL: app.downloadURL,
+              size,
+              localizedDescription: `Hermes ${ver} — unsigned .ipa, re-signed by SideStore with your Apple ID.`,
+            }];
+            tpl.sourceURL = `${base}/hermes-source.json`;
+            fs.writeFileSync("dist/hermes-source.json", JSON.stringify(tpl, null, 2) + "\n");
+          '
+          cat dist/hermes-source.json
+
+      - name: Attach the assets to the release
+        run: |
+          TAG="$RELEASE_TAG"
+          if [[ "$TAG" == "mobile-latest" ]]; then
+            # Rolling pre-release: replace the previous one. Published (not draft) so SideStore can
+            # download right away; --latest=false keeps it out of the desktop installers' releases/latest.
+            gh release delete "$TAG" --cleanup-tag -y >/dev/null 2>&1 || true
+            gh release create "$TAG" --prerelease --latest=false \
+              --title "Hermes Mobile (rolling)" \
+              --notes "Unsigned iOS .ipa (SideStore re-signs with your Apple ID) + debug Android .apk. Source JSON: https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/hermes-source.json"
+          else
+            # Tag release: same draft release the desktop workflow uses (release.yml), so publish it
+            # once and both desktop and mobile assets go public together.
+            gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --title "Hermes Mobile $TAG" --generate-notes
+          fi
+          gh release upload "$TAG" \
+            dist/hermes-mobile.apk \
+            dist/hermes-mobile.ipa \
+            dist/hermes-source.json \
+            --clobber
+          gh release view "$TAG" --json assets --jq ".assets[].name"
+
+      - name: Show the SideStore source URL
+        run: |
+          URL="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/hermes-source.json"
+          {
+            echo "### SideStore source"
+            echo ""
+            echo "Add this in SideStore (Sources → \"+\"):"
+            echo ""
+            echo "    $URL"
+            echo ""
+            if [[ "$RELEASE_TAG" == "mobile-latest" ]]; then
+              echo "The rolling pre-release is published; SideStore can download it now."
+            else
+              echo "Note: this is a DRAFT release — publish it first, or SideStore's download will 404."
+            fi
+            echo ""
+            echo "Free Apple IDs expire after 7 days — keep SideStore auto-refresh on."
+          } | tee -a "$GITHUB_STEP_SUMMARY"
