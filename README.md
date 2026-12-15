@@ -4,56 +4,48 @@
 
 <h1>VoiceAssistants</h1>
 
-<p><strong>A Jarvis fork that is a middleware console for your agents — Hermes, Codex, Claude Code, agy — on desktop and phone.</strong></p>
+<p><strong>A Jarvis fork that is a voice assistant and agent console for Hermes — on desktop and phone.</strong></p>
 
-<p>Talk to your computer like Jarvis — then pick the agent behind the console, watch and text it by voice from the desktop pane, and carry the same console on your phone over your LAN.</p>
+<p>Talk to your computer like Jarvis — the Hermes agent answers by voice or text from the desktop pane, and the same conversation follows you to your phone over your LAN.</p>
 
 <p>
 <img alt="Platforms" src="https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-desktop-1f883d?style=flat-square">
-<img alt="Models" src="https://img.shields.io/badge/Gemini%20%C2%B7%20Claude%20%C2%B7%20ChatGPT%20%C2%B7%20local-models-d97757?style=flat-square">
+<img alt="Agent" src="https://img.shields.io/badge/agent-Hermes-d97757?style=flat-square">
 <img alt="Mobile" src="https://img.shields.io/badge/mobile-iOS%20(Sidestore)%20%C2%B7%20Android-6f42c1?style=flat-square">
 <img alt="License" src="https://img.shields.io/badge/license-AGPL--3.0-0969da?style=flat-square">
 </p>
 
-<p><a href="#what-this-fork-adds">What this fork adds</a> · <a href="#install">Install</a> · <a href="#agents-console">Agents console</a> · <a href="#mobile">Mobile</a> · <a href="#safety">Safety</a></p>
+<p><a href="#what-this-fork-adds">What this fork adds</a> · <a href="#install">Install</a> · <a href="#the-console">The console</a> · <a href="#voice">Voice</a> · <a href="#mobile">Mobile</a> · <a href="#safety">Safety</a></p>
 
 </div>
 
 ## What this fork adds
 
 The base is [EricTechPro/jarvis](https://github.com/EricTechPro/jarvis), a voice-controlled desktop
-assistant. This fork keeps all of that and adds a second half of the app: an **agents middleware
-console** — the app is the intermediary layer in front of the agent CLIs installed on your machine,
-not an agent itself — on the desktop and in your pocket.
+assistant. This fork keeps all of that and gives it a new brain: the app is the interface for the
+**Hermes agent** — the voice loop, the desktop chat and the phone all run through the `hermes` CLI
+installed on your machine. Hermes is the only backend: no provider rail, no second agent to pick.
 
-- **Agents console (desktop pane)** — a provider rail detects the agents you have installed
-  (Hermes, Codex, Claude Code, the Antigravity CLI `agy`) and lets you pick which one the page
-  talks to. The picked agent's **sessions, cron jobs, skills and artifacts** are one click away,
-  its transcripts open in the pane, and the chat composer carries dictation, read-aloud, a
-  permission-mode picker, a run-target toggle (🖥 Desktop / 📱 Phone) and a **🔊 Voice**
-  conversation loop — speak, hear the reply, and the mic re-arms by itself. A provider that is
-  not installed shows its install hint; nothing hangs on a spinner.
-- **Hermes is the deepest provider** — every Hermes profile, its sessions and cron jobs, in the
-  t3code-style layout the console grew from: thread sidebar, conversation with a composer dock,
-  and a details column with a git workspace (branch state, diff, commit / push / PR — safety-gated).
-  Sessions across all profiles are merged newest-first, and cross-profile search works. The legacy
-  `hermes_console` route and the phone's Hermes screens keep working unchanged.
-- **Text chat with your agents** — your message rides the agent's stdin (never argv), replies fold
-  into the transcript, and Hermes conversations continue with `--resume`. Hard guardrails: 300 s
-  run budget, 20 turns per reply. The run-target toggle lets the agent hand code to the phone,
-  which runs it in an on-device sandbox and feeds the results back.
+- **The console (desktop pane)** — **Home** shows the agent at a glance (is its gateway running,
+  which profile and model answer, the recent sessions) and greets the current profile with a
+  **Show `<profile>`** button. The **Sessions** tab lists every Hermes session across profiles —
+  per-profile picker, search, new chat, delete — and the **Chat** tab is the conversation itself:
+  replies stream in live, and the composer carries dictation, read-aloud, a permission-mode picker
+  and a **🔊 Voice** conversation loop — speak, hear the reply, and the mic re-arms by itself. A
+  missing `hermes` CLI shows its install hint; nothing hangs on a spinner.
+- **One voice, your pick** — a single "Choose a voice" picker spans **Fish Audio** (the look's
+  voice or your clone), **Gemini** (30 presets) and **VoiceStudio** (a free engine that runs on
+  your computer), with a reply-volume slider. You can clone a reply voice from an uploaded audio
+  sample — Fish Audio does the cloning.
 - **Phone companion over your LAN** — the panel's "Allow phone connection" toggle serves the same
-  console at `http://<desktop-ip>:8742/m/` — pair by scanning the QR it shows once. Open it in any
-  phone browser, or install the Expo app (iOS via Sidestore, Android APK). The phone UI adds an
-  **Agents** tab (the same rail, per-provider views, an Agent picker in the chat composer),
-  dictation, read-aloud and notifications when the agent replies. Bearer pairing token; the LAN
-  API exposes one write route per agent — the chat — and keeps `/api/hermes/*` as the legacy alias.
-- **A dependency-free mobile web app** (`showcase/mobileweb/`) bundled into the desktop build, and
-  an Expo shell (`mobile/`) that embeds it in a WebView.
+  console at `http://<desktop-ip>:8742/m/` — pair by scanning the QR it shows once, and the token
+  travels as a URL fragment, so it never appears in desktop logs. The dependency-free phone UI
+  (`showcase/mobileweb/`) also ships as a **Tauri 2 mobile app**: an Android APK to sideload and an
+  iOS .ipa that **SideStore** re-signs on-device.
 - **Build output directory** — `./build.sh --output-dir DIR` copies the finished artifacts (the
   release installers plus the binary, or the debug binary) into DIR.
 
-Guide: [docs/AGENT_CONSOLE.md](docs/AGENT_CONSOLE.md) · Hermes-console history:
+Guide: [docs/AGENT_CONSOLE.md](docs/AGENT_CONSOLE.md) · how the console is wired:
 [docs/HERMES_CONSOLE.md](docs/HERMES_CONSOLE.md)
 
 ## Install
@@ -73,10 +65,11 @@ curl.exe -fsSL https://raw.githubusercontent.com/apoman123/VoiceAssistants/main/
 ```
 
 Or take a file straight from the [releases page](https://github.com/apoman123/VoiceAssistants/releases)
-— stable names, no version in them: `Jarvis-macos-arm64.dmg`, `Jarvis-macos-x64.dmg`,
-`Jarvis-windows-x64-setup.exe`, `Jarvis-linux-x64.AppImage`, `Jarvis-linux-x64.deb`,
-`Jarvis-linux-x64.rpm` (Linux is a beta). Pin a release with `JARVIS_VERSION=<tag>`, or point the
-scripts at another fork with `JARVIS_REPO=<owner>/<repo>`.
+— stable names, no version in them: `VoiceAssistants-macos-arm64.dmg`,
+`VoiceAssistants-macos-x64.dmg`, `VoiceAssistants-windows-x64-setup.exe`,
+`VoiceAssistants-linux-x64.AppImage`, `VoiceAssistants-linux-x64.deb`, `VoiceAssistants-linux-x64.rpm`
+(Linux is a beta). Pin a release with `VOICEASSISTANTS_VERSION=<tag>`, or point the scripts at
+another fork with `VOICEASSISTANTS_REPO=<owner>/<repo>` (the default is `apoman123/VoiceAssistants`).
 
 Build from source (macOS, Windows, Linux):
 
@@ -116,115 +109,102 @@ cd VoiceAssistants/showcase/tauri
 `./build.sh --output-dir DIR` (or `--out DIR`) additionally copies the finished artifacts — the
 installers plus the bare binary, or the debug binary in `dev` mode — into DIR:
 
-- **Windows** — run `nsis\Jarvis_<version>_x64-setup.exe`: no admin needed, it installs for your
-  user into `%LOCALAPPDATA%\Jarvis` and adds a Start menu shortcut. The `msi` folder beside it
-  holds the same app machine-wide (`Program Files\Jarvis`, asks for admin) — install one, not both.
-- **macOS** — drag `macos/Jarvis.app` into Applications, or mount the `.dmg` in `dmg/`.
+- **Windows** — run `nsis\VoiceAssistants_<version>_x64-setup.exe`: no admin needed, it installs
+  for your user into `%LOCALAPPDATA%\VoiceAssistants` and adds a Start menu shortcut. The `msi`
+  folder beside it holds the same app machine-wide (`Program Files\VoiceAssistants`, asks for
+  admin) — install one, not both.
+- **macOS** — drag `macos/VoiceAssistants.app` into Applications, or mount the `.dmg` in `dmg/`.
 - **Linux** — run the `.AppImage` in `appimage/`, or install the `.deb` / `.rpm` with your package
   manager.
 
-First launch writes settings, memory and logs to `~/Jarvis` (`%USERPROFILE%\Jarvis` on Windows);
-removal is [Uninstall](#uninstall) below.
+First launch writes settings, memory and logs to `~/VoiceAssistants`
+(`%USERPROFILE%\VoiceAssistants` on Windows); removal is [Uninstall](#uninstall) below.
 
 ## How it works
 
-The base assistant is unchanged:
+The base voice loop is unchanged — hold the talk keys and speak; the answer comes back out loud,
+and the brain behind it is Hermes:
 
 ```md
 1. Hold ⌃ + ⌥ and talk
-2. Jarvis reads your notes
-3. It answers out loud
-4. It points, draws or clicks
+2. The Hermes agent answers
+3. Out loud, in the voice you picked
+4. The session follows you to your phone
 ```
 
 <p align="center"><img src="docs/art/jarvis-shows-you-how.gif" width="49%" alt="Jarvis rings the button to click"> <img src="docs/art/jarvis-explains.gif" width="49%" alt="Jarvis sketches an answer on screen"></p>
 
-Your notes folder is the memory ("second brain"): every chat starts with your `AGENTS.md`, `_raw/`
-is read-only, outputs land in `_research/`. Shortcuts: talk `⌃ + ⌥` (Ctrl + Alt), highlight
-`⌃ + ⌘`, type `⌥ + ⌘`, show `⌃ + ⌥ + S`. Models: Gemini (free key from
-[AI Studio](https://aistudio.google.com/apikey)), Claude, ChatGPT, or local (Ollama, LM Studio —
-needs vision, tool calls, 32k+ context).
+Shortcuts: talk `⌃ + ⌥` (Ctrl + Alt), highlight `⌃ + ⌘`, type `⌥ + ⌘`, show `⌃ + ⌥ + S`.
 
-## Agents console
+## The console
 
-Open the **Agents** page in the desktop panel — a provider rail on top picks which agent the page
-talks to (Hermes, Codex, Claude Code, agy — whatever is installed):
+The desktop panel's **Sessions** and **Chat** tabs are the console; **Home** is the agent at a
+glance and the **Model** page carries the two picks that matter.
 
-- **Sessions** — the picked agent's recent conversations, newest first; Hermes merges every
-  profile (the profile filter narrows it), Codex and Claude Code read their own transcripts.
-  Open one to read it or keep talking in it.
-- **Chat** — type into any session (or dictate with the mic), or start a new chat. The 🔊 Voice
-  toggle turns the composer into a conversation loop: speak, hear the reply, mic re-arms. Replies
-  are one-shot (a "Thinking…" bubble, no token streaming); each has a read-aloud button.
-- **Cron / Skills / Artifacts** — the picked agent's scheduled jobs (Hermes), installed skills and
-  the folders its sessions worked in. An agent without a concept answers an honest "does not
-  report", never a spinner; the project's own jobs and skills sit in their cards below.
-- **Workspace** — the repository's branch state, diff and the safety-gated commit / push / PR
-  writes.
+- **Home** — the Hermes card: whether the gateway is running, the profile pick, the model in use
+  and the recent sessions across every profile. The action row greets the current profile —
+  **Show `<profile>`** brings the window forward.
+- **Sessions** — every Hermes session across profiles, merged newest-first, with a per-profile
+  picker (which also picks the profile new chats use), search, **New chat** and delete. Opening a
+  thread hands over to the Chat tab. The details column carries the agent's status, the phone
+  connection (QR pairing), the git workspace and the profiles.
+- **Chat** — the open session itself: replies stream in live into a markdown transcript. The
+  composer carries dictation, read-aloud on every reply, a permission-mode picker and the **🔊
+  Voice** conversation loop — speak, hear the reply, mic re-arms. The Chat tab follows the session
+  the voice assistant is talking in.
 - **Phone connection** — the toggle that serves the console on your LAN, with a QR to pair by
   scanning (below).
 
-Hermes data goes through the `hermes` CLI installed on your machine; Codex and Claude Code are read
-from their own data folders (`~/.codex`, `~/.claude`) plus their CLI when present; no database
-access, no extra services. Full walkthrough: [docs/AGENT_CONSOLE.md](docs/AGENT_CONSOLE.md) ·
-Hermes-console history: [docs/HERMES_CONSOLE.md](docs/HERMES_CONSOLE.md).
+Your message rides the `hermes` CLI's stdin (never argv) and the reply streams back over the same
+pipe; everything goes through the CLI installed on your machine — no database access, no extra
+services. Full walkthrough: [docs/AGENT_CONSOLE.md](docs/AGENT_CONSOLE.md) · wiring and
+guardrails: [docs/HERMES_CONSOLE.md](docs/HERMES_CONSOLE.md).
+
+## Voice
+
+The assistant talks; you pick how:
+
+- **Choose a voice** — one picker on the Speaking page spans the engines: **Fish Audio** (the
+  look's voice, or your cloned one), **Gemini** (30 presets) and **VoiceStudio**, a free engine
+  that runs on your computer and needs no key.
+- **Reply volume** — one slider scales every engine.
+- **Clone a reply voice** — upload a clear 10–60 second sample and Fish Audio clones it; spoken
+  replies then speak in that voice.
+- **Hands-free** — the talk keys (`⌃ + ⌥`) for quick questions, or the **🔊 Voice** loop in Chat
+  for a conversation: speak, hear the reply, mic re-arms.
 
 ## Mobile
 
 ### Quickest: your phone's browser (no install)
 
-1. Desktop panel → Hermes page → toggle **Allow phone connection**. The pane shows the pairing
-   token **once** (with a Copy button), a scannable QR of the same URL, and the address to open:
-   `http://<desktop-lan-ip>:8742/m/`.
+1. Desktop panel → Sessions page → the **Phone connection** card → toggle **Allow phone
+   connection**. It shows the pairing token **once** (with a Copy button), a scannable QR of the
+   same URL, and the address to open: `http://<desktop-lan-ip>:8742/m/`.
 2. On the phone, scan the QR with your camera, or open the address with the token appended as a
    URL fragment: `http://<desktop-lan-ip>:8742/m/#token=<paste>`. The page absorbs it into session
    storage — fragments are never sent to the server, so the token never appears in desktop logs.
 3. Loopback connections on the desktop itself never need the token. Turning the toggle off stops
    the server; **Reset token** issues a fresh one.
 
-### Running code on your phone
+The phone UI is dependency-free browser code (`showcase/mobileweb/`): sessions across every
+profile — open a transcript to read it, rename it or delete it — the profile pick in the chat
+composer, dictation and read-aloud via the browser's Web Speech APIs, and notifications when a
+reply lands while the tab is hidden.
 
-Every composer has a run-target toggle. Pick **📱 Phone** and the agent can wrap code in
-`phone-run` blocks: the phone app runs each snippet in a sandboxed Worker (no DOM, no network,
-hard timeout) and sends the output back to the agent, so it can verify or fix its own code.
-**🖥 Desktop** keeps the normal behaviour. Jobs enqueued from the desktop pane are claimed by
-the phone over the same LAN connection; the queue is ephemeral, token-gated and capped.
+### The mobile app
 
-### Android
-
-```bash
-cd mobile
-python scripts/build_native.py android   # needs the Android SDK and JDK 17
-```
-
-Produces `build/PersonalConsole.apk` — install it on the device. On the **Connect** screen enter
-the desktop address (e.g. `http://192.168.1.50:8742`; plain-LAN http is accepted for private
-ranges only), paste the pairing token, tap **Connect my desktop**.
-
-### iOS (Sidestore)
-
-No App Store account, no provisioning certificates — Sidestore re-signs the app on-device:
-
-1. On a macOS machine with Xcode: `cd mobile && python scripts/build_native.py ios` produces
-   `build/PersonalConsole-unsigned.ipa`.
-2. Sideload the unsigned IPA with **Sidestore**; it re-signs with your Apple ID.
-3. Connect as on Android. The app declares a local-networking ATS exception so cleartext LAN
-   http works; HTTPS origins remain the documented upgrade path.
-
-Details, security model and troubleshooting: [mobile/README.md](mobile/README.md) ·
-[showcase/mobileweb/README.md](showcase/mobileweb/README.md)
-
-## Mobile app
-
-The same phone UI ships as a native **Tauri 2 mobile app** (`showcase/mobile-tauri/`, the
-`showcase/mobileweb/` frontend in an Android/iOS shell). You don't build it yourself — GitHub
-Actions does, and the artifacts land on the [releases page](https://github.com/apoman123/VoiceAssistants/releases):
+The same phone UI ships as a native **Tauri 2 mobile app** (`showcase/mobile-tauri/`). You don't
+build it yourself — GitHub Actions does, and the artifacts land on the [releases page](https://github.com/apoman123/VoiceAssistants/releases):
 
 - **Android** — `hermes-mobile.apk`, debug-signed. Sideload it: open the file on the phone
-  (allow "unknown sources") or `adb install hermes-mobile.apk`.
+  (allow "unknown sources") or `adb install hermes-mobile.apk`. On the **Connect** screen enter
+  the desktop address (e.g. `http://192.168.1.50:8742`; plain-LAN http is accepted for private
+  ranges only), paste the pairing token, tap **Connect my desktop**.
 - **iOS** — `hermes-mobile.ipa`, unsigned, plus `hermes-source.json`, an AltStore/SideStore
   source. You install it with **SideStore**, which re-signs the .ipa with your own free Apple
-  ID — no Mac, no developer account, no certificates.
+  ID — no Mac, no developer account, no certificates. Connect as on Android. The app declares a
+  local-networking exception so cleartext LAN http works; HTTPS origins remain the documented
+  upgrade path.
 
 The **Mobile Release** workflow builds both on a `v*` tag (joining the desktop release as a
 draft — publish it first, SideStore can only download from published releases) or on a manual
@@ -262,26 +242,27 @@ Risky things start off. Defaults:
 }
 ```
 
-- Data goes only to the model you pick ([PRIVACY.md](PRIVACY.md))
+- Data goes to the Hermes agent you run — and on to the model provider it is configured with —
+  plus the voice services you pick ([PRIVACY.md](PRIVACY.md))
 - The LAN server binds your local network only, requires the pairing token from anything that is
-  not the desktop itself, and its only write route is the agent chat.
+  not the desktop itself, and its write routes (the chat, session delete and rename) are
+  token-gated; chat runs are serialized one at a time.
 
 ## Settings
 
-- Starters to copy into `~/Jarvis/Data/settings.json` (keys stay in the keychain): [Classic](docs/settings.classic.example.json), [Live](docs/settings.live.example.json)
+- Starters to copy into `~/VoiceAssistants/Data/settings.json` (keys stay in the keychain): [Classic](docs/settings.classic.example.json), [Live](docs/settings.live.example.json)
 
 ## Uninstall
 
 1. Quit the app and turn the LAN toggle off.
-2. Delete the data folder: `~/Jarvis` (Windows: `%USERPROFILE%\Jarvis`) — settings, memory,
-   sessions, logs and the LAN pairing token live there and nowhere else.
+2. Delete the data folder: `~/VoiceAssistants` (Windows: `%USERPROFILE%\VoiceAssistants`) —
+   settings, memory, sessions, logs and the LAN pairing token live there and nowhere else.
 3. Remove the app itself from your Applications folder / Start menu / desktop shortcut.
 
 ## Docs
 
-- [docs/AGENT_CONSOLE.md](docs/AGENT_CONSOLE.md) — the agents middleware console: providers, voice, phone
-- [docs/HERMES_CONSOLE.md](docs/HERMES_CONSOLE.md) — console, chat and phone setup guide
-- [mobile/README.md](mobile/README.md) — Expo app: pairing, security model, native builds
+- [docs/AGENT_CONSOLE.md](docs/AGENT_CONSOLE.md) — the console: sessions, chat, voice, phone
+- [docs/HERMES_CONSOLE.md](docs/HERMES_CONSOLE.md) — how the console is wired: transport, guardrails, pairing, building
 - [showcase/mobileweb/README.md](showcase/mobileweb/README.md) — the phone web UI
 - [sidestore/README.md](sidestore/README.md) — SideStore source + installing the mobile apps
 - [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [PRIVACY.md](PRIVACY.md)
@@ -293,8 +274,8 @@ Risky things start off. Defaults:
 - Based on [jarvis](https://github.com/EricTechPro/jarvis) by Eric Tech, itself based on
   [Roamies](https://github.com/KenKaiii/Roamies) by Ken Kai; agent: Ken Kai's
   [gg-framework](https://github.com/KenKaiii/gg-framework)
-- Forked and extended by apoman123 (2026-12): Hermes console, text chat with agents, LAN phone
-  companion, mobile web app and Expo client
+- Forked and extended by apoman123 (2026-12): the Hermes agent console, voice and text chat, LAN
+  phone companion and Tauri mobile apps
 - License: [AGPL-3.0](LICENSE). Share source if you ship changes
 - Other licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 

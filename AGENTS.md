@@ -1,20 +1,20 @@
 # AGENTS.md
 
-Jarvis (based on Roamies): a Tauri 2 desktop app (Rust shell in `showcase/tauri/src-tauri`), a Node sidecar that runs the
-agent (`showcase/tauri/sidecar`), shared browser JS in `showcase/jarvis`, macOS Swift helpers built by
+VoiceAssistants (a jarvis fork, based on Roamies): a Tauri 2 desktop app (Rust shell in `showcase/tauri/src-tauri`), a Node sidecar that runs the
+agent (`showcase/tauri/sidecar`), shared browser JS in `showcase/voiceassistants`, macOS Swift helpers built by
 `src-tauri/build.rs`, and two Windows helpers built by `build.sh` for Windows targets: voice
 (`src-tauri/voice-win`, Rust + Parakeet; `--transcribe <wav>` and `--test-audio <wav>` test speech without a
 Windows PC, see the top of its `main.rs`) and hands (`src-tauri/hands-win`, the twin of `hands/main.swift`: same
 commands and JSON, over Win32, UI Automation and Windows OCR). Only hands-win's `logic.rs` builds off Windows, so
-`cargo test` there runs its checks anywhere; `jarvis-hands --smoke` drives Notepad on a real Windows desktop (CI).
+`cargo test` there runs its checks anywhere; `voiceassistants-hands --smoke` drives Notepad on a real Windows desktop (CI).
 From a Mac, `cargo xwin check --target x86_64-pc-windows-msvc` type-checks the Windows code with the real SDK.
 
 Linux (beta) uses the same voice helper (`voice-win` builds for Linux too: ALSA mic, talk keys over X11, and a
-`toggle` command for `jarvis --talk` on Wayland) and no hands helper. Its shell code is `src-tauri/src/linux.rs`:
+`toggle` command for `voiceassistants --talk` on Wayland) and no hands helper. Its shell code is `src-tauri/src/linux.rs`:
 every window is an X11 window (`GDK_BACKEND=x11` on Wayland, through XWayland), the overlay lets clicks through by
 region (the page reports its click areas, `host.js` → `set_hit_rects`) instead of following the cursor, and
-screenshots, copying, Open at Login and AppImage-only updates live there. Debug aids: `JARVIS_TRACE=1` prints the
-overlay's click areas, and in debug builds `JARVIS_TEST_AUDIO=<wav>` stands in for the microphone.
+screenshots, copying, Open at Login and AppImage-only updates live there. Debug aids: `VOICEASSISTANTS_TRACE=1` prints the
+overlay's click areas, and in debug builds `VOICEASSISTANTS_TEST_AUDIO=<wav>` stands in for the microphone.
 
 ## Commands
 
@@ -34,18 +34,18 @@ copied to `target/debug/sidecar/` at build time), not the source, and serves the
 
 There is no ESLint ruleset yet. Formatting is enforced with Prettier (config in the
 repo-root `.prettierrc.json`, ignores in `.prettierignore`): from `showcase/tauri/sidecar`,
-`npm run format` rewrites first-party JS (sidecar modules, tests, `showcase/jarvis`,
+`npm run format` rewrites first-party JS (sidecar modules, tests, `showcase/voiceassistants`,
 `showcase/panel`, `showcase/onboarding`) and `npm run format:check` verifies it (the
 check CI can run). Style: 2-space indent, single quotes, semicolons, trailing commas,
 100-column width (a deliberate deviation from the 80-column Google limit: the dense
-regexes here do not wrap meaningfully). See `docs/CODE_QUALITY_PLAN.md`.
+regexes here do not wrap meaningfully).
 
 Releases: bump the version in `tauri.conf.json`, `Cargo.toml` and `Cargo.lock`, then push a matching `v*` tag (or run
 `.github/workflows/release.yml` by hand). It builds a macOS DMG (Apple silicon and Intel), an unsigned Windows installer
 and the Linux beta (AppImage, .deb, .rpm, built on Ubuntu 24.04 because ONNX Runtime needs glibc 2.38) into a draft
 GitHub release. Mac builds are signed and notarized only when the Apple secrets are set, and ad-hoc signed otherwise.
-The Linux leg may fail without stopping the release. Asset names carry no version (`Jarvis-macos-arm64.dmg`,
-`Jarvis-windows-x64-setup.exe`, ...) because the one-line installers `get.sh` (macOS, Linux) and `get.ps1` (Windows,
+The Linux leg may fail without stopping the release. Asset names carry no version (`VoiceAssistants-macos-arm64.dmg`,
+`VoiceAssistants-windows-x64-setup.exe`, ...) because the one-line installers `get.sh` (macOS, Linux) and `get.ps1` (Windows,
 stock PowerShell 5.1) download `releases/latest/download/<name>`. Keep the names in those scripts and in release.yml
 in step. `latest.json` is written only when the updater signing key is set.
 

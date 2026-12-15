@@ -1,8 +1,9 @@
 # Security policy
 
-Jarvis reads your AI provider API keys and OAuth tokens from your machine (`~/.gg/auth.json`) and runs a
-local agent that can take screenshots, read windows and read files, and, if you turn
-them on, click and type in other apps, write files and run commands. Security reports are taken seriously.
+VoiceAssistants is the interface for the Hermes agent: it runs a local sidecar that can take
+screenshots, read windows and read files, and, if you turn them on, click and type in other apps,
+write files and run commands — and it hands your messages to the `hermes` CLI on your machine,
+which reaches the agent's own model provider. Security reports are taken seriously.
 
 ## Supported versions
 
@@ -25,13 +26,11 @@ You'll get an acknowledgement within 7 days. Once a fix ships, the advisory will
 - the agent sidecar and its tools: file access, commands, screenshots, app control
 - the safety switches for writing files and running commands
 - the Tauri shell and its commands
-- the macOS helpers (voice and hands)
-- memory, settings and session files in `~/Jarvis/Data/`
+- the voice and hands helpers (macOS Swift; Windows Rust)
+- memory, settings and session files in `~/VoiceAssistants/Data/`
 - the LAN server and its pairing token (`showcase/tauri/sidecar/lan.mjs`, `lancontrol.mjs`)
-- the Hermes console chat path: the stdin transport, the run guardrails and the LAN write route
-- the phone-exec relay: the exec-jobs LAN routes, the pane's enqueue view and the on-device
-  sandbox (`showcase/tauri/sidecar/phoneexec.mjs`, `showcase/mobileweb/lib/phoneexec.js`) —
-  agent-authored code must never gain more reach than the queue grants
+- the Hermes chat path: the stdin transport, the stream-json reply path, the run guardrails and the
+  LAN write routes (chat, session delete/rename)
 
 ## Out of scope
 

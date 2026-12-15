@@ -1,25 +1,22 @@
-# Agents Console — user guide
+# Agent console — user guide
 
 The VoiceAssistants desktop app is **the Hermes agent's interface**: the chat — desktop, voice
-loop and the phone — runs through the Hermes agent installed on the machine. The **Agents** tab
-is its console (threads, cron, skills, artifacts, voice chat), and the rest of the app shows the
-agent's state: which profile answers, what it remembers, what it can do and what it has done.
-The phone companion reaches the same agent over your LAN, by voice or text.
+loop and the phone — runs through the Hermes agent installed on the machine (the `hermes` CLI).
+Hermes is the one backend: there is no provider rail and no second agent to pick. The console lives
+in the panel's **Sessions** and **Chat** tabs; **Home** shows the agent at a glance and the
+**Model** page carries the two picks that matter. The phone companion reaches the same agent over
+your LAN, by voice or text.
 
-Other agent CLIs (Codex, Claude Code, the Antigravity CLI) are no longer wired in; the registry
-shape (`showcase/tauri/sidecar/agentregistry.mjs`) stays so a future version can add providers
-without touching the UI, the LAN API or the phone.
-
-Plan and design rationale: `docs/AGENT_MIDDLEWARE_PLAN.md`; the Hermes-console history and the
-t3code pattern adoption: `docs/HERMES_CONSOLE_PLAN.md`, `docs/T3CODE_STUDY_AND_ADOPTION_PLAN.md`.
+Design background: the t3code-pattern adoption study
+(`docs/T3CODE_STUDY_AND_ADOPTION_PLAN.md`).
 
 ## The agent status
 
-The Agents page opens with one status pill: the Hermes CLI's presence dot and version. A missing
+The Sessions page opens with one status card: the Hermes CLI's presence dot and version. A missing
 CLI shows its install hint instead of a spinner; nothing ever hangs on "Loading…".
 
-Binaries outside PATH: `JARVIS_HERMES_BIN` points the probe at an explicit executable;
-`JARVIS_HERMES_HOME` moves the data folder.
+Binaries outside PATH: `VOICEASSISTANTS_HERMES_BIN` points the probe at an explicit executable;
+`VOICEASSISTANTS_HERMES_HOME` moves the data folder.
 
 ## Profiles
 
@@ -28,96 +25,96 @@ The app carries a profile pick of its own — **the profile the chat answers as*
 
 - **Home** — the Hermes card carries the profile picker; the pick takes effect from the next
   turn on (desktop chat, the voice loop and the phone all follow it).
-- **Model page → Hermes tab** — the same picker, plus the model pick (the agent's catalog, see
-  below) and the way back to the app's own models.
-- **Agents page** — the sidebar's Profile filter browses one profile's threads (or every
-  profile's, merged) and the chat started there follows the filter.
+- **Model page** — the same picker, plus the model pick (the agent's catalog, fetched by
+  `hermes model`; an empty catalog says so).
+- **Sessions** — the sidebar's profile picker narrows the thread list to one profile (or shows
+  every profile's, merged) and also picks the profile new chats use.
 
 The pick defaults to the CLI's active profile; choosing a named profile pins it (`hermes
 profile use` in a terminal does the same thing CLI-wide).
 
-## What the Agents page shows
+## Sessions — every thread, one list
 
-- **Sessions** — the agent's recent conversations, newest first; every profile's store merged
-  (the sidebar filter narrows it). Opening one shows the transcript; **New chat** starts a
-  conversation on the picked profile.
-- **Cron** — the profile's scheduled jobs (`hermes cron list`), with state, schedule and last
-  run; a job's detail carries its run history.
-- **Skills** — the profile's installed skills (`hermes skills list`).
-- **Artifacts** — the folders the agent's recent sessions worked in, each counting its sessions.
-- **Chat** — the composer under the conversation: dictation mic, read-aloud on every reply,
-  permission mode, run-target toggle (🖥 Desktop / 📱 Phone) and the **🔊 Voice** conversation
-  loop — speak your message, hear the reply, and the mic re-arms by itself. Chat resumes the
-  session across turns.
+The sidebar lists **every profile's** sessions merged newest-first, each row tagged with its
+profile. Search filters by title or id; a profile whose store cannot be read is named in a warning
+line instead of breaking the list. **+ New chat** starts a conversation on the picked profile; a
+row's **×** deletes it (after a confirm); opening a thread hands over to the Chat tab. The
+details column carries the agent's status, the phone connection (QR pairing), the git workspace
+and the profiles.
+
+## Chat — the conversation itself
+
+Chat and session are one thing: open a thread (or start a new one) and it opens in the **Chat**
+tab.
+
+- Replies **stream in live** into the transcript, rendered as markdown.
+- The composer carries the **dictation mic**, **read-aloud** on every reply, a **permission
+  mode** picker and the **🔊 Voice** conversation loop: speak your message, hear the reply, and
+  the mic re-arms by itself.
+- The session **resumes across turns** — the CLI continues the exact session with `--resume`.
+  Your message rides the CLI's stdin, never argv.
+- The Chat tab follows the session the voice assistant is talking in.
+- Hard guardrails: one run is capped at 300 s and 20 tool turns, and runs are serialized one at
+  a time — the agent never runs two conversations at once. A failed send comes back as a typed
+  error state; it never wedges the chat.
 
 ## Home — the agent at a glance
 
-The Home page carries a **Hermes agent** card: whether the gateway is running (its PID and
-ticker heartbeat), the profile pick, the model in use, and the recent sessions across every
-profile (title, profile, last active). It refreshes with the panel state; a stopped gateway still
-answers turns — only scheduled jobs wait for it.
+The Home page carries a **Hermes** card: whether the gateway is running (its PID and ticker
+heartbeat), the profile pick, the model in use, and the recent sessions across every profile
+(title, profile, last active). The action row greets the current profile — a **Show `<profile>`**
+button brings the window forward. It refreshes with the panel state; a stopped gateway still
+answers turns — only the agent's own scheduled jobs wait for it.
 
-## Memory — the agent's own memory
+## Model — the two picks
 
-The Memory page's **Agent memory** tab reads the picked profile's `MEMORY.md` (the long-term
-memory the agent keeps for itself) and shows it as-is. The app's own tabs — What I remember and
-Commitments — keep working underneath.
+The Model page is the Hermes pick and nothing else: which **profile** answers the chat, and which
+**model** it runs on inside that profile (the agent's catalog, fetched by `hermes model` once; an
+empty catalog says so). This app is that agent's interface — one agent to configure.
 
-## Abilities — what the agent can do
+## Voice
 
-Each Abilities tab leads with the picked profile's own data, read on demand:
-
-- **Skills** — the profile's installed skills as a list (name, category, source, trust, status).
-- **Connections** — the apps the profile connects through (`hermes connectors list`) and its MCP
-  servers (`hermes mcp list`).
-- **Routines** — the profile's cron jobs with their summary (how many, how many active).
-
-The app's own pieces (learned how-tos, its MCP connections, its scheduled jobs and routines)
-follow below each tab, unchanged.
-
-## The chat's backend (Model page)
-
-**When nothing is picked and Hermes is installed, the chat runs through Hermes by default** —
-this app is that agent's interface. The **Model** page's **Hermes** tab shows the agent's
-presence, its model catalog (fetched by `hermes model` once; an empty catalog says so) and the
-two picks: the **profile** the chat answers as and the **model** it runs on inside that profile.
-**Back to app models** forces the app's own provider models (the Default tab), which keep working
-exactly as before; with no Hermes installed and nothing picked, the chat behaves exactly as it
-always did.
+The console folds the app's voice features into the composer: dictation arms one listen through
+the app's voice helper and the transcript lands in the draft; every reply carries a read-aloud
+button; the 🔊 loop speaks each reply and re-arms the mic. The reply voice comes from the unified
+**Choose a voice** picker on the Speaking page — Fish Audio (the look's voice or your clone),
+Gemini's 30 presets or VoiceStudio (a free engine that runs on this computer) — with a
+reply-volume slider. See the README's [Voice](../README.md#voice) section.
 
 ## The phone
 
-The phone companion (browser at `http://<desktop-ip>:8742/m/`, QR pairing, or the installed
-Expo app) reaches the same agent: sessions, profiles, cron, status, the profile pick in the chat
-composer, dictation and read-aloud via the browser's Web Speech APIs, and notifications when a
-reply lands while the tab is hidden.
+The phone companion (browser at `http://<desktop-ip>:8742/m/`, QR pairing, or the Tauri 2 mobile
+app) reaches the same agent: sessions across every profile — open a transcript to read it, rename
+it or delete it — the profile pick in the chat composer, dictation and read-aloud via the
+browser's Web Speech APIs, and notifications when a reply lands while the tab is hidden. Pairing
+walkthrough: [docs/HERMES_CONSOLE.md](HERMES_CONSOLE.md).
 
 ## How it is wired
 
 ```
-panel (Agents page, Home, Model, Memory, Abilities) ──agent_console / hermemem / hermes_abilities──▶ sidekick
-phone (LAN /m)                                     ──/api/agents/*──────────────────────────────▶ lan.mjs
-                                                     both ──▶ agentregistry ──▶ agenthermes ──▶ hermes.mjs ──▶ hermes CLI
+panel (Sessions + Chat tabs, Home, Model) ──agent_console──────────────▶ sidekick
+phone (LAN /m)                            ──/api/agents/*────────────▶ lan.mjs
+                                            both ──▶ agentregistry ──▶ agenthermes ──▶ hermes.mjs ──▶ hermes CLI
 ```
 
-- `showcase/tauri/sidecar/agentregistry.mjs` — the registry: the one descriptor, capabilities,
-  detection, routing.
-- `agenthermes.mjs` — the adapter: sessions, transcripts, cron, skills, artifacts, chat, status,
-  profiles, plus the MCP/connector tables; a missing binary is a typed `provider_missing` with
-  the install hint.
-- `agentconsole.mjs` — the panel protocol (`agent_console` in, `{kind:'agents'}` out); the
-  legacy `hermes_console` route keeps answering untouched.
-- `agentbackends.mjs` / `hermesengine.mjs` — the Model page's backend snapshot (detection, the
-  catalog models, the profiles) and the Hermes chat engine (stream-json turns, session resume,
-  `-p` profile, `-m` model).
-- `sidekick.mjs` — the Home card's snapshot (gateway + recent sessions), the `hermemem` route
-  (a profile's MEMORY.md) and the `hermes_abilities` route (skills / connections / cron jobs).
-- `lan.mjs` — `/api/agents/providers`, `/api/agents/<id>/<view>` and the serialized
-  `POST /api/agents/<id>/chat`; `/api/hermes/*` stays as the legacy alias.
+- `showcase/tauri/sidecar/agentregistry.mjs` — the registry: the one descriptor (Hermes),
+  capabilities, detection, routing.
+- `agenthermes.mjs` — the adapter: sessions, transcripts, chat, status, profiles, plus the
+  MCP/connector tables; a missing binary is a typed `provider_missing` with the install hint.
+- `agentconsole.mjs` — the panel protocol (`agent_console` in, `{kind:'agents'}` out); the legacy
+  `hermes_console` route keeps answering untouched.
+- `hermesengine.mjs` / `agentstream.mjs` — the chat engine: `hermes chat -Q --format
+  stream-json` turns streamed live into the panel, the session resumed with `--resume`, `-p`
+  profile and `-m` model; the voice path rides the same engine.
+- `hermes.mjs` — the CLI layer: profiles, sessions, transcripts and status browsing plus the
+  write paths (chat, session delete, session rename). Env overrides: `VOICEASSISTANTS_HERMES_BIN`,
+  `VOICEASSISTANTS_HERMES_HOME`.
+- `sidekick.mjs` — the Home card's snapshot (gateway + recent sessions).
+- `lan.mjs` — `/api/agents/providers`, `/api/agents/<id>/<view>` and the serialized chat write
+  plus the session delete/rename routes; `/api/hermes/*` stays as the legacy alias.
 
-Safety is unchanged: every write path still rides `safety.mjs`, the git gate stays on the
-desktop pane, the phone-exec relay never reaches the agent, and chat runs stay serialized and
-budgeted.
+Safety is unchanged: every write path still rides `safety.mjs`, the git gate stays on the desktop
+pane, and chat runs stay serialized and budgeted.
 
 ## Testing
 
@@ -126,5 +123,4 @@ cd showcase/tauri/sidecar
 npm test                                   # unit + integration, incl. the agent modules
 node test/agent-smoke.manual.mjs           # system smoke: real sidekick, real CLIs when present
 cd ../../mobileweb && npm test             # the phone web UI, incl. the agents API helpers
-cd ../../mobile && npm test && npm run typecheck && npx eslint .   # the Expo app
 ```
