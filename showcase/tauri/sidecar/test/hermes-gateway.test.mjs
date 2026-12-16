@@ -2,8 +2,10 @@
 // Everything is injected (FakeWebSocket / fake fetch / fake spawn / fake run) so the suite never
 // touches the real hermes binary or network; run.mjs also gives each file a fake HOME.
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import {
   HermesGateway,
+  gatewayChatTurn,
   ensureHermesServer,
   stopHermesServer,
   parseServeStatus,
@@ -221,6 +223,81 @@ assert.equal(hermesServeUrl(9121), 'http://127.0.0.1:9121');
   assert.equal(base, 'http://127.0.0.1:9121');
   assert.equal(spawned, true);
   stopHermesServer();
+}
+
+// ── gatewayChatTurn ──────────────────────────────────────────────────────────────────────────
+// A minimal gateway stand-in: records sends and resolves them from a results map; the test emits
+// the turn's events directly — the verified message.delta -> message.complete flow.
+class MockGateway extends EventEmitter {
+  constructor(results = {}) {
+    super();
+    this.sends = [];
+    this.results = results;
+  }
+  send(method, params) {
+    this.sends.push({ method, params });
+    const r = this.results[method];
+    return Promise.resolve(r !== undefined ? r : { status: 'streaming' });
+  }
+}
+const submitted = (gw) => gw.sends.find((s) => s.method === 'prompt.submit');
+
+// A fresh session streams a reply chunk by chunk and resolves with the complete text.
+{
+  const gw = new MockGateway({ 'session.create': { session_id: 'rt1', stored_session_id: 'st1' } });
+  const deltas = [];
+  const turnP = gatewayChatTurn(gw, { text: 'hi', onDelta: (t) => deltas.push(t) });
+  await waitUntil(() => submitted(gw));
+  assert.equal(submitted(gw).params.session_id, 'rt1', 'submit targets the runtime session id');
+  gw.emit('event', 'message.delta', { text: 'Hello' }, 'rt1');
+  gw.emit('event', 'message.delta', { text: ' there' }, 'rt1');
+  gw.emit('event', 'message.complete', { text: 'Hello there' }, 'rt1');
+  const result = await turnP;
+  assert.equal(result.sessionId, 'rt1');
+  assert.equal(result.reply, 'Hello there');
+  assert.deepEqual(deltas, ['Hello', ' there']);
+  assert.equal(gw.listenerCount('event'), 0, 'turn unsubscribes on completion');
+}
+
+// Resuming an existing session skips session.create and submits to the given id.
+{
+  const gw = new MockGateway();
+  const turnP = gatewayChatTurn(gw, { text: 'hi', sessionId: 'existing1' });
+  await waitUntil(() => submitted(gw));
+  assert.equal(
+    gw.sends.some((s) => s.method === 'session.create'),
+    false,
+    'no session.create when resuming',
+  );
+  assert.equal(submitted(gw).params.session_id, 'existing1');
+  gw.emit('event', 'message.complete', { text: 'done' }, 'existing1');
+  const result = await turnP;
+  assert.equal(result.sessionId, 'existing1');
+  assert.equal(result.reply, 'done');
+}
+
+// An error event rejects the turn and still cleans up its listener.
+{
+  const gw = new MockGateway({ 'session.create': { session_id: 'rt1' } });
+  const turnP = gatewayChatTurn(gw, { text: 'hi' });
+  await waitUntil(() => submitted(gw));
+  gw.emit('event', 'error', { message: 'model exploded' }, 'rt1');
+  await assert.rejects(turnP, /model exploded/);
+  assert.equal(gw.listenerCount('event'), 0, 'turn unsubscribes on error');
+}
+
+// Events belonging to a different session are ignored.
+{
+  const gw = new MockGateway({ 'session.create': { session_id: 'rt1' } });
+  const deltas = [];
+  const turnP = gatewayChatTurn(gw, { text: 'hi', onDelta: (t) => deltas.push(t) });
+  await waitUntil(() => submitted(gw));
+  gw.emit('event', 'message.delta', { text: 'OTHER' }, 'other-session');
+  gw.emit('event', 'message.delta', { text: 'MINE' }, 'rt1');
+  gw.emit('event', 'message.complete', { text: 'MINE' }, 'rt1');
+  const result = await turnP;
+  assert.deepEqual(deltas, ['MINE'], 'events from other sessions are ignored');
+  assert.equal(result.reply, 'MINE');
 }
 
 console.log('hermes gateway tests: passed');

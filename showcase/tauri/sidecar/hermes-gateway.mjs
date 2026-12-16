@@ -299,3 +299,60 @@ export function stopHermesServer() {
     serverProc = null;
   }
 }
+
+// ── Chat turn ────────────────────────────────────────────────────────────────────────────────
+// One conversation turn over the gateway, verified against a live `hermes serve`:
+// session.create -> prompt.submit (returns {status:'streaming'} immediately) -> the reply
+// streams as message.delta{text} events -> message.complete{text} ends the turn. thinking.delta
+// and the session.*/title pushes are ignored here (the panel renders those separately).
+
+/**
+ * Runs one chat turn: ensures a session, submits the prompt, relays each streamed chunk to
+ * `onDelta`, and resolves with the final text when the turn completes.
+ *
+ * Args:
+ *   gateway — a connected HermesGateway.
+ *   text — the user's message.
+ *   sessionId — resume an existing session; omit to create a fresh one.
+ *   onDelta — (chunkText) called per streamed piece, for live rendering.
+ *
+ * Returns:
+ *   { sessionId, reply } — the session the turn ran in and its full final text.
+ *
+ * Raises:
+ *   Error — when the gateway reports an `error` event or the submit fails.
+ */
+export async function gatewayChatTurn(gateway, { text, sessionId = null, onDelta = null } = {}) {
+  let sid = sessionId;
+  if (!sid) {
+    const created = await gateway.send('session.create', { source: 'gui' });
+    sid = created.session_id || created.stored_session_id;
+  }
+  return new Promise((resolve, reject) => {
+    let full = '';
+    let settled = false;
+    const done = (err, result) => {
+      if (settled) return;
+      settled = true;
+      gateway.off('event', onEvent);
+      if (err) reject(err);
+      else resolve(result);
+    };
+    const onEvent = (type, payload, evSid) => {
+      if (evSid && sid && evSid !== sid) return; // another session's stream
+      if (type === 'message.delta' || type === 'message.token') {
+        const chunk = payload?.text || '';
+        if (chunk) {
+          full += chunk;
+          onDelta?.(chunk);
+        }
+      } else if (type === 'message.complete') {
+        done(null, { sessionId: sid, reply: payload?.text != null ? payload.text : full });
+      } else if (type === 'error') {
+        done(new Error(payload?.message || payload?.error || 'agent error'));
+      }
+    };
+    gateway.on('event', onEvent);
+    gateway.send('prompt.submit', { session_id: sid, text }).catch(done);
+  });
+}
