@@ -228,6 +228,44 @@ const said = await chat({ text: 'ping', sessionId: 'local-abc' }, { env: {}, run
 assert.equal(said.reply, 'pong');
 assert.equal(said.sessionId, 'local-abc');
 
+// With a live gateway, chat() runs the turn over it (gatewayChatTurn) instead of the CLI: the
+// listed session id is resumed to a runtime id, the reply streams through onDelta, and the
+// persistent (listed) id is handed back so the thread stays resumable. The CLI fixture ('pong')
+// must NOT appear — that is what proves the gateway path was taken, not the fallthrough.
+{
+  const { EventEmitter } = await import('node:events');
+  class Gw extends EventEmitter {
+    sends = [];
+    send(method, params) {
+      this.sends.push({ method, params });
+      if (method === 'session.resume')
+        return Promise.resolve({ session_id: 'rt1', resumed: 'local-xyz' });
+      if (method === 'session.create')
+        return Promise.resolve({ session_id: 'rt1', stored_session_id: 'st1' });
+      return Promise.resolve({ status: 'streaming' });
+    }
+  }
+  const gw = new Gw();
+  const deltas = [];
+  const turn = chat(
+    { text: 'hi', sessionId: 'local-xyz' },
+    { env: {}, run: richRun, gateway: gw, onDelta: (t) => deltas.push(t) },
+  );
+  const t0 = Date.now();
+  while (!gw.sends.some((s) => s.method === 'prompt.submit')) {
+    if (Date.now() - t0 > 2000) throw new Error('gateway turn never submitted');
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  assert.equal(gw.sends.find((s) => s.method === 'session.resume').params.session_id, 'local-xyz');
+  assert.equal(gw.sends.find((s) => s.method === 'prompt.submit').params.session_id, 'rt1');
+  gw.emit('event', 'message.delta', { text: 'Hello' }, 'rt1');
+  gw.emit('event', 'message.complete', { text: 'Hello there' }, 'rt1');
+  const r = await turn;
+  assert.equal(r.reply, 'Hello there', 'the gateway reply, not the CLI fixture');
+  assert.equal(r.sessionId, 'local-xyz', 'hands back the listed id so the thread stays resumable');
+  assert.deepEqual(deltas, ['Hello']);
+}
+
 // Artifacts skip sessions without a workspace and count the one that has it.
 const arts2 = await artifacts({}, { env: {}, run: richRun });
 assert.deepEqual(
