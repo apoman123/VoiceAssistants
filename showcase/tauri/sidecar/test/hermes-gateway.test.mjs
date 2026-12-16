@@ -253,7 +253,11 @@ const submitted = (gw) => gw.sends.find((s) => s.method === 'prompt.submit');
   gw.emit('event', 'message.delta', { text: ' there' }, 'rt1');
   gw.emit('event', 'message.complete', { text: 'Hello there' }, 'rt1');
   const result = await turnP;
-  assert.equal(result.sessionId, 'rt1');
+  assert.equal(
+    result.sessionId,
+    'st1',
+    'hands back the persistent (stored) id, not the runtime id',
+  );
   assert.equal(result.reply, 'Hello there');
   assert.deepEqual(deltas, ['Hello', ' there']);
   assert.equal(gw.listenerCount('event'), 0, 'turn unsubscribes on completion');
@@ -277,7 +281,11 @@ const submitted = (gw) => gw.sends.find((s) => s.method === 'prompt.submit');
   assert.equal(submitted(gw).params.session_id, 'rt2', 'submit uses the runtime id from resume');
   gw.emit('event', 'message.complete', { text: 'done' }, 'rt2');
   const result = await turnP;
-  assert.equal(result.sessionId, 'rt2');
+  assert.equal(
+    result.sessionId,
+    'existing1',
+    'hands back the listed id so the thread stays resumable',
+  );
   assert.equal(result.reply, 'done');
 }
 

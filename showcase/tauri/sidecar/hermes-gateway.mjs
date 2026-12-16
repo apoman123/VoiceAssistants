@@ -323,15 +323,21 @@ export function stopHermesServer() {
  *   Error — when the gateway reports an `error` event or the submit fails.
  */
 export async function gatewayChatTurn(gateway, { text, sessionId = null, onDelta = null } = {}) {
+  // sid is the runtime id prompt.submit targets and events carry; persistent is the listed/stored
+  // id handed back so the caller's thread stays resumable — runtime ids are ephemeral (they change
+  // on every resume) and session.resume only accepts the listed id.
   let sid = sessionId;
+  let persistent = sessionId;
   if (!sid) {
     const created = await gateway.send('session.create', { source: 'gui' });
     sid = created.session_id || created.stored_session_id;
+    persistent = created.stored_session_id || created.session_id;
   } else {
     // The chat tab holds a listed/stored session id; resume it to the runtime id the gateway
     // streams events for (verified: session.resume(listed id) -> {session_id: <runtime>}).
     const resumed = await gateway.send('session.resume', { session_id: sid, omit_messages: true });
     sid = resumed.session_id || sid;
+    persistent = resumed.resumed || sessionId;
   }
   return new Promise((resolve, reject) => {
     let full = '';
@@ -352,7 +358,7 @@ export async function gatewayChatTurn(gateway, { text, sessionId = null, onDelta
           onDelta?.(chunk);
         }
       } else if (type === 'message.complete') {
-        done(null, { sessionId: sid, reply: payload?.text != null ? payload.text : full });
+        done(null, { sessionId: persistent, reply: payload?.text != null ? payload.text : full });
       } else if (type === 'error') {
         done(new Error(payload?.message || payload?.error || 'agent error'));
       }
