@@ -195,6 +195,7 @@ import {
 } from './speech.mjs';
 import { createSpeaker, scalePcm, voiceProblemText, voiceWhy } from './speaker.mjs';
 import { ensureNeuttsServer, stopNeuttsServer } from './neutts.mjs';
+import { HermesGateway, ensureHermesServer, stopHermesServer } from './hermes-gateway.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
 import { handoffNote } from './quote.mjs';
 import {
@@ -776,6 +777,92 @@ if (tts().id === 'neutts')
   ensureNeuttsServer({ dataDir: DATA_DIR, log: (kind, data) => logLine(kind, data) })
     .then(() => speech.checkNeutts())
     .catch((e) => console.error('neutts server', e?.message));
+
+// ── Hermes WS gateway (chat-parity foundation) ─────────────────────────────────────────────
+// Brings up `hermes serve` and connects the JSON-RPC/WS gateway at boot, so the gateway-backed
+// chat pieces — clarify/approval prompts, attachments, live todo/process/subagent status — are
+// ready when the panel asks. Best-effort: a failure here only leaves those features dark; the
+// CLI chat path keeps working. hermes serve is single-instance per host, so ensureHermesServer
+// attaches to an existing one instead of spawning a second.
+let hermesGateway = null;
+
+/**
+ * Connects the gateway to a running `hermes serve`, tells it we can answer server requests
+ * (clarify/approval), and forwards its events and server requests to the panel.
+ */
+async function connectHermesGateway(baseUrl) {
+  const gw = new HermesGateway({
+    baseUrl,
+    profile: config.hermesProfile ?? null,
+    log: (kind, data) => logLine(kind, data),
+  });
+  hermesGateway = gw;
+  gw.on('event', (type, payload, sessionId) =>
+    send({
+      type: 'panel',
+      msg: { kind: 'agents', view: 'gatewayEvent', type, payload, sessionId },
+    }),
+  );
+  gw.on('serverRequest', (method, params, id) =>
+    send({
+      type: 'panel',
+      msg: { kind: 'agents', view: 'gatewayRequest', method, params, id },
+    }),
+  );
+  const onGatewayClose = () => {
+    if (hermesGateway === gw) hermesGateway = null;
+    send({ type: 'panel', msg: { kind: 'agents', view: 'gatewayState', connected: false } });
+  };
+  gw.on('close', onGatewayClose);
+  try {
+    await gw.connect();
+    // Advertise that we can answer server requests; best-effort — a gateway that rejects these
+    // still serves basic chat.
+    await gw.send('client.capabilities', { server_requests: true }).catch(() => {});
+    await gw
+      .send('client.capabilities', {
+        client: { name: 'voiceassistants', version: VERSION, kind: 'desktop' },
+      })
+      .catch(() => {});
+    send({
+      type: 'panel',
+      msg: { kind: 'agents', view: 'gatewayState', connected: true, baseUrl },
+    });
+    logLine('hermes_gateway_connected', { baseUrl });
+  } catch (e) {
+    logLine('hermes_gateway_connect_failed', { message: e?.message });
+  }
+}
+
+/**
+ * Handles a panel gateway request: answer a pending server request (clarify/approval) with
+ * `respond`, or run an RPC and return its result to the panel.
+ */
+async function handleHermesGateway(m) {
+  if (!hermesGateway)
+    return {
+      type: 'panel',
+      msg: {
+        kind: 'agents',
+        view: 'gatewayRpc',
+        echo: m.echo ?? null,
+        error: { message: 'gateway not connected' },
+      },
+    };
+  if (m.action === 'respond') {
+    hermesGateway.respond(m.id, m.result);
+    return null;
+  }
+  const result = await hermesGateway.send(String(m.method ?? ''), m.params ?? {});
+  return {
+    type: 'panel',
+    msg: { kind: 'agents', view: 'gatewayRpc', echo: m.echo ?? null, method: m.method, result },
+  };
+}
+
+ensureHermesServer({ log: (kind, data) => logLine(kind, data) })
+  .then((baseUrl) => connectHermesGateway(baseUrl))
+  .catch((e) => console.error('hermes gateway', e?.message));
 // Read once, and again later if the keychain couldn't be read yet (locked at login, or its prompt unanswered): before,
 // one failed read left spoken replies off until the app restarted.
 /** Loads every service's key once, retrying while the keychain can't be read. */
@@ -6774,6 +6861,14 @@ createInterface({ input: process.stdin })
           send(r);
         })
         .catch((e) => console.error('agent console', e));
+    } else if (m.type === 'hermes_gateway') {
+      // Panel-driven gateway traffic: RPC calls and clarify/approval answers. The sidecar owns
+      // the WS connection; the panel steers it through here.
+      handleHermesGateway(m)
+        .then((r) => {
+          if (r) send(r);
+        })
+        .catch((e) => console.error('hermes gateway rpc', e));
     } else if (m.type === 'lan_control') {
       handleLanControl(m, lanCtl)
         .then(send)
@@ -7017,6 +7112,8 @@ createInterface({ input: process.stdin })
     agents.stopAll();
     mcp.dispose();
     stopNeuttsServer();
+    hermesGateway?.close();
+    stopHermesServer();
     closeSpare();
     Promise.race([flushWrites(), new Promise((r) => setTimeout(r, 3000))]).finally(() =>
       process.exit(0),
