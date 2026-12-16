@@ -1,0 +1,301 @@
+// Hermes WS gateway client — speaks the JSON-RPC 2.0 "TUI gateway" that `hermes serve`
+// exposes (the same protocol the Hermes desktop app and hermes-mobile use). Loopback flow:
+// read the session token the dashboard embeds in its SPA HTML, dial ws://host/api/ws?token=***
+// then exchange JSON-RPC. Events arrive as {jsonrpc, method:"event", params:{type, payload}};
+// the gateway can also send server->client requests (clarify, approval, sudo, ...) that must be
+// answered with a same-id result frame via respond(). Modeled on hermes-mobile's HermesWsClient
+// (a reference, reimplemented here for our sidecar), not a copy of its code.
+
+import { EventEmitter } from 'node:events';
+import { spawn } from 'node:child_process';
+import { hermesBin, runHermes } from './hermes.mjs';
+
+const TOKEN_RE = /__HERMES_SESSION_TOKEN__\s*=\s*"([^"]+)"/;
+
+/**
+ * One connection to a Hermes backend gateway. Emits 'ready' (once, with the gateway.ready
+ * payload), 'event' (type, payload, sessionId) plus a per-type event named after `type`, and
+ * 'serverRequest' (method, params, id) for clarify/approval/etc. Send RPCs with send(); answer
+ * server requests with respond(id, result). Reconnect/health is the caller's job for now.
+ */
+export class HermesGateway extends EventEmitter {
+  /**
+   * @param {object} o
+   * @param {string} [o.baseUrl] dashboard origin (hermes serve), e.g. http://127.0.0.1:9120
+   * @param {function} [o.fetchImpl] fetch implementation (injectable for tests)
+   * @param {function} [o.WebSocketImpl] WebSocket constructor (injectable for tests)
+   * @param {function} [o.log] (kind, data) logger
+   * @param {string|null} [o.profile] Hermes profile to inject into every RPC's params
+   */
+  constructor({
+    baseUrl = 'http://127.0.0.1:9120',
+    fetchImpl = fetch,
+    WebSocketImpl = globalThis.WebSocket,
+    log = () => {},
+    profile = null,
+  } = {}) {
+    super();
+    Object.assign(this, {
+      baseUrl: String(baseUrl).replace(/\/$/, ''),
+      fetchImpl,
+      WebSocketImpl,
+      log,
+      profile,
+    });
+    this.ws = null;
+    this.seq = 0;
+    this.pending = new Map(); // request id -> { resolve, reject }
+    this._readyResolve = null;
+    this._readyReject = null;
+    this.readyPromise = null;
+  }
+
+  /** Reads the loopback session token the dashboard embeds in its SPA HTML. */
+  async fetchToken() {
+    const res = await this.fetchImpl(this.baseUrl + '/');
+    const html = await res.text();
+    const m = html.match(TOKEN_RE);
+    if (!m)
+      throw new Error(
+        'dashboard HTML has no __HERMES_SESSION_TOKEN__ (is `hermes serve` running on ' +
+          this.baseUrl +
+          '?)',
+      );
+    return m[1];
+  }
+
+  /**
+   * Connects and waits for the gateway.ready handshake.
+   *
+   * Args:
+   *   readyTimeout — ms to wait for gateway.ready before rejecting (default 20000).
+   *
+   * Returns:
+   *   The gateway.ready payload.
+   */
+  async connect({ readyTimeout = 20000 } = {}) {
+    const token = await this.fetchToken();
+    const url = this.baseUrl.replace(/^http/, 'ws') + '/api/ws?token=' + encodeURIComponent(token);
+    this.readyPromise = new Promise((resolve, reject) => {
+      this._readyResolve = resolve;
+      this._readyReject = reject;
+    });
+    const ws = new this.WebSocketImpl(url);
+    this.ws = ws;
+    ws.onopen = () => this.log('gateway_ws_open', { base: this.baseUrl });
+    ws.onmessage = (e) => this._onMessage(e.data);
+    ws.onerror = (e) => this.log('gateway_ws_error', { message: e?.message || String(e) });
+    ws.onclose = (e) => this._onClose(e);
+    const timer = setTimeout(
+      () => this._readyReject?.(new Error('gateway.ready timed out')),
+      readyTimeout,
+    );
+    timer.unref?.();
+    try {
+      return await this.readyPromise;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Parses one frame: an event notification, a server->client request, or a result/error. */
+  _onMessage(raw) {
+    let m;
+    try {
+      m = JSON.parse(typeof raw === 'string' ? raw : String(raw));
+    } catch {
+      return; // not JSON: ignore
+    }
+    if (m.method === 'event') {
+      const params = m.params || {};
+      const { type, payload, session_id: sid } = params;
+      if (type === 'gateway.ready') {
+        this._readyResolve?.(payload || {});
+        this.emit('ready', payload);
+        return;
+      }
+      this.emit('event', type, payload, sid);
+      if (type) this.emit(type, payload, sid); // convenience: emit by event type too
+      return;
+    }
+    if (m.id != null && m.method) {
+      // Gateway-initiated request (clarify, approval, sudo, secret, vault.*): the caller
+      // renders it and answers with respond(id, result).
+      this.emit('serverRequest', m.method, m.params, m.id);
+      return;
+    }
+    if (m.id != null) {
+      // Result (or error) for one of our send() calls.
+      const p = this.pending.get(m.id);
+      if (p) {
+        this.pending.delete(m.id);
+        if (m.error) p.reject(new Error(m.error.message || 'rpc error'));
+        else p.resolve(m.result);
+      }
+    }
+  }
+
+  /**
+   * Sends a JSON-RPC request and resolves with its result. The configured profile (if any) is
+   * injected into params, the way hermes-mobile scopes calls to one Hermes profile.
+   */
+  send(method, params = {}) {
+    if (!this.ws || this.ws.readyState !== 1)
+      return Promise.reject(new Error('gateway is not connected'));
+    const id = 'req' + ++this.seq;
+    const finalParams = this.profile ? { profile: this.profile, ...params } : params;
+    this.ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, params: finalParams }));
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+    });
+  }
+
+  /** Answers a server->client request (clarify/approval/...) with its result frame. */
+  respond(id, result) {
+    if (this.ws && this.ws.readyState === 1)
+      this.ws.send(JSON.stringify({ jsonrpc: '2.0', id, result }));
+  }
+
+  /** Settles the ready promise + rejects in-flight calls when the socket closes. */
+  _onClose(e) {
+    const err = new Error('gateway closed: ' + ((e && (e.reason || e.code)) || 'unknown'));
+    this._readyReject?.(err);
+    for (const p of this.pending.values()) p.reject(err);
+    this.pending.clear();
+    this.emit('close', e);
+  }
+
+  /** Closes the socket (the caller decides whether to reconnect). */
+  close() {
+    try {
+      this.ws?.close();
+    } catch {
+      /* already gone */
+    }
+  }
+}
+
+// ── Dedicated server lifecycle ───────────────────────────────────────────────────────────────
+// The sidecar owns a `hermes serve` the way it owns the NeuTTS server: spawn one if nothing is
+// listening, wait for /api/status, hand back the base URL. It is a lightweight frontend that
+// routes to the machine's shared Hermes gateway (multiplex mode), not a second agent backend.
+
+/** Default port for the app's dedicated serve — 9119 is left for a user-run dashboard. */
+export const HERMES_SERVE_DEFAULT_PORT = 9121;
+
+/** The port the app's `hermes serve` runs on (VOICEASSISTANTS_HERMES_SERVE_PORT, else 9121). */
+export function hermesServePort(env = process.env) {
+  const raw = Number(env.VOICEASSISTANTS_HERMES_SERVE_PORT);
+  return Number.isInteger(raw) && raw > 0 && raw < 65536 ? raw : HERMES_SERVE_DEFAULT_PORT;
+}
+
+/** The base URL of a serve listening on `port`. */
+export const hermesServeUrl = (port) => `http://127.0.0.1:${port}`;
+
+/** The dedicated serve process we spawned, if any (module-level so we never double-spawn). */
+let serverProc = null;
+
+/** True when something already answers /api/status on `base`. */
+async function serveAlive(base, fetchImpl) {
+  try {
+    const res = await fetchImpl(base + '/api/status', { signal: AbortSignal.timeout(2500) });
+    return Boolean(res && res.ok);
+  } catch {
+    return false;
+  }
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Parse the port of a running hermes serve/dashboard out of `hermes serve --status` output.
+ *
+ * The listing prints one line per process, e.g.
+ *   "    PID 57064 [serve]: C:\...\main.py serve --port 9120 --host 127.0.0.1 ..."
+ *
+ * Returns:
+ *   The first --port found, or null when nothing is running (or no port is spelled out, in
+ *   which case the server's own default applies).
+ */
+export function parseServeStatus(stdout) {
+  const m = String(stdout || '').match(/--port\s+(\d+)/);
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * Makes sure a `hermes serve` backend is reachable: attach to the machine-level server already
+ * running (whatever port it owns), or start one when nothing is. `hermes serve` is
+ * single-instance per host — a fixed-port spawn is refused while another server owns the host —
+ * so discovery via `--status` comes first.
+ *
+ * Args:
+ *   env — environment for the port + hermes binary resolution.
+ *   log — (kind, data) logger.
+ *   spawnImpl / fetchImpl / runImpl — injectable for tests; runImpl runs the hermes CLI.
+ *   port — port to spawn on when starting a server (default hermesServePort(env)).
+ *   timeoutMs / pollMs — readiness budget for the spawn path.
+ *
+ * Returns:
+ *   The base URL of a live server.
+ *
+ * Raises:
+ *   Error — when no server could be attached to or started within timeoutMs.
+ */
+export async function ensureHermesServer({
+  env = process.env,
+  log = () => {},
+  spawnImpl = spawn,
+  fetchImpl = fetch,
+  runImpl = runHermes,
+  port = hermesServePort(env),
+  timeoutMs = 90_000,
+  pollMs = 500,
+} = {}) {
+  // 1. Attach to the machine-level server already running, on whatever port it owns.
+  try {
+    const discovered = parseServeStatus(await runImpl(['serve', '--status'], { env }));
+    if (discovered && (await serveAlive(hermesServeUrl(discovered), fetchImpl))) {
+      log('hermes_serve_attach', { port: discovered });
+      return hermesServeUrl(discovered);
+    }
+  } catch (e) {
+    log('hermes_serve_status_failed', { message: e && e.message });
+  }
+
+  // 2. Nothing is running: start the machine-level server on the preferred port.
+  const base = hermesServeUrl(port);
+  if (!serverProc) {
+    const exe = hermesBin(env);
+    const child = spawnImpl(
+      exe,
+      ['serve', '--port', String(port), '--host', '127.0.0.1', '--skip-build'],
+      { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...env } },
+    );
+    serverProc = child;
+    child.on('error', (e) => log('hermes_serve_error', { message: e && e.message }));
+    log('hermes_serve_spawn', { port, exe });
+  } else {
+    log('hermes_serve_awaiting', { port });
+  }
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await serveAlive(base, fetchImpl)) {
+      log('hermes_serve_ready', { port });
+      return base;
+    }
+    await sleep(pollMs);
+  }
+  throw new Error(`hermes serve did not become ready on ${base} within ${timeoutMs}ms`);
+}
+
+/** Stops the dedicated serve we spawned (a no-op when we did not spawn one). */
+export function stopHermesServer() {
+  if (serverProc) {
+    try {
+      serverProc.kill();
+    } catch {
+      /* already gone */
+    }
+    serverProc = null;
+  }
+}
