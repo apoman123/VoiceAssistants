@@ -6839,6 +6839,9 @@ createInterface({ input: process.stdin })
         git: gitWorkspace,
         speak: speakForConsole,
         voiceListen: listenForConsole,
+        // The live WS gateway (when connected): the hermes chat adapter routes chatSend through
+        // it so replies stream over message.delta and clarify/approval can arrive. CLI is fallback.
+        gateway: hermesGateway,
         // Streaming chat: forward each text chunk to the panel as it lands, so the reply renders
         // live instead of arriving whole when the agent's turn finishes. Only chatSend streams.
         onDelta:

@@ -17,6 +17,7 @@ import {
 } from './hermes.mjs';
 import { ProviderError } from './agenterror.mjs';
 import { chatStream } from './hermesengine.mjs';
+import { gatewayChatTurn } from './hermes-gateway.mjs';
 
 /** Split a ruled table row (`│ a │ b │`) into its trimmed cells; [] for anything else. */
 const tableCells = (line) => {
@@ -181,13 +182,24 @@ export async function artifacts(msg = {}, { env, run } = {}) {
 }
 
 /**
- * One user message to the agent, one reply back. When the caller supplies onDelta (the console's
- * chat), the turn streams through chatStream so the panel renders it live; otherwise the guarded
- * chatSend answer is collected in one piece (the LAN API and tests take this path).
+ * One user message to the agent, one reply back. With a live gateway the turn runs over it
+ * (gatewayChatTurn) and streams through onDelta; otherwise onDelta (the console's chat) streams
+ * through chatStream so the panel renders it live, and without onDelta the guarded chatSend answer
+ * is collected in one piece (the LAN API and tests take this path).
  */
-export async function chat(msg = {}, { env, run, profile: profileOpt, onDelta } = {}) {
+export async function chat(msg = {}, { env, run, profile: profileOpt, onDelta, gateway } = {}) {
   const text = typeof msg.text === 'string' ? msg.text.trim() : '';
   if (!text) throw new ProviderError('bad_request', 'Missing chat text.');
+  // Phone mode keeps the CLI path, which prepends the phone-run execution instruction; with no
+  // gateway (or a dropped connection) every mode falls through to the CLI below.
+  if (gateway && msg.execMode !== 'phone') {
+    const { reply, sessionId } = await gatewayChatTurn(gateway, {
+      text,
+      sessionId: msg.sessionId || undefined,
+      onDelta,
+    });
+    return { reply, sessionId };
+  }
   const call = {
     sessionId: msg.sessionId || undefined,
     text,
