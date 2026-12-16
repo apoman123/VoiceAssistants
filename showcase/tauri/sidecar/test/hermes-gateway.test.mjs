@@ -259,20 +259,25 @@ const submitted = (gw) => gw.sends.find((s) => s.method === 'prompt.submit');
   assert.equal(gw.listenerCount('event'), 0, 'turn unsubscribes on completion');
 }
 
-// Resuming an existing session skips session.create and submits to the given id.
+// Resuming an existing session resumes it to a runtime id, then submits to that id.
 {
-  const gw = new MockGateway();
+  const gw = new MockGateway({ 'session.resume': { session_id: 'rt2', resumed: 'existing1' } });
   const turnP = gatewayChatTurn(gw, { text: 'hi', sessionId: 'existing1' });
   await waitUntil(() => submitted(gw));
+  assert.equal(
+    gw.sends.find((s) => s.method === 'session.resume').params.session_id,
+    'existing1',
+    'resume targets the listed session id',
+  );
   assert.equal(
     gw.sends.some((s) => s.method === 'session.create'),
     false,
     'no session.create when resuming',
   );
-  assert.equal(submitted(gw).params.session_id, 'existing1');
-  gw.emit('event', 'message.complete', { text: 'done' }, 'existing1');
+  assert.equal(submitted(gw).params.session_id, 'rt2', 'submit uses the runtime id from resume');
+  gw.emit('event', 'message.complete', { text: 'done' }, 'rt2');
   const result = await turnP;
-  assert.equal(result.sessionId, 'existing1');
+  assert.equal(result.sessionId, 'rt2');
   assert.equal(result.reply, 'done');
 }
 

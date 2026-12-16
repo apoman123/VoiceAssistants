@@ -327,6 +327,11 @@ export async function gatewayChatTurn(gateway, { text, sessionId = null, onDelta
   if (!sid) {
     const created = await gateway.send('session.create', { source: 'gui' });
     sid = created.session_id || created.stored_session_id;
+  } else {
+    // The chat tab holds a listed/stored session id; resume it to the runtime id the gateway
+    // streams events for (verified: session.resume(listed id) -> {session_id: <runtime>}).
+    const resumed = await gateway.send('session.resume', { session_id: sid, omit_messages: true });
+    sid = resumed.session_id || sid;
   }
   return new Promise((resolve, reject) => {
     let full = '';
