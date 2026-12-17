@@ -875,6 +875,211 @@ window.AgentsConsole = (() => {
       chat.speakNote ? el('p', { class: 'hz-note', text: chat.speakNote }) : null,
     );
 
+  // ----- the Hermes WS gateway: connection state and the clarify/approval prompts --------------
+  // The sidecar owns the one gateway connection and forwards its server requests (clarify) and
+  // *.request events (approval) here as gatewayRequest/gatewayEvent. The gateway serialises prompts
+  // per session, so one pending prompt at a time is enough.
+  let gwConnected = false;
+  let gwPrompt = null;
+
+  /** The clarify questions in a request, normalized to [{qid, question, choices, multiSelect}]. */
+  const clarifyQuestions = (p) => {
+    const list = Array.isArray(p.questions) ? p.questions : p.question ? [p] : [];
+    return list.map((q, i) => ({
+      qid: q.qid ?? q.question_id ?? p.prompt_id ?? `q${i}`,
+      question: q.question ?? p.question ?? '',
+      choices: Array.isArray(q.choices) ? q.choices : Array.isArray(p.choices) ? p.choices : [],
+      multiSelect: !!(q.multi_select ?? p.multi_select),
+    }));
+  };
+
+  /** The approval fields in a request/event, normalized for the card. Choices fall back to the
+   *  gateway's own defaults when the request omits them (smart-approval → once/deny). */
+  const approvalInfo = (p, sessionId) => ({
+    command: p.command ?? '',
+    description: p.description ?? p.command ?? '',
+    choices:
+      Array.isArray(p.choices) && p.choices.length
+        ? p.choices
+        : p.smart_denied
+          ? ['once', 'deny']
+          : ['once', 'session', 'always', 'deny'],
+    promptId: p.prompt_id ?? p.request_id ?? null,
+    generation: p.execution_generation ?? null,
+    sessionId,
+  });
+
+  /** The {prompt_id, execution_generation} an *.respond RPC needs, when the request carried them. */
+  const promptIds = (p) => ({
+    ...(p.prompt_id || p.request_id ? { prompt_id: p.prompt_id ?? p.request_id } : {}),
+    ...(p.execution_generation != null ? { execution_generation: p.execution_generation } : {}),
+  });
+
+  /**
+   * Normalizes a gateway server request or *.request event into the one shape the prompt card
+   * renders, or null when it is not a clarify/approval the user must answer.
+   *
+   * Args:
+   *   m: {view:'gatewayRequest', method, params, id} or {view:'gatewayEvent', type, payload, sessionId}.
+   *
+   * Returns: {kind, questions?|approval?, via} or null. `via` is how to answer: {frame:id} replies to
+   *   the server request with a JSON-RPC response; {rpc, params} calls an *.respond method.
+   */
+  const normalizeGatewayPrompt = (m) => {
+    const p = m.params ?? m.payload ?? {};
+    const sessionId = m.sessionId ?? p.session_id ?? null;
+    if (m.view === 'gatewayRequest') {
+      if (m.method === 'clarify')
+        return { kind: 'clarify', questions: clarifyQuestions(p), via: { frame: m.id } };
+      if (m.method === 'approval')
+        return { kind: 'approval', approval: approvalInfo(p, sessionId), via: { frame: m.id } };
+      return null;
+    }
+    if (m.type === 'clarify.request')
+      return {
+        kind: 'clarify',
+        questions: clarifyQuestions(p),
+        via: { rpc: 'clarify.respond', params: { session_id: sessionId, ...promptIds(p) } },
+      };
+    if (m.type === 'approval.request')
+      return {
+        kind: 'approval',
+        approval: approvalInfo(p, sessionId),
+        via: { rpc: 'approval.respond', params: { session_id: sessionId, ...promptIds(p) } },
+      };
+    return null;
+  };
+
+  /** Answers a clarify: a frame reply settles the batch with {answers, outcome}; an RPC takes one answer. */
+  const answerClarify = (prompt, answers) => {
+    if (prompt.via.frame)
+      send({
+        type: 'hermes_gateway',
+        action: 'respond',
+        id: prompt.via.frame,
+        result: { answers, outcome: 'submitted' },
+      });
+    else
+      send({
+        type: 'hermes_gateway',
+        method: prompt.via.rpc,
+        params: { ...prompt.via.params, answer: Object.values(answers)[0] ?? '' },
+        echo: 'clarify',
+      });
+    gwPrompt = null;
+    renderPane();
+  };
+
+  /** Answers an approval: a frame reply carries {value}; an RPC carries {choice}. */
+  const answerApproval = (prompt, choice) => {
+    if (prompt.via.frame)
+      send({
+        type: 'hermes_gateway',
+        action: 'respond',
+        id: prompt.via.frame,
+        result: { value: choice },
+      });
+    else
+      send({
+        type: 'hermes_gateway',
+        method: prompt.via.rpc,
+        params: { ...prompt.via.params, choice },
+        echo: 'approval',
+      });
+    gwPrompt = null;
+    renderPane();
+  };
+
+  /**
+   * The clarify/approval card the gateway is waiting on, drawn at the foot of the transcript, or null
+   * when there is none. Clarify choices are buttons (a lone question answers on click; a batch is
+   * filled then sent); approval offers the gateway's choices as buttons.
+   *
+   * Returns: a card element, or null.
+   */
+  const gatewayPromptCard = () => {
+    if (!gwPrompt) return null;
+    const pr = gwPrompt;
+    if (pr.kind === 'clarify') {
+      const answers = pr.answers || (pr.answers = {});
+      const single = pr.questions.length === 1;
+      const qRow = (q, i) =>
+        el(
+          'div',
+          { class: 'hz-clarify-q' },
+          el('p', { class: 'hz-card-title', text: q.question || `Question ${i + 1}` }),
+          el(
+            'div',
+            { class: 'hz-clarify-choices' },
+            ...q.choices.map((c) =>
+              el('button', {
+                class: `px btn ghost mini${answers[q.qid] === c ? ' hz-btn-primary' : ''}`,
+                type: 'button',
+                text: c,
+                onclick: () => {
+                  answers[q.qid] = c;
+                  if (single) answerClarify(pr, answers);
+                  else renderPane();
+                },
+              }),
+            ),
+          ),
+          el('input', {
+            class: 'px input hz-clarify-input',
+            type: 'text',
+            placeholder: 'or type an answer…',
+            'aria-label': q.question || 'Answer',
+            oninput: (ev) => {
+              answers[q.qid] = ev.target.value;
+            },
+            onkeydown: (ev) => {
+              if (ev.key === 'Enter' && ev.target.value.trim()) {
+                answers[q.qid] = ev.target.value.trim();
+                answerClarify(pr, answers);
+              }
+            },
+          }),
+        );
+      return el(
+        'div',
+        { class: 'hz-card hz-gateway-prompt hz-clarify-card' },
+        el('p', {
+          class: 'hz-card-title',
+          text: pr.questions.length > 1 ? 'The agent has questions' : 'The agent is asking',
+        }),
+        ...pr.questions.map(qRow),
+        pr.questions.length > 1
+          ? el('button', {
+              class: 'px btn ghost mini hz-btn-primary',
+              type: 'button',
+              text: 'Send answers',
+              onclick: () => answerClarify(pr, answers),
+            })
+          : null,
+      );
+    }
+    const a = pr.approval;
+    return el(
+      'div',
+      { class: 'hz-card hz-gateway-prompt hz-approval-card' },
+      el('p', { class: 'hz-card-title', text: 'Approval required' }),
+      a.description ? el('p', { class: 'hz-note', text: a.description }) : null,
+      a.command ? el('code', { class: 'hz-approval-cmd', text: a.command }) : null,
+      el(
+        'div',
+        { class: 'hz-approval-actions' },
+        ...a.choices.map((c) =>
+          el('button', {
+            class: `px btn ghost mini${c === 'once' || c === 'deny' ? ' hz-btn-primary' : ''}`,
+            type: 'button',
+            text: c,
+            onclick: () => answerApproval(pr, c),
+          }),
+        ),
+      ),
+    );
+  };
+
   // The live reply bubble's text container, captured on render so streaming chunks can update it
   // in place; a full pane rebuild per chunk is what made streaming jank.
   let streamNode = null;
@@ -975,6 +1180,7 @@ window.AgentsConsole = (() => {
           }),
           ...streamingTurn(),
           chatNotes(),
+          gatewayPromptCard(),
         ),
         composerDock({ msg: chatMsg }),
       );
@@ -994,6 +1200,7 @@ window.AgentsConsole = (() => {
           ...localConv.map(bubble),
           ...streamingTurn(),
           chatNotes(),
+          gatewayPromptCard(),
         ),
         composerDock({ msg: chatMsg }),
       );
@@ -1014,6 +1221,7 @@ window.AgentsConsole = (() => {
             : null,
           ...streamingTurn(),
           chatNotes(),
+          gatewayPromptCard(),
         ),
       ),
       composerDock({ msg: chatMsg }),
@@ -1529,6 +1737,27 @@ window.AgentsConsole = (() => {
       return;
     }
     if (m.kind !== 'agents' && m.kind !== 'hermes') return;
+    if (m.view === 'gatewayState') {
+      gwConnected = !!m.connected;
+      renderPane();
+      return;
+    }
+    if (m.view === 'gatewayRequest' || m.view === 'gatewayEvent') {
+      if (m.view === 'gatewayEvent' && m.type === 'request.cancel') {
+        // Settled or withdrawn elsewhere (another viewer answered, or it timed out): drop the card.
+        if (!gwPrompt || !m.payload?.id || gwPrompt.via?.frame === m.payload?.id) {
+          gwPrompt = null;
+          renderPane();
+        }
+        return;
+      }
+      const prompt = normalizeGatewayPrompt(m);
+      if (prompt) {
+        gwPrompt = prompt;
+        renderPane();
+      }
+      return;
+    }
     if (m.view === 'voiceSession' && m.sessionId) {
       // The voice assistant just talked in this Hermes session. When the Chat tab has nothing
       // of its own open, adopt it so the user lands in the live conversation instead of the

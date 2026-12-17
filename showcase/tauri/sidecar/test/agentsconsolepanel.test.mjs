@@ -625,4 +625,151 @@ const PROVIDERS_ANSWER = {
   }
 }
 
+// --- the Hermes gateway prompts: a clarify server request renders and answers via a response frame ---
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  s.openChat();
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'gatewayRequest',
+    method: 'clarify',
+    id: 'srq-abc',
+    params: {
+      session_id: 's1',
+      questions: [
+        {
+          qid: 'q1',
+          question: 'Which do you prefer?',
+          choices: ['alpha', 'beta'],
+          multi_select: false,
+        },
+      ],
+    },
+  });
+  assert.ok(
+    s.chatPane.walk().some((n) => n.textContent === 'Which do you prefer?'),
+    'the clarify question renders in the transcript',
+  );
+  const alpha = s.chatPane.walk().find((n) => n.tagName === 'BUTTON' && n.textContent === 'alpha');
+  assert.ok(alpha, 'the choices render as buttons');
+  alpha.listeners.click();
+  const respond = s.sent.find((m) => m.type === 'hermes_gateway' && m.action === 'respond');
+  assert.ok(respond, 'clicking a choice answers the gateway');
+  assert.equal(respond.id, 'srq-abc');
+  assert.deepEqual(JSON.parse(JSON.stringify(respond.result)), {
+    answers: { q1: 'alpha' },
+    outcome: 'submitted',
+  });
+  assert.ok(
+    !s.chatPane.walk().some((n) => n.textContent === 'Which do you prefer?'),
+    'the card clears once answered',
+  );
+}
+
+// --- a batch clarify is filled question by question, then sent as one {answers} frame -------------
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  s.openChat();
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'gatewayRequest',
+    method: 'clarify',
+    id: 'srq-b',
+    params: {
+      session_id: 's1',
+      questions: [
+        { qid: 'q1', question: 'First?', choices: ['a', 'b'] },
+        { qid: 'q2', question: 'Second?', choices: ['c', 'd'] },
+      ],
+    },
+  });
+  s.chatPane
+    .walk()
+    .find((n) => n.tagName === 'BUTTON' && n.textContent === 'a')
+    .listeners.click();
+  s.chatPane
+    .walk()
+    .find((n) => n.tagName === 'BUTTON' && n.textContent === 'd')
+    .listeners.click();
+  assert.ok(!s.sent.some((m) => m.type === 'hermes_gateway'), 'a batch does not answer until Send');
+  const sendBtn = s.chatPane.walk().find((n) => n.textContent === 'Send answers');
+  assert.ok(sendBtn, 'a batch offers a Send answers button');
+  sendBtn.listeners.click();
+  const respond = s.sent.find((m) => m.type === 'hermes_gateway' && m.action === 'respond');
+  assert.deepEqual(JSON.parse(JSON.stringify(respond.result)), {
+    answers: { q1: 'a', q2: 'd' },
+    outcome: 'submitted',
+  });
+}
+
+// --- an approval.request event renders and answers via the approval.respond RPC ------------------
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  s.openChat();
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'gatewayEvent',
+    type: 'approval.request',
+    sessionId: 's1',
+    payload: {
+      command: 'rm -rf /tmp/x',
+      description: 'Delete a folder',
+      prompt_id: 'pr-1',
+      execution_generation: 7,
+      choices: ['once', 'deny'],
+    },
+  });
+  const texts = s.chatPane.walk().map((n) => n.textContent);
+  assert.ok(texts.includes('Approval required'), 'the approval card renders');
+  assert.ok(
+    texts.some((t) => /rm -rf/.test(t)),
+    'the command shows',
+  );
+  const deny = s.chatPane.walk().find((n) => n.tagName === 'BUTTON' && n.textContent === 'deny');
+  assert.ok(deny, 'the approval choices render as buttons');
+  deny.listeners.click();
+  const rpc = s.sent.find((m) => m.type === 'hermes_gateway' && m.method === 'approval.respond');
+  assert.ok(rpc, 'clicking a choice answers via approval.respond');
+  assert.equal(rpc.params.session_id, 's1');
+  assert.equal(rpc.params.prompt_id, 'pr-1');
+  assert.equal(rpc.params.execution_generation, 7);
+  assert.equal(rpc.params.choice, 'deny');
+}
+
+// --- a request.cancel event (settled elsewhere) drops the card without answering -----------------
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  s.openChat();
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'gatewayRequest',
+    method: 'clarify',
+    id: 'srq-x',
+    params: { session_id: 's1', questions: [{ qid: 'q1', question: 'Q?', choices: ['a'] }] },
+  });
+  assert.ok(
+    s.chatPane.walk().some((n) => n.textContent === 'Q?'),
+    'the card is up',
+  );
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'gatewayEvent',
+    type: 'request.cancel',
+    payload: { id: 'srq-x', reason: 'resolved' },
+  });
+  assert.ok(
+    !s.chatPane.walk().some((n) => n.textContent === 'Q?'),
+    'request.cancel clears the card',
+  );
+  assert.ok(!s.sent.some((m) => m.type === 'hermes_gateway'), 'cancelling answers nothing');
+}
+
 console.log('agentsconsolepanel tests: passed');
