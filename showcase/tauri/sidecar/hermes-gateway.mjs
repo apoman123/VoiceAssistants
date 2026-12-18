@@ -666,7 +666,7 @@ async function restErrorDetail(res) {
 }
 
 /**
- * One authenticated GET against the `hermes serve` REST API (same origin as the WS gateway —
+ * One authenticated request against the `hermes serve` REST API (same origin as the WS gateway —
  * never a hardcoded port). Never throws: every outcome, including a backend that does not serve
  * the route, comes back as a typed result.
  *
@@ -674,6 +674,8 @@ async function restErrorDetail(res) {
  *   gateway — a HermesGateway (or anything exposing baseUrl, fetchToken and optionally token/
  *     profile/fetchImpl); baseUrl anchors the request, the token authenticates it.
  *   path — REST path under the origin, e.g. '/api/sessions'.
+ *   method — HTTP verb; anything other than GET rides a JSON `body`.
+ *   body — JSON-serializable request body (writes only); null sends no body.
  *   query — plain object of query params; null/undefined/'' values are left out.
  *   fetchImpl / timeoutMs — injectable for tests.
  *
@@ -681,13 +683,14 @@ async function restErrorDetail(res) {
  *   {ok:true, status, data} — the parsed JSON body (null when it is not JSON), or
  *   {ok:false, error:{code, message, status}} with code one of bad_request (400/422 detail),
  *   rest_unauthorized (401 surviving one fresh-token retry), rest_not_found (404),
+ *   rest_conflict (409 — the cron trigger's "already running or claimed"),
  *   rest_corrupt (503 with a state_db_* detail), rest_unavailable (other 503, store busy) or
  *   rest_unreachable (network failure, timeout, or any other status).
  */
 export async function gatewayRest(
   gateway,
   path,
-  { query = null, fetchImpl, timeoutMs = REST_TIMEOUT_MS } = {},
+  { method = 'GET', body = null, query = null, fetchImpl, timeoutMs = REST_TIMEOUT_MS } = {},
 ) {
   const fail = (code, message, status) => ({ ok: false, error: { code, message, status } });
   const params = new URLSearchParams();
@@ -697,16 +700,25 @@ export async function gatewayRest(
   const qs = params.toString();
   const url = gateway.baseUrl.replace(/\/+$/, '') + path + (qs ? `?${qs}` : '');
   const doFetch = fetchImpl || gateway.fetchImpl || fetch;
-  const call = (token) =>
-    doFetch(url, {
+  const verb = String(method || 'GET').toUpperCase();
+  const call = (token) => {
+    const init = {
       headers: { 'X-Hermes-Session-Token': token },
       signal: AbortSignal.timeout(timeoutMs),
-    });
+    };
+    if (verb !== 'GET') init.method = verb;
+    if (body !== null) {
+      init.headers['content-type'] = 'application/json';
+      init.body = JSON.stringify(body);
+    }
+    return doFetch(url, init);
+  };
   try {
     const token = gateway.token ?? (await gateway.fetchToken());
     let res = await call(token);
     if (res.status === 401) {
-      // The token rotates when the gateway restarts: re-read it once, retry, then give up.
+      // The token rotates when the gateway restarts: re-read it once, retry, then give up. The
+      // first attempt was rejected at the auth seam, so a write never half-ran — retry is safe.
       const fresh = await gateway.fetchToken();
       gateway.token = fresh;
       res = await call(fresh);
@@ -725,6 +737,12 @@ export async function gatewayRest(
           'bad_request',
           message || 'the Hermes backend rejected the request',
           res.status,
+        );
+      if (res.status === 409)
+        return fail(
+          'rest_conflict',
+          message || 'the backend reports a conflict — retry later',
+          409,
         );
       if (res.status === 503)
         return corrupt
@@ -1379,4 +1397,291 @@ export async function gatewayUsageOverview(gateway, { days, profile } = {}, { fe
   if (!usage.ok) return usage;
   if (!models.ok) return models;
   return { ok: true, data: { usage: usage.data, models: models.data, days: d } };
+}
+
+// ── Cron jobs (REST-first) ─────────────────────────────────────────────────────────────────────
+// `hermes serve` also serves the cron dashboard's REST family on the same origin as the WS
+// gateway (hermes_cli/web_routers/cron.py): the job list — a RAW array of job records — per-job
+// run history, create/update, the pause/resume/trigger/cancel verbs plus DELETE, the blueprint
+// catalog and its instantiate route, and delivery targets. Every wrapper rides gatewayRest (same
+// token header, rotate-once retry, time-box, typed errors, never throws) and normalizes to the
+// panel's contract shapes. Writes ride the same core with a method + JSON body.
+//
+// The gateway broadcasts cron.changed (tui_gateway/change_watcher.py) whenever cron/jobs.json
+// moves; _onMessage forwards every event type untouched, so the panel refetches through
+// cron.list on its own — no sidecar plumbing needed for the event itself.
+
+/** Cron action verbs cron.action accepts; anything else is a local bad_request, never sent. */
+const CRON_ACTIONS = new Set(['pause', 'resume', 'trigger', 'cancel', 'delete']);
+/**
+ * Fields the create body accepts — exactly web_models.py's CronJobCreate. The panel's job
+ * records carry derived/runtime keys (state, enabled, next_run_at, last_run_at, profile, ...);
+ * they are dropped here so a save can never smuggle server-owned state back in.
+ */
+const CRON_CREATE_FIELDS = [
+  'prompt',
+  'schedule',
+  'name',
+  'deliver',
+  'repeat',
+  'skills',
+  'model',
+  'provider',
+  'base_url',
+  'script',
+  'context_from',
+  'enabled_toolsets',
+  'workdir',
+  'no_agent',
+  'timezone',
+  'grace_minutes',
+  'catch_up',
+  'paused',
+  'paused_reason',
+];
+/**
+ * Fields the update body's `updates` dict accepts — the dashboard's own update surface
+ * (CronJobUpdate + _normalize_dashboard_cron_updates). Lifecycle keys (paused/enabled/state)
+ * go through the pause/resume verbs, `id` is immutable (cron/jobs.py _IMMUTABLE_JOB_FIELDS),
+ * and derived/runtime keys are dropped like on create.
+ */
+const CRON_UPDATE_FIELDS = [
+  'name',
+  'prompt',
+  'schedule',
+  'deliver',
+  'failure_deliver',
+  'repeat',
+  'skills',
+  'model',
+  'provider',
+  'base_url',
+  'script',
+  'context_from',
+  'enabled_toolsets',
+  'workdir',
+  'no_agent',
+  'monitor_script',
+  'monitor_url',
+  'interpreter',
+  'reasoning_effort',
+  'timezone',
+  'grace_minutes',
+  'catch_up',
+];
+
+/**
+ * trigger/fire run the job SYNCHRONOUSLY server-side (the dashboard's trigger route fires the
+ * job in a threadpool and answers when the run ends), so they get the chat turn's budget
+ * instead of the 5s read default. An abort stops the WAIT, not the run — cron.changed and the
+ * runs list remain the source of truth for what happened.
+ */
+const CRON_FIRE_TIMEOUT_MS = 120_000;
+
+/** The stored job record from a write response, or null when the body is not an object. */
+function cronJobRecord(data) {
+  return data && typeof data === 'object' ? data : null;
+}
+
+/** Keeps only the whitelisted fields a job object actually carries (undefined drops out). */
+function pickCronFields(job, fields) {
+  const out = {};
+  for (const k of fields) if (job[k] !== undefined) out[k] = job[k];
+  return out;
+}
+
+/**
+ * List the cron jobs: GET /api/cron/jobs — a RAW array of job records (the route's default
+ * profile=all aggregates every profile, deduped by id). The panel's contract wraps it.
+ *
+ * Returns: {ok:true, data:{jobs}} or the typed failure.
+ */
+export async function listCronJobsRest(gateway, { profile } = {}, { fetchImpl } = {}) {
+  const r = await gatewayRest(gateway, '/api/cron/jobs', {
+    query: { profile: restProfile(gateway, profile) },
+    fetchImpl,
+  });
+  if (!r.ok) return r;
+  // The live route answers a bare array; tolerate an object-wrapped body too.
+  const jobs = Array.isArray(r.data) ? r.data : Array.isArray(r.data?.jobs) ? r.data.jobs : [];
+  return { ok: true, data: { jobs } };
+}
+
+/**
+ * One job's run history: GET /api/cron/jobs/{id}/runs — agent sessions plus script-only fires,
+ * newest first. The server clamps limit into 1..100 (default 20); the same clamp rides here.
+ *
+ * Returns: {ok:true, data:{runs}} or the typed failure (not_found for a stale job id).
+ */
+export async function cronJobRunsRest(gateway, jobId, { limit, profile } = {}, { fetchImpl } = {}) {
+  const jid = typeof jobId === 'string' ? jobId.trim() : '';
+  if (!jid) return { ok: false, error: { code: 'bad_request', message: 'a job id is required' } };
+  const r = await gatewayRest(gateway, `/api/cron/jobs/${encodeURIComponent(jid)}/runs`, {
+    query: { limit: clampInt(limit, 1, 100, 20), profile: restProfile(gateway, profile) },
+    fetchImpl,
+  });
+  if (!r.ok) return sessionScoped(r);
+  const data = r.data && typeof r.data === 'object' ? r.data : {};
+  return { ok: true, data: { runs: Array.isArray(data.runs) ? data.runs : [] } };
+}
+
+/**
+ * Create or update a cron job: POST /api/cron/jobs when the job carries no id, PUT
+ * /api/cron/jobs/{id} with an `updates` dict when it does. Only whitelisted fields ride —
+ * derived/runtime keys on the panel's record are dropped, and an update with nothing
+ * editable is a local bad_request instead of a no-op write.
+ *
+ * Returns: {ok:true, data:{job}} — the stored record the backend answered — or the typed
+ * failure (not_found when an update names a deleted job).
+ */
+export async function saveCronJobRest(gateway, { job, profile } = {}, { fetchImpl } = {}) {
+  if (!job || typeof job !== 'object' || Array.isArray(job))
+    return { ok: false, error: { code: 'bad_request', message: 'a job object is required' } };
+  const prof = restProfile(gateway, profile);
+  const jid = typeof job.id === 'string' ? job.id.trim() : '';
+  if (jid) {
+    const updates = pickCronFields(job, CRON_UPDATE_FIELDS);
+    if (!Object.keys(updates).length)
+      return {
+        ok: false,
+        error: { code: 'bad_request', message: 'the job carries no editable field to update' },
+      };
+    const r = await gatewayRest(gateway, `/api/cron/jobs/${encodeURIComponent(jid)}`, {
+      method: 'PUT',
+      body: { updates },
+      query: { profile: prof },
+      fetchImpl,
+    });
+    if (!r.ok) return sessionScoped(r);
+    return { ok: true, data: { job: cronJobRecord(r.data) } };
+  }
+  const r = await gatewayRest(gateway, '/api/cron/jobs', {
+    method: 'POST',
+    body: pickCronFields(job, CRON_CREATE_FIELDS),
+    query: { profile: prof },
+    fetchImpl,
+  });
+  if (!r.ok) return r;
+  return { ok: true, data: { job: cronJobRecord(r.data) } };
+}
+
+/**
+ * Run one lifecycle verb on a job: pause/resume/trigger/cancel are POSTs on the job's route,
+ * delete is the DELETE on the job itself. trigger doubles as the panel's fire (the dashboard's
+ * only session-token run-now surface; POST /api/cron/fire is the NAS JWT webhook, and the
+ * gateway api_server's /api/jobs/{id}/run lives on another origin behind API_SERVER_KEY).
+ *
+ * Returns: {ok:true, data:{ok:true}} on any verb — the panel refetches through cron.list (the
+ * gateway broadcasts cron.changed) — or the typed failure (rest_conflict when a trigger finds
+ * the job already running or claimed by another scheduler).
+ */
+export async function cronJobActionRest(
+  gateway,
+  jobId,
+  verb,
+  { profile } = {},
+  { fetchImpl } = {},
+) {
+  const jid = typeof jobId === 'string' ? jobId.trim() : '';
+  if (!jid) return { ok: false, error: { code: 'bad_request', message: 'a job id is required' } };
+  const v = verb == null ? '' : String(verb);
+  if (!CRON_ACTIONS.has(v))
+    return {
+      ok: false,
+      error: {
+        code: 'bad_request',
+        message: `unknown cron action "${verb}" (valid: ${[...CRON_ACTIONS].join(', ')})`,
+      },
+    };
+  const base = `/api/cron/jobs/${encodeURIComponent(jid)}`;
+  const opts = { query: { profile: restProfile(gateway, profile) }, fetchImpl };
+  let r;
+  if (v === 'delete') r = await gatewayRest(gateway, base, { method: 'DELETE', ...opts });
+  else {
+    if (v === 'trigger') opts.timeoutMs = CRON_FIRE_TIMEOUT_MS;
+    r = await gatewayRest(gateway, `${base}/${v}`, { method: 'POST', ...opts });
+  }
+  if (!r.ok) return sessionScoped(r);
+  return { ok: true, data: { ok: true } };
+}
+
+/**
+ * Fire a job now: the dashboard's trigger route (POST /api/cron/jobs/{id}/trigger), the same
+ * surface cron.action's trigger verb uses, with the synchronous-run timeout budget.
+ *
+ * Returns: {ok:true, data:{ok:true}} or the typed failure (rest_conflict on a lost claim).
+ */
+export async function cronFireRest(gateway, jobId, { profile } = {}, { fetchImpl } = {}) {
+  const jid = typeof jobId === 'string' ? jobId.trim() : '';
+  if (!jid) return { ok: false, error: { code: 'bad_request', message: 'a job id is required' } };
+  const r = await gatewayRest(gateway, `/api/cron/jobs/${encodeURIComponent(jid)}/trigger`, {
+    method: 'POST',
+    query: { profile: restProfile(gateway, profile) },
+    timeoutMs: CRON_FIRE_TIMEOUT_MS,
+    fetchImpl,
+  });
+  if (!r.ok) return sessionScoped(r);
+  return { ok: true, data: { ok: true } };
+}
+
+/**
+ * The blueprint catalog: GET /api/cron/blueprints — form schemas (key, title, description,
+ * category, tags, fields, ...) for built-in and plugin automations.
+ *
+ * Returns: {ok:true, data:{blueprints}} or the typed failure.
+ */
+export async function listCronBlueprintsRest(gateway, { profile } = {}, { fetchImpl } = {}) {
+  const r = await gatewayRest(gateway, '/api/cron/blueprints', {
+    query: { profile: restProfile(gateway, profile) },
+    fetchImpl,
+  });
+  if (!r.ok) return r;
+  const data = r.data && typeof r.data === 'object' ? r.data : {};
+  return {
+    ok: true,
+    data: { blueprints: Array.isArray(data.blueprints) ? data.blueprints : [] },
+  };
+}
+
+/**
+ * Fill a blueprint's slots and create its job: POST /api/cron/blueprints/instantiate with
+ * {blueprint: key, values: {...overrides}} (web_models.py AutomationBlueprintInstantiate).
+ * `key` names the blueprint and `profile` picks the scope; every other param is a slot value.
+ *
+ * Returns: {ok:true, data:{job}} — the created record — or the typed failure (bad_request on
+ * a fill error, not_found on an unknown key).
+ */
+export async function instantiateCronBlueprintRest(gateway, params, { fetchImpl } = {}) {
+  const { key, profile, ...values } = params ?? {};
+  const bp = typeof key === 'string' ? key.trim() : '';
+  if (!bp)
+    return {
+      ok: false,
+      error: { code: 'bad_request', message: 'a blueprint key is required' },
+    };
+  const r = await gatewayRest(gateway, '/api/cron/blueprints/instantiate', {
+    method: 'POST',
+    body: { blueprint: bp, values },
+    query: { profile: restProfile(gateway, profile) },
+    fetchImpl,
+  });
+  if (!r.ok) return r;
+  return { ok: true, data: { job: cronJobRecord(r.data) } };
+}
+
+/**
+ * Delivery targets for the cron dropdown: GET /api/cron/delivery-targets — the implicit
+ * `local` target plus the configured gateway platforms (home_target_set says whether the
+ * platform has a cron home channel).
+ *
+ * Returns: {ok:true, data:{targets}} or the typed failure.
+ */
+export async function cronDeliveryTargetsRest(gateway, { profile } = {}, { fetchImpl } = {}) {
+  const r = await gatewayRest(gateway, '/api/cron/delivery-targets', {
+    query: { profile: restProfile(gateway, profile) },
+    fetchImpl,
+  });
+  if (!r.ok) return r;
+  const data = r.data && typeof r.data === 'object' ? r.data : {};
+  return { ok: true, data: { targets: Array.isArray(data.targets) ? data.targets : [] } };
 }

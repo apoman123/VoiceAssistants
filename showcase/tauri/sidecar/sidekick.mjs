@@ -208,6 +208,14 @@ import {
   gatewaySessionExport,
   sessionUsage,
   gatewayUsageOverview,
+  listCronJobsRest,
+  cronJobRunsRest,
+  saveCronJobRest,
+  cronJobActionRest,
+  cronFireRest,
+  listCronBlueprintsRest,
+  instantiateCronBlueprintRest,
+  cronDeliveryTargetsRest,
 } from './hermes-gateway.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
 import { handoffNote } from './quote.mjs';
@@ -975,6 +983,52 @@ async function handleHermesGateway(m) {
   }
   if (m.method === 'usage.overview') {
     const r = await gatewayUsageOverview(hermesGateway, m.params ?? {});
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  // Cron jobs: the same REST-first family over the backend's /api/cron/* routes (same origin,
+  // token-authed, served by `hermes serve`). The panel's contract wraps the raw shapes —
+  // cron.list {jobs}, cron.runs {runs}, cron.save {job}, cron.action/fire {ok}, blueprints
+  // {blueprints}, instantiate {job}, targets {targets}. Each helper never throws, so its typed
+  // result/error rides back in the gatewayRpc envelope; the not-connected guard above gates them.
+  // Writes (save/action/fire) hit the dashboard's mutating routes; the gateway broadcasts
+  // cron.changed when jobs.json moves, which _onMessage forwards like any other event.
+  if (m.method === 'cron.list') {
+    const r = await listCronJobsRest(hermesGateway, m.params ?? {});
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'cron.runs') {
+    const p = m.params ?? {};
+    const r = await cronJobRunsRest(hermesGateway, p.id, {
+      limit: p.limit,
+      profile: p.profile,
+    });
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'cron.save') {
+    const p = m.params ?? {};
+    const r = await saveCronJobRest(hermesGateway, { job: p.job, profile: p.profile });
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'cron.action') {
+    const p = m.params ?? {};
+    const r = await cronJobActionRest(hermesGateway, p.id, p.verb, { profile: p.profile });
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'cron.fire') {
+    const p = m.params ?? {};
+    const r = await cronFireRest(hermesGateway, p.id, { profile: p.profile });
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'cron.blueprints') {
+    const r = await listCronBlueprintsRest(hermesGateway, m.params ?? {});
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'cron.instantiate') {
+    const r = await instantiateCronBlueprintRest(hermesGateway, m.params ?? {});
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'cron.targets') {
+    const r = await cronDeliveryTargetsRest(hermesGateway, m.params ?? {});
     return gatewayRpcReply(m, r, r.ok ? r.data : null);
   }
   const result = await hermesGateway.send(String(m.method ?? ''), m.params ?? {});

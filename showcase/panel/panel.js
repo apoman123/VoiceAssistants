@@ -1262,6 +1262,7 @@
   function abilitiesPage() {
     const t = pageTab('abilities', ABILITY_TABS);
     ensureHermesAbilities(t); // the profile section reads on demand; a no-op when it is fresh
+    if (t === 'routines') ensureCron(); // the gateway's cron reads, likewise only when fresh
     const head = el(
       'div',
       { className: 'mhead' },
@@ -1273,7 +1274,7 @@
       t === 'connections'
         ? hermesConnectionsGroup()
         : t === 'routines'
-          ? hermesRoutinesGroup()
+          ? [cronGroup(), cronBlueprintsGroup(), hermesRoutinesGroup()]
           : hermesSkillsGroup();
     return [head, tabPanel('ab-panel', t, hermes)];
   }
@@ -1421,6 +1422,792 @@
       ...kids,
     );
   }
+  // ------------------------------------------------------------ Routines: the gateway's cron
+  // The live half of the Routines tab: the gateway's own job list over the sidecar's hermes_gateway
+  // bridge (cron.list/runs/save/action/fire/blueprints/instantiate/targets). Every ask carries its
+  // echo key, waits at most CRON_TIMEOUT_MS (firing waits the sidecar's synchronous-run budget), and
+  // answers with a typed error and a Retry — a lost, late or refused message never hangs the tab.
+  // The read-only CLI summary below (hermesRoutinesGroup) stays as the profile's point of view.
+  const CRON_ECHOES = new Set([
+    'gwcronlist',
+    'gwcronruns',
+    'gwcronsave',
+    'gwcronaction',
+    'gwcronbp',
+    'gwcrontargets',
+    'gwcronfire',
+  ]);
+  const CRON_TIMEOUT_MS = 20_000;
+  // Firing runs the job synchronously server-side (the sidecar waits 120 s for it), so it gets its
+  // own, longer budget before a typed timeout.
+  const CRON_FIRE_TIMEOUT_MS = 130_000;
+  const cronUI = {
+    list: null, // {jobs, fetched?, fetching?, error?, stale?, timer?} — the held job list
+    bp: null, // {blueprints, fetched?, fetching?, error?, timer?} — the blueprint gallery
+    targets: null, // {targets, fetched?, fetching?, error?, timer?} — the deliver-to choices
+    runs: null, // {id, runs, fetched?, fetching?, error?, timer?} — the one open history
+    runsAsk: null, // {id} — the job the next gwcronruns answer belongs to
+    form: null, // {mode, id?, job?, bp?, values?, error?, fetching?, timer?} — the open form
+    act: null, // {id, verb, error?, timer?} — an action (or fire) in flight, or its failure
+    del: null, // the job id waiting for its two-step delete confirm
+  };
+  /** True while the Routines tab is the one on screen. */
+  const cronVisible = () =>
+    tab === 'abilities' && pageTab('abilities', ABILITY_TABS) === 'routines';
+  /** A typed gateway error as words: its message, else its code, else a plain refusal. */
+  const cronErrText = (e) => e?.message || e?.code || 'The gateway refused.';
+  /** Sends one cron ask through the gateway bridge, with a give-up timer on its slot. */
+  const cronSend = (slot, method, params, echo, ms = CRON_TIMEOUT_MS) => {
+    clearTimeout(slot.timer);
+    slot.fetching = true;
+    slot.error = null;
+    slot.timer = setTimeout(() => {
+      slot.fetching = false;
+      slot.error = {
+        code: 'cron_timeout',
+        message: `The gateway did not answer "${method}" within ${Math.round(ms / 1000)} s.`,
+      };
+      render();
+    }, ms);
+    send({ type: 'hermes_gateway', method, params, echo });
+  };
+  /** The job-list ask; `force` re-reads a held list (a change event, a write, Retry). */
+  const cronAskList = (force = false) => {
+    const L = cronUI.list ?? (cronUI.list = { jobs: [] });
+    if (L.fetching) return;
+    if (!force && (L.error || (L.fetched && !L.stale))) return;
+    L.stale = false;
+    cronSend(L, 'cron.list', {}, 'gwcronlist');
+  };
+  /** The blueprint-catalog ask. */
+  const cronAskBp = (force = false) => {
+    const B = cronUI.bp ?? (cronUI.bp = { blueprints: [] });
+    if (B.fetching || (!force && (B.fetched || B.error))) return;
+    cronSend(B, 'cron.blueprints', {}, 'gwcronbp');
+  };
+  /** The delivery-target ask — the form's deliver-to choices. */
+  const cronAskTargets = (force = false) => {
+    const T = cronUI.targets ?? (cronUI.targets = { targets: [] });
+    if (T.fetching || (!force && (T.fetched || T.error))) return;
+    cronSend(T, 'cron.targets', {}, 'gwcrontargets');
+  };
+  /** The reads of the Routines tab that aren't held yet — called while the tab draws. */
+  const ensureCron = () => {
+    const L = cronUI.list;
+    if (!L || L.stale || (!L.fetching && !L.fetched && !L.error)) cronAskList();
+    const B = cronUI.bp;
+    if (!B || (!B.fetching && !B.fetched && !B.error)) cronAskBp();
+    const T = cronUI.targets;
+    if (!T || (!T.fetching && !T.fetched && !T.error)) cronAskTargets();
+  };
+  /** The gateway says jobs.json moved: the held list is stale — re-read it when the tab is up. */
+  const cronChanged = () => {
+    if (cronUI.list) cronUI.list.stale = true;
+    if (!cronVisible()) return;
+    cronAskList(true);
+    render();
+  };
+  /** True when this message belongs to the Routines tab: one of its echoes, or the change event. */
+  const cronHandles = (m) =>
+    m.kind === 'agents' &&
+    ((m.view === 'gatewayRpc' && CRON_ECHOES.has(m.echo)) ||
+      (m.view === 'gatewayEvent' && m.type === 'cron.changed'));
+  /** Folds one cron answer — or the change event — into the tab's state, then redraws. */
+  function cronOnMessage(m) {
+    if (m.view === 'gatewayEvent') return cronChanged();
+    const err = m.error ?? null;
+    if (m.echo === 'gwcronlist') {
+      const L = cronUI.list;
+      clearTimeout(L?.timer);
+      if (L) {
+        L.fetching = false;
+        if (err) L.error = err;
+        else {
+          L.jobs = Array.isArray(m.result?.jobs) ? m.result.jobs : [];
+          L.fetched = true;
+          L.error = null;
+        }
+      }
+    } else if (m.echo === 'gwcronbp') {
+      const B = cronUI.bp;
+      clearTimeout(B?.timer);
+      if (B) {
+        B.fetching = false;
+        if (err) B.error = err;
+        else {
+          B.blueprints = Array.isArray(m.result?.blueprints) ? m.result.blueprints : [];
+          B.fetched = true;
+          B.error = null;
+        }
+      }
+    } else if (m.echo === 'gwcrontargets') {
+      const T = cronUI.targets;
+      clearTimeout(T?.timer);
+      if (T) {
+        T.fetching = false;
+        if (err) T.error = err;
+        else {
+          T.targets = Array.isArray(m.result?.targets) ? m.result.targets : [];
+          T.fetched = true;
+          T.error = null;
+        }
+      }
+    } else if (m.echo === 'gwcronruns') {
+      // The answer belongs to the history it was asked for; one that moved on drops it whole.
+      const ask = cronUI.runsAsk;
+      const R = cronUI.runs;
+      if (R && ask && R.id === ask.id) {
+        cronUI.runsAsk = null;
+        clearTimeout(R.timer);
+        R.fetching = false;
+        if (err) R.error = err;
+        else {
+          R.runs = Array.isArray(m.result?.runs) ? m.result.runs : [];
+          R.fetched = true;
+          R.error = null;
+        }
+      }
+    } else if (m.echo === 'gwcronsave') {
+      const F = cronUI.form;
+      clearTimeout(F?.timer);
+      if (F && F.fetching) {
+        F.fetching = false;
+        if (err) F.error = err;
+        else {
+          cronUI.form = null;
+          cronUpsertJob(m.result?.job);
+          note(m.method === 'cron.instantiate' ? 'Created from the blueprint.' : 'Routine saved.');
+        }
+      }
+    } else if (m.echo === 'gwcronaction' || m.echo === 'gwcronfire') {
+      const A = cronUI.act;
+      clearTimeout(A?.timer);
+      if (A) {
+        if (err) cronUI.act = { id: A.id, verb: A.verb, error: err };
+        else cronActDone(A);
+      }
+    }
+    render();
+  }
+  /** A pause/resume/trigger/cancel/delete landed: fold it into the held list and say so. */
+  const cronActDone = (A) => {
+    cronUI.act = null;
+    const L = cronUI.list;
+    if (A.verb === 'delete') {
+      if (L && Array.isArray(L.jobs)) L.jobs = L.jobs.filter((j) => j?.id !== A.id);
+      cronUI.del = null;
+      if (cronUI.runs?.id === A.id) {
+        clearTimeout(cronUI.runs.timer);
+        cronUI.runs = null;
+        cronUI.runsAsk = null;
+      }
+      note('Routine deleted.');
+      return;
+    }
+    if (A.verb === 'fire') {
+      note('Routine triggered — its history has the outcome.');
+      if (cronUI.runs?.id === A.id) cronAskRuns(A.id, true);
+    } else {
+      note(
+        A.verb === 'pause'
+          ? 'Routine paused.'
+          : A.verb === 'resume'
+            ? 'Routine resumed.'
+            : 'Run cancelled.',
+      );
+    }
+    // The job's state moved: re-read the list when the tab is up (cron.changed covers the rest).
+    if (L) L.stale = true;
+    if (cronVisible()) cronAskList(true);
+  };
+  /** Runs one job action (or fires it) through the gateway; the answer lands in cronOnMessage. */
+  const cronRunAct = (id, verb) => {
+    if (cronUI.act?.fetching) return; // one action at a time: a late answer can't hit the next
+    const fire = verb === 'fire';
+    cronUI.act = { id, verb };
+    cronSend(
+      cronUI.act,
+      fire ? 'cron.fire' : 'cron.action',
+      fire ? { id } : { id, verb },
+      fire ? 'gwcronfire' : 'gwcronaction',
+      fire ? CRON_FIRE_TIMEOUT_MS : CRON_TIMEOUT_MS,
+    );
+    render();
+  };
+  /** Folds a saved job into the held list (replace by id, else append) so the tab shows it at once. */
+  const cronUpsertJob = (job) => {
+    const L = cronUI.list;
+    if (!job || typeof job !== 'object' || !L || !Array.isArray(L.jobs)) return;
+    const i = L.jobs.findIndex((j) => j && j.id === job.id);
+    if (i >= 0) L.jobs[i] = job;
+    else L.jobs.push(job);
+  };
+  /** Opens one job's run history (or re-reads the open one); a second job's history replaces it. */
+  const cronAskRuns = (id, force = false) => {
+    if (cronUI.runs && cronUI.runs.id !== id) {
+      // The history moved to another job: the old ask's timer and answer no longer belong here.
+      clearTimeout(cronUI.runs.timer);
+      cronUI.runsAsk = null;
+    }
+    const R =
+      cronUI.runs && cronUI.runs.id === id
+        ? cronUI.runs
+        : (cronUI.runs = { id, runs: [], timer: 0 });
+    if (!force && (R.fetching || R.fetched || R.error)) return;
+    cronUI.runsAsk = { id };
+    cronSend(R, 'cron.runs', { id, limit: 20 }, 'gwcronruns');
+  };
+  /** The History toggle: closes the open history, or opens (re-reads) this job's. */
+  const cronToggleRuns = (id) => {
+    if (cronUI.runs?.id === id) {
+      clearTimeout(cronUI.runs.timer);
+      cronUI.runs = null;
+      cronUI.runsAsk = null;
+    } else cronAskRuns(id);
+    render();
+  };
+  /** The schedule as the form's field shows it: the expression, else the raw string. */
+  const cronScheduleText = (j) =>
+    typeof j?.schedule === 'string' ? j.schedule : String(j?.schedule?.expr ?? '');
+  /** The schedule as words for the row: the display text first, then the expression. */
+  const cronScheduleView = (j) => {
+    if (j?.schedule_display) return String(j.schedule_display);
+    const s = j?.schedule;
+    if (typeof s === 'string') return s;
+    if (s && typeof s === 'object') return String(s.expr ?? s.display ?? s.human ?? '');
+    return '';
+  };
+  /** An instant (epoch seconds or ms, or a parseable string) as a short local date. */
+  const cronWhen = (v) => {
+    if (v == null || v === '') return '';
+    const n = typeof v === 'number' ? (v > 1e12 ? v : v * 1000) : Date.parse(String(v));
+    if (!Number.isFinite(n) || !n) return String(v);
+    const d = new Date(n);
+    return Number.isNaN(d.getTime())
+      ? String(v)
+      : d.toLocaleString(undefined, {
+          day: 'numeric',
+          month: 'short',
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+  };
+  /** Opens the create/edit form; `job` pre-fills it (with its id, for an edit), `bp` a blueprint's. */
+  const cronOpenForm = (job = null, bp = null) => {
+    clearTimeout(cronUI.form?.timer);
+    cronUI.del = null;
+    cronUI.form = {
+      mode: bp ? 'blueprint' : 'job',
+      id: job?.id ?? null,
+      job: {
+        name: String(job?.name ?? ''),
+        schedule:
+          typeof job?.schedule === 'string' ? job.schedule : String(job?.schedule?.expr ?? ''),
+        prompt: String(job?.prompt ?? ''),
+        deliver: String(job?.deliver ?? '').trim() || 'local',
+      },
+      bp,
+      values: Object.fromEntries(
+        (Array.isArray(bp?.fields) ? bp.fields : []).map((f) => [
+          String(f?.name ?? ''),
+          String(f?.default ?? ''),
+        ]),
+      ),
+      error: null,
+      fetching: false,
+      timer: 0,
+    };
+    render();
+  };
+  /** Closes the open form, dropping any ask it had in flight. */
+  const cronCloseForm = () => {
+    clearTimeout(cronUI.form?.timer);
+    cronUI.form = null;
+    render();
+  };
+  /** Sends the open form: a blueprint instantiate when it came from one, a job save otherwise. */
+  const cronSaveForm = () => {
+    const F = cronUI.form;
+    if (!F || F.fetching) return;
+    if (F.mode === 'blueprint') {
+      const key = String(F.bp?.key ?? '');
+      if (!key) {
+        F.error = { code: 'bad_request', message: 'This blueprint has no key to instantiate.' };
+        return render();
+      }
+      cronSend(F, 'cron.instantiate', { key, ...F.values }, 'gwcronsave');
+      return render();
+    }
+    const job = F.job;
+    const schedule = String(job.schedule ?? '').trim();
+    if (!schedule) {
+      F.error = {
+        code: 'bad_request',
+        message: 'Give the job a schedule — a cron expression, or a phrase like “every morning”.',
+      };
+      return render();
+    }
+    const payload = {
+      name: String(job.name ?? '').trim(),
+      schedule,
+      prompt: String(job.prompt ?? ''),
+      deliver: String(job.deliver ?? '').trim() || 'local',
+    };
+    if (F.id) payload.id = F.id;
+    cronSend(F, 'cron.save', { job: payload }, 'gwcronsave');
+    render();
+  };
+  /** A typed error line with the Retry that re-sends the ask it came from. */
+  const cronErrLine = (error, retry, k) =>
+    el(
+      'p',
+      { className: 'cron-err', role: 'alert' },
+      cronErrText(error),
+      ' ',
+      link('Retry', retry, { k }),
+    );
+  /** One form row: its label over a pixel-framed control. */
+  const cronField = (label, control) =>
+    el(
+      'label',
+      { className: 'cron-field' },
+      el('span', { className: 'cron-label', textContent: label }),
+      control,
+    );
+  /** A control inside the pixel frame the panel's fields wear. */
+  const cronBox = (control) => el('span', { className: 'px field' }, control);
+  /** A delivery target (a string, or {id, name}) as the option pair the form offers. */
+  const cronTargetOpt = (t) =>
+    typeof t === 'string'
+      ? { id: t, name: t }
+      : { id: String(t?.id ?? t?.name ?? ''), name: String(t?.name ?? t?.id ?? '') };
+  /** The deliver-to choice: the gateway's targets, the held value kept even when unoffered. */
+  const cronDeliverField = (F) => {
+    const T = cronUI.targets;
+    const cur = String(F.job.deliver ?? '').trim() || 'local';
+    const opts = (Array.isArray(T?.targets) ? T.targets : []).map(cronTargetOpt);
+    if (!opts.some((o) => o.id === cur)) opts.push({ id: cur, name: cur });
+    return cronField(
+      'Deliver to',
+      cronBox(
+        el(
+          'select',
+          {
+            'data-k': 'cron-f-deliver',
+            'aria-label': 'Deliver to',
+            on: {
+              change: (e) => {
+                F.job.deliver = e.target.value;
+              },
+            },
+          },
+          ...opts.map((o) =>
+            el('option', { value: o.id, textContent: o.name, selected: o.id === cur }),
+          ),
+        ),
+      ),
+    );
+  };
+  /** The open form — a job's fields, or a blueprint's slots — inline in the page, never a dialog. */
+  const cronFormEl = () => {
+    const F = cronUI.form;
+    /** Enter saves (not out of the textarea); Escape steps back out of the form. */
+    const keys = (e) => {
+      if (e.key === 'Enter' && e.target?.tagName !== 'TEXTAREA') {
+        e.preventDefault();
+        cronSaveForm();
+      } else if (e.key === 'Escape') {
+        e.stopPropagation();
+        cronCloseForm();
+      }
+    };
+    const head =
+      F.mode === 'blueprint'
+        ? `“${String(F.bp?.title ?? F.bp?.key ?? 'Blueprint')}”`
+        : F.id
+          ? `Edit “${String(F.job.name ?? '') || 'this job'}”`
+          : 'New job';
+    const rows =
+      F.mode === 'blueprint'
+        ? [
+            F.bp?.description
+              ? el('p', {
+                  className: 'cron-meta',
+                  dir: 'auto',
+                  textContent: String(F.bp.description),
+                })
+              : null,
+            ...(Array.isArray(F.bp?.fields) ? F.bp.fields : []).map((f, i) =>
+              cronField(
+                String(f?.label ?? f?.name ?? `Value ${i + 1}`),
+                cronBox(
+                  el('input', {
+                    type: 'text',
+                    value: String(F.values[String(f?.name ?? '')] ?? ''),
+                    dir: 'auto',
+                    maxLength: 500,
+                    'data-k': `cron-f-bp-${i}`,
+                    on: {
+                      input: (e) => {
+                        F.values[String(f?.name ?? '')] = e.target.value;
+                      },
+                      keydown: keys,
+                    },
+                  }),
+                ),
+              ),
+            ),
+            ...(Array.isArray(F.bp?.fields) && F.bp.fields.length
+              ? []
+              : [
+                  el('p', {
+                    className: 'empty',
+                    textContent: 'This blueprint takes no settings — create it as it is.',
+                  }),
+                ]),
+          ]
+        : [
+            cronField(
+              'Name',
+              cronBox(
+                el('input', {
+                  type: 'text',
+                  value: String(F.job.name ?? ''),
+                  placeholder: 'Morning brief',
+                  dir: 'auto',
+                  maxLength: 120,
+                  'data-k': 'cron-f-name',
+                  on: {
+                    input: (e) => {
+                      F.job.name = e.target.value;
+                    },
+                    keydown: keys,
+                  },
+                }),
+              ),
+            ),
+            cronField(
+              'Schedule',
+              cronBox(
+                el('input', {
+                  type: 'text',
+                  value: String(F.job.schedule ?? ''),
+                  placeholder: '0 9 * * * — or “every morning”',
+                  dir: 'auto',
+                  maxLength: 200,
+                  'data-k': 'cron-f-schedule',
+                  on: {
+                    input: (e) => {
+                      F.job.schedule = e.target.value;
+                    },
+                    keydown: keys,
+                  },
+                }),
+              ),
+            ),
+            cronField(
+              'What it should do',
+              cronBox(
+                el('textarea', {
+                  rows: 3,
+                  value: String(F.job.prompt ?? ''),
+                  placeholder: 'The job’s instructions…',
+                  dir: 'auto',
+                  'data-k': 'cron-f-prompt',
+                  on: {
+                    input: (e) => {
+                      F.job.prompt = e.target.value;
+                    },
+                    keydown: keys,
+                  },
+                }),
+              ),
+            ),
+            cronDeliverField(F),
+            cronUI.targets?.error
+              ? cronErrLine(
+                  cronUI.targets.error,
+                  () => {
+                    cronAskTargets(true);
+                    render();
+                  },
+                  'cron-targets-retry',
+                )
+              : null,
+          ];
+    return el(
+      'div',
+      { className: 'cron-form' },
+      el('p', { className: 'sub', textContent: head }),
+      ...rows,
+      F.error ? cronErrLine(F.error, cronSaveForm, 'cron-save-retry') : null,
+      el(
+        'div',
+        { className: 'cron-acts' },
+        btn(F.fetching ? 'Saving…' : F.id ? 'Save' : 'Create job', cronSaveForm, {
+          kind: 'primary',
+          k: 'cron-save',
+          disabled: F.fetching,
+        }),
+        link('Cancel', cronCloseForm, { k: 'cron-cancel', disabled: F.fetching }),
+      ),
+    );
+  };
+  /** One run row: its title and, when the API gives one, when it started. */
+  const cronRunRow = (r) => {
+    const title = String(r?.title ?? r?.status ?? r?.state ?? '') || 'run';
+    const at = r?.started_at ?? r?.at ?? r?.created_at ?? null;
+    const when = at == null || at === '' ? '' : cronWhen(at);
+    return el(
+      'li',
+      { className: 'cron-run' },
+      el('span', { className: 'cron-run-title', dir: 'auto', textContent: title, title }),
+      when ? el('span', { className: 'cron-meta', textContent: when }) : null,
+    );
+  };
+  /** The open job's run history: a typed answer with Retry, or the runs themselves. */
+  const cronRunsBlock = () => {
+    const R = cronUI.runs;
+    const body =
+      R.fetching && !R.runs?.length
+        ? el('p', { className: 'empty', textContent: 'Reading the run history…' })
+        : R.error
+          ? cronErrLine(
+              R.error,
+              () => {
+                cronAskRuns(R.id, true);
+                render();
+              },
+              'cron-runs-retry',
+            )
+          : !R.runs?.length
+            ? el('p', {
+                className: 'empty',
+                textContent: 'No runs recorded for this job yet.',
+              })
+            : el('ul', { className: 'cron-runs' }, ...R.runs.map(cronRunRow));
+    return el('div', { className: 'cron-runs-box' }, body);
+  };
+  /** A job's action row: pause/resume, fire, history, edit, delete — held while one runs. */
+  const cronJobActions = (j, id, state, busy) =>
+    el(
+      'div',
+      { className: 'cron-acts' },
+      link(
+        state === 'paused' ? 'Resume' : 'Pause',
+        () => cronRunAct(id, state === 'paused' ? 'resume' : 'pause'),
+        { k: `cron-toggle:${id}`, disabled: busy || !id },
+      ),
+      link('Run now', () => cronRunAct(id, 'fire'), {
+        k: `cron-fire:${id}`,
+        disabled: busy || !id,
+      }),
+      link(cronUI.runs?.id === id ? 'Hide history' : 'History', () => cronToggleRuns(id), {
+        k: `cron-hist:${id}`,
+        disabled: (cronUI.runs?.fetching && cronUI.runs.id !== id) || !id,
+      }),
+      link('Edit', () => cronOpenForm(j), { k: `cron-edit:${id}`, disabled: busy || !id }),
+      link(
+        'Delete',
+        () => {
+          cronUI.del = id;
+          render();
+        },
+        {
+          k: `cron-del:${id}`,
+          danger: true,
+          disabled: busy || !id,
+        },
+      ),
+    );
+  /** The two-step delete, in the row's own place: the question, then the way out of it. */
+  const cronDeleteConfirm = (id, name, busy) =>
+    el(
+      'div',
+      { className: 'cron-confirm' },
+      el('span', { className: 'cron-confirm-label', textContent: `Delete “${name}”?` }),
+      el('button', {
+        type: 'button',
+        className: 'cron-yes',
+        textContent: 'Delete',
+        'data-k': `cron-del-yes:${id}`,
+        disabled: busy,
+        on: { click: () => cronRunAct(id, 'delete') },
+      }),
+      el('button', {
+        type: 'button',
+        className: 'cron-no',
+        textContent: 'Cancel',
+        'data-k': `cron-del-no:${id}`,
+        on: {
+          click: () => {
+            cronUI.del = null;
+            render();
+          },
+        },
+      }),
+    );
+  /** One job row: what it is and when it runs, its actions (or the delete confirm), its history. */
+  const cronJobRow = (j) => {
+    const id = String(j?.id ?? '');
+    const name =
+      String(j?.name ?? '') || String(j?.prompt ?? '').slice(0, 60) || id.slice(0, 12) || '(job)';
+    const state = String(j?.state ?? (j?.enabled === false ? 'paused' : 'active'));
+    const busy = cronUI.act?.id === id;
+    const next = j?.next_run_at ?? j?.nextRun ?? null;
+    const last = j?.last_run_at ?? j?.lastRun?.at ?? null;
+    const meta = [
+      cronScheduleView(j),
+      next ? `next ${cronWhen(next) || next}` : null,
+      last ? `last ${cronWhen(last) || last}` : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    return el(
+      'li',
+      { className: 'cron-job' },
+      el(
+        'div',
+        { className: 'cron-job-line' },
+        el('span', { className: 'cron-name', dir: 'auto', textContent: name, title: name }),
+        el('span', { className: 'cron-state', 'data-state': state, textContent: state }),
+      ),
+      meta ? el('div', { className: 'cron-meta', textContent: meta }) : null,
+      cronUI.del === id ? cronDeleteConfirm(id, name, busy) : cronJobActions(j, id, state, busy),
+      cronUI.runs?.id === id ? cronRunsBlock() : null,
+    );
+  };
+  /** The Routines tab's CRUD group: the toolbar, the open form, the job list with its actions. */
+  const cronGroup = () => {
+    const L = cronUI.list;
+    const jobs = Array.isArray(L?.jobs) ? L.jobs : [];
+    const kids = [
+      el(
+        'div',
+        { className: 'cron-bar' },
+        btn('New job', () => cronOpenForm(null), { kind: 'primary', k: 'cron-new' }),
+        link(
+          'Reload',
+          () => {
+            cronAskList(true);
+            render();
+          },
+          { k: 'cron-reload' },
+        ),
+      ),
+    ];
+    if (cronUI.form) kids.push(cronFormEl());
+    if (cronUI.act)
+      kids.push(
+        cronUI.act.error
+          ? cronErrLine(
+              cronUI.act.error,
+              () => cronRunAct(cronUI.act.id, cronUI.act.verb),
+              'cron-act-retry',
+            )
+          : el('p', { className: 'cron-meta', role: 'status', textContent: 'Working…' }),
+      );
+    if (L?.error && jobs.length)
+      kids.push(
+        cronErrLine(
+          L.error,
+          () => {
+            cronAskList(true);
+            render();
+          },
+          'cron-list-retry',
+        ),
+      );
+    if (!L || (L.fetching && !jobs.length))
+      kids.push(el('p', { className: 'empty', textContent: 'Reading the schedule…' }));
+    else if (L?.error && !jobs.length)
+      kids.push(
+        cronErrLine(
+          L.error,
+          () => {
+            cronAskList(true);
+            render();
+          },
+          'cron-list-retry',
+        ),
+      );
+    else if (!jobs.length)
+      kids.push(
+        el('p', {
+          className: 'empty',
+          textContent:
+            'No scheduled jobs — create one above, or ask the agent to schedule something.',
+        }),
+      );
+    else kids.push(el('ul', { className: 'cron-list' }, ...jobs.map(cronJobRow)));
+    return group(
+      'Scheduled jobs',
+      'The gateway’s own schedule — these are the jobs it runs, and the ones you can act on here.',
+      L?.fetched && !L.error ? jobs.length : null,
+      ...kids,
+    );
+  };
+  /** One blueprint card: its name and description, and the Use that pre-fills the form. */
+  const cronBpCard = (bp) =>
+    el(
+      'div',
+      { className: 'cron-bp' },
+      el(
+        'div',
+        { className: 'cron-job-line' },
+        el('span', {
+          className: 'cron-name',
+          dir: 'auto',
+          textContent: String(bp?.title ?? bp?.key ?? 'Blueprint'),
+        }),
+        bp?.category
+          ? el('span', { className: 'cron-state', textContent: String(bp.category) })
+          : null,
+      ),
+      bp?.description
+        ? el('div', { className: 'cron-meta', dir: 'auto', textContent: String(bp.description) })
+        : null,
+      el(
+        'div',
+        { className: 'cron-acts' },
+        link('Use', () => cronOpenForm(null, bp), {
+          k: `cron-bp-use:${String(bp?.key ?? '')}`,
+        }),
+      ),
+    );
+  /** The blueprint gallery: ready-made jobs from the gateway, each one press from the form. */
+  const cronBlueprintsGroup = () => {
+    const B = cronUI.bp;
+    const bps = Array.isArray(B?.blueprints) ? B.blueprints : [];
+    const kids = [];
+    if (!B || (B.fetching && !bps.length))
+      kids.push(el('p', { className: 'empty', textContent: 'Reading the blueprints…' }));
+    else if (B.error && !bps.length)
+      kids.push(
+        cronErrLine(
+          B.error,
+          () => {
+            cronAskBp(true);
+            render();
+          },
+          'cron-bp-retry',
+        ),
+      );
+    else if (!bps.length)
+      kids.push(
+        el('p', {
+          className: 'empty',
+          textContent: 'This gateway offers no blueprint routines.',
+        }),
+      );
+    else kids.push(el('div', { className: 'cron-bps' }, ...bps.map(cronBpCard)));
+    return group(
+      'Blueprints',
+      'Ready-made jobs from the gateway — use one and fill in its blanks.',
+      B?.fetched && !B.error ? bps.length : null,
+      ...kids,
+    );
+  };
   /** The What I remember tab: searchable, paged facts with Forget. */
   function factList() {
     const f = state.facts,
@@ -3667,7 +4454,9 @@
         };
         render();
       }
-    } else if (m.kind === 'agents' || m.kind === 'hermes' || m.kind === 'lan')
+    } else if (cronHandles(m))
+      cronOnMessage(m); // the Routines tab's own gateway traffic
+    else if (m.kind === 'agents' || m.kind === 'hermes' || m.kind === 'lan')
       window.AgentsConsole?.onMessage(m);
     else if (m.kind === 'copied' && m.which === 'problem')
       note(

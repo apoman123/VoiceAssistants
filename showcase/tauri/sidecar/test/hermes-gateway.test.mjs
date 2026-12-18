@@ -21,6 +21,14 @@ import {
   gatewaySessionTranscript,
   gatewaySessionExport,
   gatewayUsageOverview,
+  listCronJobsRest,
+  cronJobRunsRest,
+  saveCronJobRest,
+  cronJobActionRest,
+  cronFireRest,
+  listCronBlueprintsRest,
+  instantiateCronBlueprintRest,
+  cronDeliveryTargetsRest,
   gatewaySessionActivity,
   ensureHermesServer,
   stopHermesServer,
@@ -1579,6 +1587,313 @@ class RpcGateway {
   const r3 = await gatewayUsageOverview(gw, {}, { fetchImpl: f3 });
   assert.equal(r3.ok, false);
   assert.equal(r3.error.code, 'rest_unavailable');
+}
+
+// ── listCronJobsRest: the raw-array jobs list wrapped for the panel ────────────────────────────
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  const f = routeFetch([['/api/cron/jobs', { status: 200, body: [{ id: 'j1', name: 'N' }] }]]);
+  const r = await listCronJobsRest(gw, {}, { fetchImpl: f });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.data, { jobs: [{ id: 'j1', name: 'N' }] });
+  assert.equal(
+    f.calls[0].url,
+    'http://127.0.0.1:9120/api/cron/jobs?profile=edith',
+    'the gateway profile scopes the list',
+  );
+  // A wrapped {jobs:[...]} body is tolerated; a non-array body reads as no jobs.
+  const f2 = routeFetch([['/api/cron/jobs', { status: 200, body: { jobs: [{ id: 'j2' }] } }]]);
+  const r2 = await listCronJobsRest(gw, {}, { fetchImpl: f2 });
+  assert.deepEqual(r2.data.jobs, [{ id: 'j2' }]);
+  const f3 = routeFetch([['/api/cron/jobs', { status: 200, body: null }]]);
+  const r3 = await listCronJobsRest(gw, {}, { fetchImpl: f3 });
+  assert.deepEqual(r3.data, { jobs: [] });
+  // No profile anywhere -> no profile param; the backend's all-profiles default applies.
+  const bare = logsGateway({ tokenCached: 't' });
+  const f4 = routeFetch([['/api/cron/jobs', { status: 200, body: [] }]]);
+  await listCronJobsRest(bare, {}, { fetchImpl: f4 });
+  assert.equal(f4.calls[0].url, 'http://127.0.0.1:9120/api/cron/jobs');
+}
+
+// ── cronJobRunsRest: per-job run history ────────────────────────────────────────────────────────
+{
+  const gw = logsGateway({ tokenCached: 't' });
+  const f = routeFetch([
+    ['/api/cron/jobs/', { status: 200, body: { runs: [{ id: 'r1' }], limit: 5 } }],
+  ]);
+  const r = await cronJobRunsRest(gw, 'j 1', { limit: 5 }, { fetchImpl: f });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.data, { runs: [{ id: 'r1' }] });
+  assert.equal(
+    f.calls[0].url,
+    'http://127.0.0.1:9120/api/cron/jobs/j%201/runs?limit=5',
+    'the job id is URL-encoded and the limit rides',
+  );
+  // Junk limit falls back to the server default (20); a missing id is a local bad_request.
+  const f2 = routeFetch([['/api/cron/jobs/', { status: 200, body: { runs: [] } }]]);
+  await cronJobRunsRest(gw, 'j1', { limit: 'abc' }, { fetchImpl: f2 });
+  assert.ok(f2.calls[0].url.includes('limit=20'));
+  const noId = await cronJobRunsRest(gw, '  ', {}, { fetchImpl: f2 });
+  assert.equal(noId.error.code, 'bad_request');
+  // A stale job id is the panel's not_found signal.
+  const f404 = routeFetch([
+    ['/api/cron/jobs/', { status: 404, body: { detail: 'Job not found' } }],
+  ]);
+  const nf = await cronJobRunsRest(gw, 'ghost', {}, { fetchImpl: f404 });
+  assert.equal(nf.error.code, 'not_found');
+}
+
+// ── saveCronJobRest: create (POST) vs update (PUT + updates dict), whitelisted fields only ──────
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  const f = routeFetch([['/api/cron/jobs', { status: 200, body: { id: 'new1', name: 'N' } }]]);
+  const r = await saveCronJobRest(
+    gw,
+    {
+      job: {
+        // editable + derived junk mixed: only the create whitelist may ride
+        prompt: 'do the thing',
+        schedule: 'every day 9am',
+        name: 'N',
+        state: 'scheduled', // derived — must NOT ride
+        enabled: true, // lifecycle — must NOT ride
+        next_run_at: '2026-01-01', // derived — must NOT ride
+        profile: 'edith', // server-owned — must NOT ride
+        id: '', // empty id reads as create
+      },
+    },
+    { fetchImpl: f },
+  );
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.data, { job: { id: 'new1', name: 'N' } });
+  assert.equal(f.calls[0].init.method, 'POST');
+  assert.equal(f.calls[0].init.headers['content-type'], 'application/json');
+  assert.deepEqual(JSON.parse(f.calls[0].init.body), {
+    prompt: 'do the thing',
+    schedule: 'every day 9am',
+    name: 'N',
+  });
+  assert.equal(f.calls[0].url, 'http://127.0.0.1:9120/api/cron/jobs?profile=edith');
+}
+{
+  // An id present -> PUT /api/cron/jobs/{id} with {updates:{...}}; id and derived keys drop.
+  const gw = logsGateway({ tokenCached: 't' });
+  const f = routeFetch([['/api/cron/jobs/', { status: 200, body: { id: 'j1', name: 'N2' } }]]);
+  const r = await saveCronJobRest(
+    gw,
+    { job: { id: 'j1', name: 'N2', prompt: 'x', state: 'paused', last_run_at: 5 } },
+    { fetchImpl: f },
+  );
+  assert.equal(r.ok, true);
+  assert.equal(f.calls[0].init.method, 'PUT');
+  assert.deepEqual(JSON.parse(f.calls[0].init.body), { updates: { name: 'N2', prompt: 'x' } });
+  assert.equal(f.calls[0].url, 'http://127.0.0.1:9120/api/cron/jobs/j1');
+  // An update with nothing editable is a local bad_request, never a no-op write.
+  const f2 = routeFetch([['/api/cron/jobs/', { status: 200, body: {} }]]);
+  const noop = await saveCronJobRest(
+    gw,
+    { job: { id: 'j1', state: 'scheduled' } },
+    { fetchImpl: f2 },
+  );
+  assert.equal(noop.error.code, 'bad_request');
+  assert.equal(f2.calls.length, 0, 'the rejection never hits the network');
+  // A missing/non-object job is a local bad_request too.
+  const noJob = await saveCronJobRest(gw, {}, { fetchImpl: f2 });
+  assert.equal(noJob.error.code, 'bad_request');
+  const arrJob = await saveCronJobRest(gw, { job: [] }, { fetchImpl: f2 });
+  assert.equal(arrJob.error.code, 'bad_request');
+  // A deleted job on update is not_found.
+  const f404 = routeFetch([
+    ['/api/cron/jobs/', { status: 404, body: { detail: 'Job not found' } }],
+  ]);
+  const nf = await saveCronJobRest(gw, { job: { id: 'ghost', name: 'x' } }, { fetchImpl: f404 });
+  assert.equal(nf.error.code, 'not_found');
+  // A 400 detail (e.g. the backend's empty-payload rejection) passes through as bad_request.
+  const f400 = routeFetch([
+    [
+      '/api/cron/jobs',
+      { status: 400, body: { detail: 'agent cron jobs require a prompt, skill, or script' } },
+    ],
+  ]);
+  const bad = await saveCronJobRest(gw, { job: { schedule: 'x' } }, { fetchImpl: f400 });
+  assert.equal(bad.error.code, 'bad_request');
+  assert.match(bad.error.message, /require a prompt/);
+}
+
+// ── cronJobActionRest / cronFireRest: verb -> endpoint mapping ──────────────────────────────────
+{
+  const gw = logsGateway({ tokenCached: 't' });
+  const ok = { status: 200, body: { id: 'j1' } };
+  const f = routeFetch([
+    ['/api/cron/jobs/j1/pause', ok],
+    ['/api/cron/jobs/j1/resume', ok],
+    ['/api/cron/jobs/j1/trigger', ok],
+    ['/api/cron/jobs/j1/cancel', ok],
+    ['/api/cron/jobs/j1', ok],
+  ]);
+  for (const verb of ['pause', 'resume', 'trigger', 'cancel']) {
+    const r = await cronJobActionRest(gw, 'j1', verb, {}, { fetchImpl: f });
+    assert.equal(r.ok, true, verb);
+    assert.deepEqual(r.data, { ok: true }, `${verb} answers {ok:true}`);
+  }
+  const del = await cronJobActionRest(gw, 'j1', 'delete', {}, { fetchImpl: f });
+  assert.deepEqual(del.data, { ok: true });
+  const methods = f.calls.map((c) => `${c.init.method ?? 'GET'} ${new URL(c.url).pathname}`);
+  assert.deepEqual(
+    methods,
+    [
+      'POST /api/cron/jobs/j1/pause',
+      'POST /api/cron/jobs/j1/resume',
+      'POST /api/cron/jobs/j1/trigger',
+      'POST /api/cron/jobs/j1/cancel',
+      'DELETE /api/cron/jobs/j1',
+    ],
+    'each verb maps to its dashboard route; delete is the DELETE on the job',
+  );
+  // An unknown verb or a missing id is a local bad_request, never sent.
+  const f2 = routeFetch([]);
+  const badVerb = await cronJobActionRest(gw, 'j1', 'explode', {}, { fetchImpl: f2 });
+  assert.equal(badVerb.error.code, 'bad_request');
+  assert.match(badVerb.error.message, /pause, resume, trigger, cancel, delete/);
+  const noId = await cronJobActionRest(gw, '', 'pause', {}, { fetchImpl: f2 });
+  assert.equal(noId.error.code, 'bad_request');
+  assert.equal(f2.calls.length, 0);
+  // A trigger that loses the claim race surfaces the backend's 409 as rest_conflict.
+  const f409 = routeFetch([
+    [
+      '/api/cron/jobs/',
+      {
+        status: 409,
+        body: { detail: 'Job is already running or was claimed by another scheduler' },
+      },
+    ],
+  ]);
+  const clash = await cronJobActionRest(gw, 'j1', 'trigger', {}, { fetchImpl: f409 });
+  assert.equal(clash.ok, false);
+  assert.equal(clash.error.code, 'rest_conflict');
+  assert.equal(clash.error.status, 409);
+}
+{
+  // cron.fire rides the same trigger route with the longer synchronous-run budget.
+  const gw = logsGateway({ tokenCached: 't' });
+  const f = routeFetch([['/api/cron/jobs/', { status: 200, body: { id: 'j1' } }]]);
+  const r = await cronFireRest(gw, 'j1', {}, { fetchImpl: f });
+  assert.deepEqual(r, { ok: true, data: { ok: true } });
+  assert.equal(f.calls[0].init.method, 'POST');
+  assert.ok(f.calls[0].url.endsWith('/api/cron/jobs/j1/trigger'));
+  const noId = await cronFireRest(gw, null, {}, { fetchImpl: f });
+  assert.equal(noId.error.code, 'bad_request');
+}
+
+// ── blueprints / instantiate / delivery targets ─────────────────────────────────────────────────
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  const f = routeFetch([
+    ['/api/cron/blueprints', { status: 200, body: { blueprints: [{ key: 'morning-brief' }] } }],
+    ['/api/cron/delivery-targets', { status: 200, body: { targets: [{ id: 'local' }] } }],
+  ]);
+  const bp = await listCronBlueprintsRest(gw, {}, { fetchImpl: f });
+  assert.equal(bp.ok, true);
+  assert.deepEqual(bp.data, { blueprints: [{ key: 'morning-brief' }] });
+  assert.equal(f.calls[0].url, 'http://127.0.0.1:9120/api/cron/blueprints?profile=edith');
+  const tg = await cronDeliveryTargetsRest(gw, {}, { fetchImpl: f });
+  assert.deepEqual(tg.data, { targets: [{ id: 'local' }] });
+  assert.equal(f.calls[1].url, 'http://127.0.0.1:9120/api/cron/delivery-targets?profile=edith');
+  // A missing key or a body without the list normalizes safely.
+  const f2 = routeFetch([
+    ['/api/cron/blueprints', { status: 200, body: {} }],
+    ['/api/cron/delivery-targets', { status: 200, body: null }],
+  ]);
+  const bp2 = await listCronBlueprintsRest(gw, {}, { fetchImpl: f2 });
+  assert.deepEqual(bp2.data, { blueprints: [] });
+  const tg2 = await cronDeliveryTargetsRest(gw, {}, { fetchImpl: f2 });
+  assert.deepEqual(tg2.data, { targets: [] });
+}
+{
+  // instantiate: key + slot overrides ride as {blueprint, values}; profile scopes the call.
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  const f = routeFetch([
+    ['/api/cron/blueprints/instantiate', { status: 200, body: { id: 'j9', name: 'Brief' } }],
+  ]);
+  const r = await instantiateCronBlueprintRest(
+    gw,
+    { key: 'morning-brief', time: '07:15', deliver: 'local' },
+    { fetchImpl: f },
+  );
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.data, { job: { id: 'j9', name: 'Brief' } });
+  assert.equal(f.calls[0].init.method, 'POST');
+  assert.deepEqual(JSON.parse(f.calls[0].init.body), {
+    blueprint: 'morning-brief',
+    values: { time: '07:15', deliver: 'local' },
+  });
+  assert.equal(
+    f.calls[0].url,
+    'http://127.0.0.1:9120/api/cron/blueprints/instantiate?profile=edith',
+  );
+  // A missing key is a local bad_request; an unknown key is the backend's 404.
+  const f2 = routeFetch([]);
+  const noKey = await instantiateCronBlueprintRest(gw, { time: '07:15' }, { fetchImpl: f2 });
+  assert.equal(noKey.error.code, 'bad_request');
+  assert.equal(f2.calls.length, 0);
+  const f404 = routeFetch([
+    [
+      '/api/cron/blueprints/instantiate',
+      { status: 404, body: { detail: 'Unknown blueprint: nope' } },
+    ],
+  ]);
+  const unk = await instantiateCronBlueprintRest(gw, { key: 'nope' }, { fetchImpl: f404 });
+  assert.equal(unk.error.code, 'rest_not_found');
+  // A slot-fill error is the backend's 422 -> bad_request with its detail.
+  const f422 = routeFetch([
+    ['/api/cron/blueprints/instantiate', { status: 422, body: { detail: 'time is required' } }],
+  ]);
+  const fill = await instantiateCronBlueprintRest(
+    gw,
+    { key: 'morning-brief' },
+    { fetchImpl: f422 },
+  );
+  assert.equal(fill.error.code, 'bad_request');
+  assert.equal(fill.error.message, 'time is required');
+}
+
+// ── gatewayRest writes: method/body ride; the GET shape is unchanged ────────────────────────────
+{
+  const gw = logsGateway({ tokenCached: 't' });
+  const f = routeFetch([['/api/echo', { status: 200, body: { ok: 1 } }]]);
+  const r = await gatewayRest(gw, '/api/echo', {
+    method: 'post',
+    body: { a: 1 },
+    fetchImpl: f,
+  });
+  assert.equal(r.ok, true);
+  assert.equal(f.calls[0].init.method, 'POST', 'the verb is upper-cased');
+  assert.equal(f.calls[0].init.body, JSON.stringify({ a: 1 }));
+  assert.equal(f.calls[0].init.headers['content-type'], 'application/json');
+  // A plain GET keeps its historical shape: no method, no body, no content-type.
+  const f2 = routeFetch([['/api/echo', { status: 200, body: {} }]]);
+  await gatewayRest(gw, '/api/echo', { fetchImpl: f2 });
+  assert.equal(f2.calls[0].init.method, undefined);
+  assert.equal(f2.calls[0].init.body, undefined);
+  assert.equal(f2.calls[0].init.headers['content-type'], undefined);
+  // A write whose token 401s once still retries with the fresh token, body intact.
+  const gw2 = logsGateway({ tokenCached: 'stale' });
+  let n = 0;
+  const f4 = async (url, init) => {
+    n += 1;
+    const resp =
+      n === 1 ? { status: 401, body: { detail: 'expired' } } : { status: 200, body: { ok: n } };
+    return {
+      ok: resp.status < 300,
+      status: resp.status,
+      json: async () => resp.body,
+      text: async () => JSON.stringify(resp.body),
+    };
+  };
+  const r4 = await gatewayRest(gw2, '/api/echo', { method: 'PUT', body: { x: 1 }, fetchImpl: f4 });
+  assert.equal(r4.ok, true);
+  assert.equal(n, 2);
+  assert.equal(gw2.token, 'tok-html', 'the rotated token is cached for later writes');
 }
 
 console.log('hermes gateway tests: passed');
