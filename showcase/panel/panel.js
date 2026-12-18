@@ -1261,9 +1261,12 @@
   /** The Abilities page: Skills, Connections and Routines tabs, each led by the profile's data. */
   function abilitiesPage() {
     const t = pageTab('abilities', ABILITY_TABS);
-    ensureHermesAbilities(t); // the profile section reads on demand; a no-op when it is fresh
+    // The Skills tab is gateway-driven now (skillsSection below), so it skips the CLI read;
+    // the other tabs still read the profile's own data on demand.
+    if (t !== 'skills') ensureHermesAbilities(t);
     if (t === 'routines') ensureCron(); // the gateway's cron reads, likewise only when fresh
     if (t === 'connections') ensureMcp(); // the gateway's MCP reads, likewise only when fresh
+    if (t === 'skills') ensureSkills(); // the gateway's skill list, likewise only when fresh
     const head = el(
       'div',
       { className: 'mhead' },
@@ -1276,7 +1279,7 @@
         ? hermesConnectionsGroup()
         : t === 'routines'
           ? [cronGroup(), cronBlueprintsGroup(), hermesRoutinesGroup()]
-          : hermesSkillsGroup();
+          : skillsSection();
     return [head, tabPanel('ab-panel', t, hermes)];
   }
   // The Hermes profile the tabs read: the chat's pick, else the CLI's current (◆) profile.
@@ -1304,35 +1307,6 @@
       el('span', { className: 'text', dir: 'auto', textContent: name, title: name }),
       el('span', { className: 'meta', textContent: meta }),
     );
-  /** The Skills tab's Hermes section: the picked profile's installed skills. */
-  function hermesSkillsGroup() {
-    const ab = ui.ab.skills;
-    const name = hermesProfileName();
-    const kids = [];
-    if (!ab || ab.fetching)
-      kids.push(el('p', { className: 'empty', textContent: 'Reading the skill list…' }));
-    else if (ab.error) kids.push(el('p', { className: 'empty', textContent: ab.error }));
-    else if ((ab.skills ?? []).length)
-      kids.push(
-        el(
-          'ul',
-          { className: 'list' },
-          ...ab.skills.map((s) =>
-            hermesRow(
-              s.name,
-              [s.category, s.source, s.trust, s.status].filter(Boolean).join(' · '),
-            ),
-          ),
-        ),
-      );
-    else kids.push(el('p', { className: 'empty', textContent: 'No skills in this profile yet.' }));
-    return group(
-      'Hermes skills',
-      name ? `The ${name} profile's skills.` : "The active profile's skills.",
-      null,
-      ...kids,
-    );
-  }
   /** The Connections tab's Hermes section: the profile's connected apps (CLI read) and its MCP
    *  servers (the gateway's own list, managed in place — the mcp bridge below). */
   function hermesConnectionsGroup() {
@@ -2532,6 +2506,269 @@
       );
     const D = mcpUI.delAsk;
     if (D?.error) kids.push(cronErrLine(D.error, () => mcpRemoveAsk(D.name), 'mcp-del-retry'));
+    return kids;
+  };
+  // ------------------------------------------------------------ Skills: the gateway's skill list
+  // The Skills tab's live half, over the sidecar's hermes_gateway bridge (skills.list/
+  // setEnabled/setLocked). Every ask carries its echo key and waits at most SKILLS_TIMEOUT_MS —
+  // one 20 s give-up tier, since both writes are local file writes and there is no probe route.
+  // There is no gateway event for skill changes, so every successful write re-reads the list,
+  // and the re-read is the truth: the toggle route never 404s an unknown name and silently drops
+  // the essential 'hermes-agent', so an optimistic flip can be restored by the refetch — that is
+  // correct behavior, not an error. The lock route DOES 404 an unknown skill: that is a stale
+  // row, and the re-read says what is left. The read-only CLI parse loses this tab as its
+  // consumer (parseSkillsList and the sidekick's skills view stay for the others).
+  const SKILLS_ECHOES = new Set(['gwskills.list', 'gwskills.enabled', 'gwskills.locked']);
+  const SKILLS_TIMEOUT_MS = 20_000;
+  /** What Lock means, said exactly (skills.py:397-398, skill_manager_guards.py:224-252): the
+   *  agent and the curator may not edit the content; the user still may. */
+  const SKILL_LOCK_HINT = 'Stops the agent from editing this skill — you still can.';
+  const skillsUI = {
+    list: null, // {skills, profile, fetched?, fetching?, error?, timer} — the held skill list
+    toggle: null, // {name, enabled, prev, kind, error?, timer} — a flip in flight, or its failure
+    lock: null, // {name, locked, prev, kind, error?, timer} — a lock write in flight, or its failure
+  };
+  /** Sends one skills ask through the gateway bridge, with a give-up timer on its slot. */
+  const skillsSend = (slot, method, params, echo, ms = SKILLS_TIMEOUT_MS) => {
+    clearTimeout(slot.timer);
+    slot.fetching = true;
+    slot.error = null;
+    slot.timer = setTimeout(() => {
+      slot.fetching = false;
+      if (slot.kind === 'enabled') skillsRevertFlip(slot);
+      if (slot.kind === 'locked') skillsRevertLock(slot);
+      slot.error = {
+        code: 'skills_timeout',
+        message: `The gateway did not answer "${method}" within ${Math.round(ms / 1000)} s.`,
+      };
+      render();
+    }, ms);
+    send({ type: 'hermes_gateway', method, params, echo });
+  };
+  /** Puts a row's enabled flag back the way it was after a failed or lapsed flip. */
+  const skillsRevertFlip = (slot) => {
+    const held = (skillsUI.list?.skills ?? []).find((s) => s?.name === slot.name);
+    if (held) held.enabled = slot.prev;
+  };
+  /** Puts a row's locked flag back the way it was after a failed or lapsed lock write. */
+  const skillsRevertLock = (slot) => {
+    const held = (skillsUI.list?.skills ?? []).find((s) => s?.name === slot.name);
+    if (held) held.locked = slot.prev;
+  };
+  /** The skill-list ask; `force` re-reads a held list (a write, a profile switch, Retry). */
+  const skillsAskList = (force = false) => {
+    const L = skillsUI.list ?? (skillsUI.list = { skills: [] });
+    if (L.fetching) return;
+    if (!force && (L.error || L.fetched)) return;
+    L.profile = hermesProfileName();
+    skillsSend(L, 'skills.list', { profile: L.profile }, 'gwskills.list');
+  };
+  /** The Skills tab's read that isn't held yet — called while the tab draws. */
+  const ensureSkills = () => {
+    const L = skillsUI.list;
+    if (!L) return skillsAskList();
+    if (L.profile !== hermesProfileName()) return skillsAskList(true); // the pick moved: re-read
+    if (!L.fetching && !L.fetched && !L.error) skillsAskList();
+  };
+  /** True when this message belongs to the Skills tab: one of the skills echoes. */
+  const skillsHandles = (m) =>
+    m.kind === 'agents' && m.view === 'gatewayRpc' && SKILLS_ECHOES.has(m.echo);
+  /** Folds one skills answer into the tab's state, then redraws. */
+  function skillsOnMessage(m) {
+    const err = m.error ?? null;
+    if (m.echo === 'gwskills.list') {
+      const L = skillsUI.list;
+      clearTimeout(L?.timer);
+      if (L) {
+        L.fetching = false;
+        if (err) L.error = err;
+        else {
+          L.skills = Array.isArray(m.result?.skills) ? m.result.skills : [];
+          L.fetched = true;
+          L.error = null;
+        }
+      }
+    } else if (m.echo === 'gwskills.enabled') {
+      const T = skillsUI.toggle;
+      clearTimeout(T?.timer);
+      if (T && T.fetching) {
+        T.fetching = false;
+        if (err) {
+          skillsRevertFlip(T); // the write did not land: the row goes back, the error says why
+          T.error = err;
+        } else {
+          skillsUI.toggle = null;
+          // No broadcast event exists for skill changes, and the echo is the REQUEST (an
+          // essential skill's disable is silently dropped server-side), so the re-read is
+          // the truth: it may restore the row, and that is not an error to show.
+          skillsAskList(true);
+        }
+      }
+    } else if (m.echo === 'gwskills.locked') {
+      const K = skillsUI.lock;
+      clearTimeout(K?.timer);
+      if (K && K.fetching) {
+        K.fetching = false;
+        if (err && (err.code === 'not_found' || err.code === 'rest_not_found')) {
+          skillsUI.lock = null; // a stale row: the re-read says what is left
+          skillsAskList(true);
+        } else if (err) {
+          skillsRevertLock(K); // a refused write (e.g. the 500's .usage.json detail): rollback
+          K.error = err;
+        } else {
+          skillsUI.lock = null;
+          // The optimistic flip stands until the re-read replaces the list; no broadcast
+          // event exists, so the re-read after the write is the truth.
+          skillsAskList(true);
+        }
+      }
+    }
+    render();
+  }
+  /** Flips one skill's enabled flag: the row moves at once; a typed error rolls it back. */
+  const skillsToggleAsk = (sk) => {
+    const name = String(sk?.name ?? '');
+    if (!name || skillsUI.toggle?.fetching) return; // one write at a time: a late answer can't hit the next
+    const prev = !!sk.enabled;
+    const held = (skillsUI.list?.skills ?? []).find((s) => s?.name === name);
+    if (held) held.enabled = !prev; // the optimistic flip; the re-read after a success confirms it
+    skillsUI.toggle = { name, enabled: !prev, prev, kind: 'enabled', error: null, timer: 0 };
+    skillsSend(
+      skillsUI.toggle,
+      'skills.setEnabled',
+      { name, enabled: !prev, profile: hermesProfileName() },
+      'gwskills.enabled',
+    );
+    render();
+  };
+  /** Locks or unlocks one skill: the same optimistic shape as the enable flip. */
+  const skillsLockAsk = (sk) => {
+    const name = String(sk?.name ?? '');
+    if (!name || skillsUI.lock?.fetching) return; // one write at a time, like the toggle
+    const prev = !!sk.locked;
+    const held = (skillsUI.list?.skills ?? []).find((s) => s?.name === name);
+    if (held) held.locked = !prev;
+    skillsUI.lock = { name, locked: !prev, prev, kind: 'locked', error: null, timer: 0 };
+    skillsSend(
+      skillsUI.lock,
+      'skills.setLocked',
+      { name, locked: !prev, profile: hermesProfileName() },
+      'gwskills.locked',
+    );
+    render();
+  };
+  /** One skill row: its name, the meta words, its controls, and the lock hint under them.
+   *  Every row is controllable — provenance is informational only, never a no-controls badge. */
+  const skillRow = (sk) => {
+    const name = String(sk?.name ?? '');
+    const on = !!sk?.enabled;
+    const locked = !!sk?.locked;
+    const usage = Number.isFinite(sk?.usage) ? sk.usage : 0;
+    const prov =
+      typeof sk?.provenance === 'string' && sk.provenance && sk.provenance !== 'external'
+        ? sk.provenance
+        : null;
+    const busy =
+      (skillsUI.toggle?.fetching && skillsUI.toggle.name === name) ||
+      (skillsUI.lock?.fetching && skillsUI.lock.name === name);
+    const words = [
+      sk?.category ? el('span', { textContent: String(sk.category) }) : null,
+      prov ? el('span', { className: 'skill-badge', textContent: prov }) : null,
+      usage ? el('span', { textContent: `${usage} use${usage === 1 ? '' : 's'}` }) : null,
+      el('span', { textContent: on ? 'on' : 'off' }),
+      locked ? el('span', { className: 'skill-badge', textContent: 'locked' }) : null,
+    ].filter(Boolean);
+    return el(
+      'li',
+      { className: 'skill-item', 'data-locked': locked ? 'true' : null },
+      el(
+        'div',
+        { className: 'skill-item-line' },
+        el('span', { className: 'skill-name', dir: 'auto', textContent: name, title: name }),
+      ),
+      el(
+        'div',
+        { className: 'skill-meta' },
+        ...words.flatMap((w, i) =>
+          i
+            ? [el('span', { className: 'skill-dot', textContent: '·', 'aria-hidden': 'true' }), w]
+            : [w],
+        ),
+      ),
+      el(
+        'div',
+        { className: 'skill-acts' },
+        link(on ? 'Disable' : 'Enable', () => skillsToggleAsk(sk), {
+          k: `skills-toggle:${name}`,
+          disabled: busy,
+        }),
+        link(locked ? 'Unlock' : 'Lock', () => skillsLockAsk(sk), {
+          k: `skills-lock:${name}`,
+          disabled: busy,
+        }),
+      ),
+      el('p', { className: 'skill-hint', textContent: SKILL_LOCK_HINT }),
+    );
+  };
+  /** The Skills tab's section: the gateway's skill list through the house paging (170 rows
+   *  live), with the typed failures of its writes and the loading / empty / error states —
+   *  never a dead tab. */
+  const skillsSection = () => {
+    const L = skillsUI.list;
+    const skills = Array.isArray(L?.skills) ? L.skills : [];
+    const retryList = () => {
+      skillsAskList(true);
+      render();
+    };
+    const kids = [
+      el('p', {
+        className: 'sub',
+        textContent: L?.fetched && !L.error ? `Skills — ${skills.length}` : 'Skills',
+      }),
+    ];
+    if (!L || (L.fetching && !skills.length))
+      kids.push(el('p', { className: 'empty', textContent: 'Reading the skills…' }));
+    else if (L.error && !skills.length)
+      kids.push(cronErrLine(L.error, retryList, 'skills-list-retry'));
+    else {
+      if (L?.error && skills.length)
+        kids.push(cronErrLine(L.error, retryList, 'skills-list-retry'));
+      const { box, nav } = paged('skills', skills, skillRow, {
+        label: 'Skills',
+        empty: 'No skills in this profile yet. You can ask the agent to learn one.',
+      });
+      kids.push(el('div', { className: 'group paged' }, box));
+      const ft = foot(null, nav);
+      if (ft) kids.push(ft);
+    }
+    const T = skillsUI.toggle;
+    if (T?.error)
+      kids.push(
+        cronErrLine(
+          T.error,
+          () => {
+            const sk = (skillsUI.list?.skills ?? []).find((s) => s?.name === T.name);
+            skillsUI.toggle = null;
+            if (sk) skillsToggleAsk(sk);
+            else retryList();
+          },
+          'skills-toggle-retry',
+        ),
+      );
+    const K = skillsUI.lock;
+    if (K?.error)
+      kids.push(
+        cronErrLine(
+          K.error,
+          () => {
+            const sk = (skillsUI.list?.skills ?? []).find((s) => s?.name === K.name);
+            skillsUI.lock = null;
+            if (sk) skillsLockAsk(sk);
+            else retryList();
+          },
+          'skills-lock-retry',
+        ),
+      );
     return kids;
   };
   /** The What I remember tab: searchable, paged facts with Forget. */
@@ -4784,6 +5021,8 @@
       cronOnMessage(m); // the Routines tab's own gateway traffic
     else if (mcpHandles(m))
       mcpOnMessage(m); // the Connections tab's MCP traffic
+    else if (skillsHandles(m))
+      skillsOnMessage(m); // the Skills tab's gateway traffic
     else if (m.kind === 'agents' || m.kind === 'hermes' || m.kind === 'lan')
       window.AgentsConsole?.onMessage(m);
     else if (m.kind === 'copied' && m.which === 'problem')

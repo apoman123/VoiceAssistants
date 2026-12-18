@@ -33,6 +33,9 @@ import {
   mcpSetEnabledRest,
   mcpTestRest,
   mcpRemoveRest,
+  skillsListRest,
+  skillsSetEnabledRest,
+  skillsSetLockedRest,
   gatewaySessionActivity,
   ensureHermesServer,
   stopHermesServer,
@@ -2151,6 +2154,216 @@ class RpcGateway {
   assert.deepEqual(r.data, { name: 'playwright', enabled: true });
   assert.equal(n, 2, 'one 401 + one retry');
   assert.equal(gw.token, 'tok-html', 'the rotated token is re-cached');
+}
+
+// ── skillsListRest: bare-array normalization, sort order, row dropping ───────────────────────────
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  // The live route answers a BARE array (skills.py:376) and does NOT sort — the wrapper does.
+  const f = routeFetch([
+    [
+      '/api/skills',
+      {
+        status: 200,
+        body: [
+          // Deliberately out of (category||'', name) order to prove the wrapper sorts.
+          {
+            name: 'zeta',
+            description: 'zzz',
+            category: 'tools',
+            enabled: true,
+            locked: false,
+            usage: 3,
+            provenance: 'external',
+          },
+          {
+            name: 'alpha',
+            description: 'aaa',
+            category: null,
+            enabled: 1, // truthy junk — coerced to Boolean
+            locked: '',
+            usage: 'junk', // non-finite — falls back to 0
+            provenance: 'agent',
+          },
+          {
+            name: 'beta',
+            description: 'bbb',
+            category: 'tools',
+            enabled: false,
+            locked: true,
+            usage: -4, // negative — clamped to 0
+            provenance: 'hub',
+          },
+          { description: 'nameless' }, // nameless — dropped
+          { name: '   ', enabled: true }, // blank name — dropped
+          'junk', // non-object — dropped
+        ],
+      },
+    ],
+  ]);
+  const r = await skillsListRest(gw, {}, { fetchImpl: f });
+  assert.equal(r.ok, true);
+  assert.deepEqual(
+    r.data.skills.map((s) => s.name),
+    ['alpha', 'beta', 'zeta'], // null category sorts first, then category asc, name asc
+  );
+  assert.equal(r.data.skills[0].enabled, true, 'enabled is coerced to Boolean');
+  assert.equal(r.data.skills[0].locked, false, 'locked is coerced to Boolean');
+  assert.equal(r.data.skills[0].usage, 0, 'junk usage falls back to 0');
+  assert.equal(r.data.skills[1].usage, 0, 'negative usage clamps to 0');
+  assert.equal(r.data.skills[0].description, 'aaa', 'row keys pass through');
+  assert.equal(r.data.skills[0].provenance, 'agent');
+  assert.equal(
+    f.calls[0].url,
+    'http://127.0.0.1:9120/api/skills?profile=edith',
+    'the gateway profile scopes the list',
+  );
+  assert.equal(f.calls[0].init.method, undefined, 'the list is a plain GET');
+  // The caller's pick beats the gateway's; no profile anywhere -> no param.
+  const f2 = routeFetch([['/api/skills', { status: 200, body: [] }]]);
+  await skillsListRest(gw, { profile: 'joseph' }, { fetchImpl: f2 });
+  assert.ok(f2.calls[0].url.endsWith('?profile=joseph'));
+  const bare = logsGateway({ tokenCached: 't' });
+  const f3 = routeFetch([['/api/skills', { status: 200, body: [] }]]);
+  const r3 = await skillsListRest(bare, {}, { fetchImpl: f3 });
+  assert.equal(f3.calls[0].url, 'http://127.0.0.1:9120/api/skills');
+  assert.deepEqual(r3.data, { skills: [] });
+  // An object-wrapped body is tolerated for forward-compat; a non-array body reads as no rows.
+  const f4 = routeFetch([
+    ['/api/skills', { status: 200, body: { skills: [{ name: 'ok', enabled: true }] } }],
+  ]);
+  const r4 = await skillsListRest(gw, {}, { fetchImpl: f4 });
+  assert.deepEqual(
+    r4.data.skills.map((s) => s.name),
+    ['ok'],
+  );
+  const f5 = routeFetch([['/api/skills', { status: 200, body: null }]]);
+  const r5 = await skillsListRest(gw, {}, { fetchImpl: f5 });
+  assert.deepEqual(r5.data, { skills: [] });
+  // An unknown profile is the panel's not_found signal.
+  const f404 = routeFetch([
+    ['/api/skills', { status: 404, body: { detail: "Profile 'ghost' does not exist." } }],
+  ]);
+  const nf = await skillsListRest(gw, { profile: 'ghost' }, { fetchImpl: f404 });
+  assert.equal(nf.error.code, 'not_found');
+  assert.match(nf.error.message, /ghost/);
+}
+
+// ── skillsSetEnabledRest: PUT + {name, enabled} body, local rejection, echo, error mapping ──────
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  const f = routeFetch([
+    ['/api/skills/toggle', { status: 200, body: { ok: true, name: 'alpha', enabled: false } }],
+  ]);
+  const r = await skillsSetEnabledRest(gw, 'alpha', false, { profile: 'edith' }, { fetchImpl: f });
+  // The echo is the REQUEST — the route never 404s an unknown skill and silently drops the
+  // essential set; the wrapper passes the echo through, no special casing.
+  assert.deepEqual(r, { ok: true, data: { name: 'alpha', enabled: false } });
+  assert.equal(f.calls[0].init.method, 'PUT');
+  assert.equal(f.calls[0].url, 'http://127.0.0.1:9120/api/skills/toggle?profile=edith');
+  assert.equal(f.calls[0].init.headers['content-type'], 'application/json');
+  // The name rides the BODY (unlike MCP's path param).
+  assert.deepEqual(JSON.parse(f.calls[0].init.body), { name: 'alpha', enabled: false });
+  // An empty/blank/non-string name is a local bad_request — zero fetches.
+  const f3 = routeFetch([]);
+  for (const bad of ['   ', '', null, undefined, 42]) {
+    const rr = await skillsSetEnabledRest(gw, bad, true, {}, { fetchImpl: f3 });
+    assert.equal(rr.error.code, 'bad_request', String(bad));
+  }
+  assert.equal(f3.calls.length, 0, 'the rejection never hits the network');
+  // An unknown profile 404s through sessionScoped -> not_found.
+  const f404 = routeFetch([
+    ['/api/skills/toggle', { status: 404, body: { detail: "Profile 'ghost' does not exist." } }],
+  ]);
+  const nf = await skillsSetEnabledRest(
+    gw,
+    'alpha',
+    true,
+    { profile: 'ghost' },
+    { fetchImpl: f404 },
+  );
+  assert.equal(nf.error.code, 'not_found');
+  // 422 (malformed body) passes through as bad_request.
+  const f422 = routeFetch([
+    ['/api/skills/toggle', { status: 422, body: { detail: [{ msg: 'field required' }] } }],
+  ]);
+  const bad = await skillsSetEnabledRest(gw, 'alpha', true, {}, { fetchImpl: f422 });
+  assert.equal(bad.error.code, 'bad_request');
+  assert.equal(bad.error.status, 422);
+  // A config-write failure escapes as 500 -> rest_unreachable.
+  const f500 = routeFetch([
+    ['/api/skills/toggle', { status: 500, body: { detail: 'config.yaml is not writable' } }],
+  ]);
+  const down = await skillsSetEnabledRest(gw, 'alpha', true, {}, { fetchImpl: f500 });
+  assert.equal(down.error.code, 'rest_unreachable');
+  assert.match(down.error.message, /not writable/);
+}
+
+// ── skillsSetLockedRest: PUT + {name, locked} body, 404 (stale row), 500 (usage.json) ───────────
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  const f = routeFetch([
+    ['/api/skills/lock', { status: 200, body: { ok: true, name: 'alpha', locked: true } }],
+  ]);
+  const r = await skillsSetLockedRest(gw, 'alpha', true, { profile: 'edith' }, { fetchImpl: f });
+  assert.deepEqual(r, { ok: true, data: { name: 'alpha', locked: true } });
+  assert.equal(f.calls[0].init.method, 'PUT');
+  assert.equal(f.calls[0].url, 'http://127.0.0.1:9120/api/skills/lock?profile=edith');
+  assert.equal(f.calls[0].init.headers['content-type'], 'application/json');
+  assert.deepEqual(JSON.parse(f.calls[0].init.body), { name: 'alpha', locked: true });
+  // An empty name is a local bad_request — zero fetches.
+  const f3 = routeFetch([]);
+  for (const bad of ['  ', '', null]) {
+    const rr = await skillsSetLockedRest(gw, bad, true, {}, { fetchImpl: f3 });
+    assert.equal(rr.error.code, 'bad_request', String(bad));
+  }
+  assert.equal(f3.calls.length, 0, 'the rejection never hits the network');
+  // Unlike toggle, lock DOES 404 an unknown skill -> not_found (the panel's stale-row signal).
+  const f404 = routeFetch([
+    ['/api/skills/lock', { status: 404, body: { detail: "Skill 'ghost' not found." } }],
+  ]);
+  const nf = await skillsSetLockedRest(gw, 'ghost', true, {}, { fetchImpl: f404 });
+  assert.equal(nf.error.code, 'not_found');
+  assert.match(nf.error.message, /ghost/);
+  // A 500 (.usage.json unwritable) rides rest_unreachable CARRYING the route's detail.
+  const f500 = routeFetch([
+    [
+      '/api/skills/lock',
+      {
+        status: 500,
+        body: { detail: "Could not lock 'alpha': skills/.usage.json is not writable." },
+      },
+    ],
+  ]);
+  const down = await skillsSetLockedRest(gw, 'alpha', true, {}, { fetchImpl: f500 });
+  assert.equal(down.error.code, 'rest_unreachable');
+  assert.equal(down.error.status, 500);
+  assert.match(down.error.message, /\.usage\.json is not writable/);
+}
+
+// ── token-rotation retry on a WRITE (skills precedent: body preserved across the retry) ─────────
+{
+  const gw = logsGateway({ tokenCached: 'stale' });
+  let n = 0;
+  let retriedBody = null;
+  const f = async (url, init) => {
+    n += 1;
+    const first = n === 1;
+    if (!first) retriedBody = init.body;
+    const body = first ? { detail: 'expired' } : { ok: true, name: 'alpha', enabled: false };
+    return {
+      ok: !first,
+      status: first ? 401 : 200,
+      json: async () => body,
+      text: async () => JSON.stringify(body),
+    };
+  };
+  const r = await skillsSetEnabledRest(gw, 'alpha', false, {}, { fetchImpl: f });
+  assert.equal(r.ok, true, 'the retry with the rotated token succeeds');
+  assert.deepEqual(r.data, { name: 'alpha', enabled: false });
+  assert.equal(n, 2, 'one 401 + one retry');
+  assert.equal(gw.token, 'tok-html', 'the rotated token is re-cached');
+  assert.deepEqual(JSON.parse(retriedBody), { name: 'alpha', enabled: false }, 'body preserved');
 }
 
 console.log('hermes gateway tests: passed');

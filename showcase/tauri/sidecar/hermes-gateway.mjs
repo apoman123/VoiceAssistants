@@ -1830,3 +1830,140 @@ export async function mcpRemoveRest(gateway, name, { profile } = {}, { fetchImpl
   if (!r.ok) return sessionScoped(r);
   return { ok: true, data: { name: nm } };
 }
+
+// ── Skills management (REST-first) ─────────────────────────────────────────────────────────────
+// `hermes serve` also serves the skills REST family on the same origin as the WS gateway
+// (hermes_cli/web_routers/skills.py): the rich list (GET /api/skills answers a BARE array of
+// rows, not {skills:[…]} like the MCP family), the enable/disable toggle and the lock write.
+// Every wrapper rides gatewayRest (same token header, rotate-once retry, time-box, typed
+// errors, never throws) and normalizes to the panel's contract shapes. Unlike MCP the skill
+// name rides the BODY on writes (SkillToggle/SkillLock, web_models.py:501-509) — the route
+// paths carry no name at all. All three ride the default REST_TIMEOUT_MS: the list is ~70 ms
+// live and both writes are local file writes, so there is no probe-style extended tier.
+//
+// Unlike cron there is NO gateway broadcast event for skill changes — the panel refetches
+// through skills.list after a successful write, so no sidecar plumbing is needed for the
+// event itself.
+
+/** The skill name a write path targets: trimmed string, or '' when absent (local bad_request). */
+function skillName(name) {
+  return typeof name === 'string' ? name.trim() : '';
+}
+
+/**
+ * Normalizes one list row (skills.py:343-378 shape): nameless rows are dropped, `enabled` and
+ * `locked` are coerced to Boolean, `usage` becomes a finite int >= 0 (junk → 0) and
+ * category/description/provenance pass through — every other key spreads through.
+ */
+function skillRow(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+  const name = typeof row.name === 'string' ? row.name : '';
+  if (!name.trim()) return null;
+  let usage = Number(row.usage);
+  if (!Number.isFinite(usage)) usage = 0;
+  return {
+    ...row,
+    enabled: Boolean(row.enabled),
+    locked: Boolean(row.locked),
+    usage: Math.max(0, Math.trunc(usage)),
+  };
+}
+
+/**
+ * List the skills: GET /api/skills — rich rows (name, description, category|null, enabled,
+ * locked, usage, provenance). The route answers a BARE array (skills.py:376) and does NOT
+ * sort (sort_skills exists but get_skills never calls it), so this wrapper sorts by
+ * (category||'', name) for a stable display order. A bare-array body is the live shape; an
+ * object-wrapped {skills:[…]} body is tolerated for forward-compat. Rows without a name are
+ * dropped.
+ *
+ * Returns: {ok:true, data:{skills}} or the typed failure (not_found for an unknown profile).
+ */
+export async function skillsListRest(gateway, { profile } = {}, { fetchImpl } = {}) {
+  const r = await gatewayRest(gateway, '/api/skills', {
+    query: { profile: restProfile(gateway, profile) },
+    fetchImpl,
+  });
+  if (!r.ok) return sessionScoped(r);
+  const rows = Array.isArray(r.data) ? r.data : Array.isArray(r.data?.skills) ? r.data.skills : [];
+  const skills = rows.map(skillRow).filter(Boolean);
+  skills.sort((a, b) => {
+    const ac = a.category || '';
+    const bc = b.category || '';
+    if (ac !== bc) return ac < bc ? -1 : 1;
+    return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+  });
+  return { ok: true, data: { skills } };
+}
+
+/**
+ * Enable/disable one skill: PUT /api/skills/toggle with the {name, enabled} body
+ * (web_models.py SkillToggle — the name rides the BODY, unlike MCP's path param; the profile
+ * rides the query — the route reads `body.profile or profile`). The write lands in config.yaml
+ * `skills.disabled` and takes effect on the next session.
+ *
+ * Returns: {ok:true, data:{name, enabled}} — the route's own echo (:431). NOTE: the route does
+ * NOT 404 an unknown skill (it writes the disabled-set regardless, :422-430), and essential
+ * skills (hermes-agent) are silently dropped from the persisted set (skills_config.py:43-52) —
+ * the echo is the request, the refetch is the truth; no special casing here. 404 (unknown
+ * profile) → not_found via sessionScoped. 422 → bad_request passthrough. 500 on a config-write
+ * failure → rest_unreachable.
+ */
+export async function skillsSetEnabledRest(
+  gateway,
+  name,
+  enabled,
+  { profile } = {},
+  { fetchImpl } = {},
+) {
+  const nm = skillName(name);
+  if (!nm)
+    return { ok: false, error: { code: 'bad_request', message: 'a skill name is required' } };
+  const r = await gatewayRest(gateway, '/api/skills/toggle', {
+    method: 'PUT',
+    body: { name: nm, enabled: Boolean(enabled) },
+    query: { profile: restProfile(gateway, profile) },
+    fetchImpl,
+  });
+  if (!r.ok) return sessionScoped(r);
+  const data = r.data && typeof r.data === 'object' ? r.data : {};
+  return {
+    ok: true,
+    data: { name: data.name ?? nm, enabled: Boolean(data.enabled ?? enabled) },
+  };
+}
+
+/**
+ * Lock/unlock one skill against AGENT edits: PUT /api/skills/lock with the {name, locked}
+ * body (web_models.py SkillLock; same profile handling). Lock stops the autonomous passes
+ * (background review, curator) from changing the skill's content — the user's own edits stay
+ * allowed. The user may still edit.
+ *
+ * Returns: {ok:true, data:{name, locked}} from the route's echo (:413), or the typed failure:
+ * unlike toggle this route DOES 404 an unknown skill (Skill '<name>' not found., :404-406) →
+ * not_found via sessionScoped so the panel treats it as a stale row; 500 when .usage.json is
+ * unwritable (:408-412) → rest_unreachable carrying the route's detail.
+ */
+export async function skillsSetLockedRest(
+  gateway,
+  name,
+  locked,
+  { profile } = {},
+  { fetchImpl } = {},
+) {
+  const nm = skillName(name);
+  if (!nm)
+    return { ok: false, error: { code: 'bad_request', message: 'a skill name is required' } };
+  const r = await gatewayRest(gateway, '/api/skills/lock', {
+    method: 'PUT',
+    body: { name: nm, locked: Boolean(locked) },
+    query: { profile: restProfile(gateway, profile) },
+    fetchImpl,
+  });
+  if (!r.ok) return sessionScoped(r);
+  const data = r.data && typeof r.data === 'object' ? r.data : {};
+  return {
+    ok: true,
+    data: { name: data.name ?? nm, locked: Boolean(data.locked ?? locked) },
+  };
+}

@@ -220,6 +220,9 @@ import {
   mcpSetEnabledRest,
   mcpTestRest,
   mcpRemoveRest,
+  skillsListRest,
+  skillsSetEnabledRest,
+  skillsSetLockedRest,
 } from './hermes-gateway.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
 import { handoffNote } from './quote.mjs';
@@ -1064,6 +1067,33 @@ async function handleHermesGateway(m) {
   if (m.method === 'mcp.remove') {
     const p = m.params ?? {};
     const r = await mcpRemoveRest(hermesGateway, p.name, { profile: p.profile });
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  // Skills management: the same REST-first family over the backend's /api/skills* routes
+  // (same origin, token-authed, served by `hermes serve`). The panel's contract wraps the raw
+  // shapes — skills.list {skills}, skills.setEnabled {name, enabled}, skills.setLocked
+  // {name, locked}. The skills routes are the only ones in this cluster where the name rides
+  // the BODY (SkillToggle/SkillLock), and unlike MCP/cron there is NO gateway broadcast event
+  // for skill changes, so the panel refetches through skills.list after a successful write.
+  // Each helper never throws, so its typed result/error rides back in the gatewayRpc envelope;
+  // the not-connected guard above gates them. The read-only CLI abilities path
+  // (onHermesAbilities / parseSkillsList) stays untouched for other consumers.
+  if (m.method === 'skills.list') {
+    const r = await skillsListRest(hermesGateway, m.params ?? {});
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'skills.setEnabled') {
+    const p = m.params ?? {};
+    const r = await skillsSetEnabledRest(hermesGateway, p.name, Boolean(p.enabled), {
+      profile: p.profile,
+    });
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'skills.setLocked') {
+    const p = m.params ?? {};
+    const r = await skillsSetLockedRest(hermesGateway, p.name, Boolean(p.locked), {
+      profile: p.profile,
+    });
     return gatewayRpcReply(m, r, r.ok ? r.data : null);
   }
   const result = await hermesGateway.send(String(m.method ?? ''), m.params ?? {});
