@@ -861,7 +861,7 @@ const PROVIDERS_ANSWER = {
   );
 }
 
-// --- the + button opens the attach menu; Link drops a URL into the draft -------------------------
+// --- the + button opens the attach menu; staged items become removable chips in the tray --------
 {
   const s = setup();
   s.console2.page();
@@ -870,7 +870,7 @@ const PROVIDERS_ANSWER = {
   const plus = s.chatPane.walk().find((n) => n.className === 'hz-attach-btn');
   assert.ok(plus, 'the + attach button renders');
   plus.listeners.click();
-  let texts = s.chatPane.walk().map((n) => n.textContent);
+  const texts = s.chatPane.walk().map((n) => n.textContent);
   assert.ok(
     texts.some((t) => /Photo or file/.test(t)),
     'the menu offers a photo/file',
@@ -880,10 +880,14 @@ const PROVIDERS_ANSWER = {
     'the menu offers a folder',
   );
   assert.ok(
+    texts.some((t) => /^Paste image$/.test(t)),
+    'the menu offers a clipboard paste',
+  );
+  assert.ok(
     texts.some((t) => /^Link$/.test(t)),
     'the menu offers a link',
   );
-  // Link opens an inline URL field; typing + Add drops the URL into the composer draft.
+  // Link opens an inline URL field; typing + Add stages the URL as a chip, not as draft text.
   const linkOpt = s.chatPane.walk().find((n) => n.tagName === 'BUTTON' && n.textContent === 'Link');
   linkOpt.listeners.click();
   const linkArea = s.chatPane
@@ -893,10 +897,28 @@ const PROVIDERS_ANSWER = {
   linkArea.listeners.input({ target: { value: 'https://example.com' } });
   const addBtn = s.chatPane.walk().find((n) => n.tagName === 'BUTTON' && n.textContent === 'Add');
   addBtn.listeners.click();
+  const chipName = s.chatPane.walk().find((n) => n.className === 'hz-attach-chip-name');
+  assert.ok(chipName, 'the URL becomes an attachment chip');
+  assert.match(chipName.textContent, /https:\/\/example\.com/, 'the chip labels the URL');
   const composer = s.chatPane
     .walk()
     .find((n) => n.tagName === 'TEXTAREA' && n.attributes['aria-label'] === 'Message');
-  assert.match(composer.textContent, /https:\/\/example\.com/, 'the URL lands in the draft');
+  assert.doesNotMatch(
+    composer.textContent,
+    /https:\/\/example\.com/,
+    'the URL stays out of the draft',
+  );
+  // The chip's × removes it and the tray empties.
+  const chipX = s.chatPane
+    .walk()
+    .find((n) => n.tagName === 'BUTTON' && n.attributes['aria-label'] === 'Remove attachment');
+  assert.ok(chipX, 'the chip has a remove button');
+  chipX.listeners.click();
+  assert.equal(
+    s.chatPane.walk().filter((n) => n.className === 'hz-attach-chip-name').length,
+    0,
+    'removing the chip empties the tray',
+  );
 }
 
 console.log('agentsconsolepanel tests: passed');

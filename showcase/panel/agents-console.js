@@ -106,6 +106,7 @@ window.AgentsConsole = (() => {
   let attachOpen = false; // the composer's + menu is open
   let linkOpen = false; // the + menu's inline "add link" field is open
   let linkDraft = ''; // the half-typed link URL
+  let attachments = []; // staged for the next message: [{kind, path?, url?, name?}]
   let voice = { listening: false, error: null }; // dictation state of the composer's mic
   let voiceTimer = null; // the mic's give-up timer
   let composerSubmit = null; // the open composer's submit, for the voice loop's auto-send
@@ -798,10 +799,15 @@ window.AgentsConsole = (() => {
     }
   };
 
-  /** Appends a reference (an @path or a bare link) to the draft, closes the + menu, and re-renders. */
-  const insertDraft = (text) => {
-    const sep = draft && !/\s$/.test(draft) ? ' ' : '';
-    draft = draft + sep + text + ' ';
+  /** The file-extension test for "is this an image" — drives image.attach vs file.attach. */
+  const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|tiff?|svg|ico)$/i;
+
+  /** The trailing path segment of a picked path, used as an attachment chip's label. */
+  const baseName = (p) => String(p).split(/[\\/]/).pop() || String(p);
+
+  /** Stages one attachment, closes the + menu, and re-renders the tray. */
+  const addAttachment = (a) => {
+    attachments.push(a);
     attachOpen = false;
     linkOpen = false;
     linkDraft = '';
@@ -809,8 +815,43 @@ window.AgentsConsole = (() => {
   };
 
   /**
-   * The + menu above the composer: attach a photo/file, a folder, or a link. Each becomes an @path /
-   * URL in the draft; the agent reads the reference as context. Null when the menu is closed.
+   * The attachment tray above the composer: one removable chip per staged attachment. Null when
+   * nothing is staged, so the composer stays compact. The chips are labels only — the sidecar turns
+   * each into an attach RPC or @reference when the message is sent.
+   *
+   * Returns: a tray element, or null.
+   */
+  const attachTray = () => {
+    if (!attachments.length) return null;
+    const label = (a) =>
+      a.kind === 'url' ? a.url : a.kind === 'paste' ? 'clipboard image' : baseName(a.path);
+    return el(
+      'div',
+      { class: 'hz-attach-tray', 'aria-label': 'Attachments' },
+      ...attachments.map((a, i) =>
+        el(
+          'span',
+          { class: `hz-attach-chip hz-attach-chip-${a.kind}` },
+          el('span', { class: 'hz-attach-chip-name', text: label(a) }),
+          el('button', {
+            type: 'button',
+            class: 'hz-attach-chip-x',
+            'aria-label': 'Remove attachment',
+            text: '×',
+            onclick: () => {
+              attachments.splice(i, 1);
+              renderPane();
+            },
+          }),
+        ),
+      ),
+    );
+  };
+
+  /**
+   * The + menu above the composer: stage a photo/file, a folder, a clipboard paste, or a link. Each
+   * becomes a chip in the attachment tray; the sidecar stages them with the message on send. Null
+   * when the menu is closed.
    *
    * Returns: a menu element, or null.
    */
@@ -823,11 +864,19 @@ window.AgentsConsole = (() => {
       { class: 'hz-attach-menu' },
       opt('Photo or file', async () => {
         const p = await pickPath('pick_file', 'Attach a file or image');
-        if (p) insertDraft('@' + p);
+        if (p)
+          addAttachment({
+            kind: IMAGE_EXT.test(p) ? 'image' : 'file',
+            path: p,
+            name: baseName(p),
+          });
       }),
       opt('Folder', async () => {
         const p = await pickPath('pick_folder', 'Choose a folder');
-        if (p) insertDraft('@' + p);
+        if (p) addAttachment({ kind: 'folder', path: p, name: baseName(p) });
+      }),
+      opt('Paste image', () => {
+        addAttachment({ kind: 'paste', name: 'clipboard image' });
       }),
       opt('Link', () => {
         linkOpen = !linkOpen;
@@ -850,14 +899,14 @@ window.AgentsConsole = (() => {
                 onkeydown: (ev) => {
                   if (ev.key === 'Enter' && !ev.isComposing) {
                     ev.preventDefault();
-                    if (linkDraft.trim()) insertDraft(linkDraft.trim());
+                    if (linkDraft.trim()) addAttachment({ kind: 'url', url: linkDraft.trim() });
                   }
                 },
               },
               linkDraft,
             ),
             opt('Add', () => {
-              if (linkDraft.trim()) insertDraft(linkDraft.trim());
+              if (linkDraft.trim()) addAttachment({ kind: 'url', url: linkDraft.trim() });
             }),
           )
         : null,
@@ -882,6 +931,7 @@ window.AgentsConsole = (() => {
       chat.speakNote = '';
       if (opts.before) opts.before(text);
       send(opts.msg(text));
+      attachments = [];
       renderPane();
     };
     composerSubmit = submit;
@@ -921,6 +971,7 @@ window.AgentsConsole = (() => {
         ),
       ),
       attachMenu(),
+      attachTray(),
       el(
         'div',
         { class: 'hz-composer' },
@@ -1322,6 +1373,7 @@ window.AgentsConsole = (() => {
     view: 'chatSend',
     provider,
     text,
+    ...(attachments.length ? { attachments } : {}),
     ...(thread && thread !== 'new' && thread !== 'local' ? { sessionId: thread } : {}),
     ...(provider === 'hermes' && thread === 'new' ? { profile: newChatProfile || undefined } : {}),
     ...(execMode === 'phone' ? { execMode: 'phone' } : {}),
