@@ -861,6 +861,64 @@ const PROVIDERS_ANSWER = {
   );
 }
 
+// --- a long turn groups its tool calls into scannable milestone steps ---------------------------
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  s.openChat();
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'gatewayEvent',
+    type: 'message.start',
+    payload: {},
+  });
+  // Seven calls in one turn: past MILESTONE_STEP (5), so they collapse into Step 1 / Step 2.
+  const names = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta'];
+  names.forEach((name, i) => {
+    s.console2.onMessage({
+      kind: 'agents',
+      view: 'gatewayEvent',
+      type: 'tool.start',
+      payload: { tool_id: `m${i + 1}`, name },
+    });
+  });
+  const texts = s.chatPane.walk().map((n) => n.textContent);
+  assert.ok(
+    texts.some((t) => /Tool calls \(7\)/.test(t)),
+    'the strip title counts the calls',
+  );
+  assert.ok(
+    texts.some((t) => /Step 1:/.test(t)),
+    'the first milestone renders',
+  );
+  assert.ok(
+    texts.some((t) => /Step 2:/.test(t)),
+    'the second milestone renders',
+  );
+  const step1 = texts.find((t) => /Step 1:/.test(t));
+  assert.ok(/alpha, beta/.test(step1), 'a milestone shows the first two tools of its chunk');
+  assert.ok(/\+3/.test(step1), 'a milestone tallies the tools folded past the first two');
+  // Folded names must not leak as standalone rows (the old one-row-per-tool behaviour).
+  assert.ok(!texts.some((t) => /gamma/.test(t)), 'a folded tool name does not render on its own');
+  // Erroring the last call aggregates its milestone's pill to error.
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'gatewayEvent',
+    type: 'tool.complete',
+    payload: { tool_id: 'm7', is_error: true },
+  });
+  const after = s.chatPane.walk().map((n) => n.textContent);
+  assert.ok(
+    after.some((t) => /Step 2:/.test(t)),
+    'the second milestone survives the error',
+  );
+  assert.ok(
+    after.some((t) => t === 'error'),
+    'the errored call aggregates its milestone to error',
+  );
+}
+
 // --- the + button opens the attach menu; staged items become removable chips in the tray --------
 {
   const s = setup();

@@ -1109,9 +1109,15 @@ window.AgentsConsole = (() => {
   // Tool calls the current (or just-finished) turn made, in order. Cleared when a new turn starts.
   let gwTools = []; // [{id, name, status: 'running'|'done'|'error'}]
 
+  // Long agentic turns are chunked into milestone markers of this many tool calls each, so the
+  // strip stays scannable instead of listing every single call of a long run.
+  const MILESTONE_STEP = 5;
+
   /**
    * The tool-activity strip: the tool calls the agent has made this turn, each with a status pill.
-   * Null until the turn actually calls a tool, so an ordinary chat stays uncluttered.
+   * Null until the turn actually calls a tool, so an ordinary chat stays uncluttered. Once a turn
+   * passes MILESTONE_STEP calls the calls are grouped into milestone rows (Step 1, Step 2, ...) so
+   * a long run stays scannable; each milestone shows an aggregate status and the first two tools.
    *
    * Returns: a card element, or null.
    */
@@ -1120,18 +1126,41 @@ window.AgentsConsole = (() => {
     const tone = (s) =>
       s === 'done' ? 'hz-pill-ok' : s === 'error' ? 'hz-pill-bad' : 'hz-pill-warn';
     const label = (s) => (s === 'done' ? 'done' : s === 'error' ? 'error' : 'running');
+    // A milestone's status is the worst status in its chunk: any error beats any running, else done.
+    const groupStatus = (list) =>
+      list.some((t) => t.status === 'error')
+        ? 'error'
+        : list.some((t) => t.status === 'running')
+          ? 'running'
+          : 'done';
+    const row = (status, text) =>
+      el(
+        'div',
+        { class: 'hz-activity-row' },
+        el('span', { class: `hz-pill ${tone(status)}`, text: label(status) }),
+        el('span', { class: 'hz-activity-text', text }),
+      );
+    if (gwTools.length > MILESTONE_STEP) {
+      const milestones = [];
+      for (let i = 0, k = 1; i < gwTools.length; i += MILESTONE_STEP, k += 1) {
+        const chunk = gwTools.slice(i, i + MILESTONE_STEP);
+        const names = chunk.map((t) => t.name);
+        const shown = names.slice(0, 2).join(', ');
+        const more = names.length > 2 ? ` +${names.length - 2}` : '';
+        milestones.push(row(groupStatus(chunk), `Step ${k}: ${shown}${more}`));
+      }
+      return el(
+        'div',
+        { class: 'hz-card hz-gateway-tools' },
+        el('p', { class: 'hz-card-title', text: `Tool calls (${gwTools.length})` }),
+        ...milestones,
+      );
+    }
     return el(
       'div',
       { class: 'hz-card hz-gateway-tools' },
       el('p', { class: 'hz-card-title', text: 'Tool calls' }),
-      ...gwTools.map((t) =>
-        el(
-          'div',
-          { class: 'hz-activity-row' },
-          el('span', { class: `hz-pill ${tone(t.status)}`, text: label(t.status) }),
-          el('span', { class: 'hz-activity-text', text: t.name }),
-        ),
-      ),
+      ...gwTools.map((t) => row(t.status, t.name)),
     );
   };
 
