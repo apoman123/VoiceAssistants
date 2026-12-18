@@ -2555,3 +2555,236 @@ export async function profileRemoveRest(gateway, name, { timeoutMs } = {}, { fet
     };
   return { ok: true, data: { name: nm } };
 }
+
+// ── Config settings (REST-first) ───────────────────────────────────────────────────────────────
+// `hermes serve` also serves the config REST family on the same origin as the WS gateway
+// (hermes_cli/web_routers/config_env.py): GET /api/config answers the effective config
+// (defaults merged in, `_`-keys stripped), GET /api/config/defaults answers DEFAULT_CONFIG
+// verbatim (machine-global — no params, no profile scoping), and PUT /api/config deep-merges a
+// partial config over the file. Every wrapper rides gatewayRest (same token header, rotate-once
+// retry, time-box, typed errors, never throws) and normalizes to the panel's contract shapes.
+//
+// The app exposes a CURATED FIVE-FIELD subset of the gateway's config.yaml (CONFIG_FIELDS):
+// model/provider belong to hermesGroup (a PUT model rides the _denormalize re-detection maze,
+// web_server_config.py:1021-1085), approvals.mode has an app-side twin, and tts/stt provider
+// options are discovery-driven (they would need GET /api/config/schema, a pinned follow-up).
+// The allowlist is enforced LOCALLY — an unknown key is a bad_request with ZERO fetches — so
+// the panel can never push an arbitrary key (or a secret) into the file through this family.
+// PUT /api/config/raw (full-document replacement, analytics.py:64-68) is deliberately NOT
+// wired anywhere.
+//
+// SECURITY is the design crux of the read path: GET /api/config is NOT redacted. load_config()
+// runs _expand_env_vars (config.py:2283), so a stored `api_key: ${SOME_KEY}` comes back as the
+// secret itself, and a legacy literal in config.yaml would ride the response. configGetRest
+// therefore reads ONLY the allowlisted dotted paths out of the raw document and builds a FRESH
+// result — the raw config never leaves the sidecar, in either direction. The five rendered
+// fields are non-secret by construction (a timezone name, a language code, a log level, two
+// numbers), so no value-shape sniffing is needed.
+//
+// The PUT is a DEEP MERGE, not a whole-config replace (config_env.py:129-138; _deep_merge at
+// config.py:1373-1388 recurses dict-over-dict), so a single nested leaf body touches exactly
+// that leaf and siblings survive. save_config then strips values equal to DEFAULT_CONFIG
+// (config.py:2400-2403), so saving a field back to its default removes the override — the
+// "customized" chip clears itself with no special casing here.
+//
+// There is NO gateway broadcast event for config saves (tui_gateway/change_watcher.py's
+// _CHANGE_WATCHES has no config entry) — the panel refetches through config.get after a
+// successful write. Both composites ride the default REST_TIMEOUT_MS (5 s): file-backed
+// routes, no probe, no gateway polling.
+
+/**
+ * The editable subset, pinned from schema source. key = dotted config path; the sidecar, not
+ * the panel, owns this list — an unknown key is a local bad_request, zero fetches. maxLength
+ * caps the trimmed string; options pin the select's case-exact values.
+ */
+const CONFIG_FIELDS = [
+  {
+    key: 'timezone',
+    label: 'Timezone',
+    type: 'string',
+    maxLength: 64,
+    hint: 'IANA name like Asia/Taipei — empty uses the system timezone.',
+  },
+  {
+    key: 'display.language',
+    label: 'Language',
+    type: 'string',
+    maxLength: 32,
+    hint: 'en, zh, ja, de, es, fr, tr, uk — an unknown code falls back to en.',
+  },
+  {
+    key: 'logging.level',
+    label: 'Log level',
+    type: 'select',
+    options: ['DEBUG', 'INFO', 'WARNING', 'ERROR'],
+    hint: 'Verbosity of the gateway logs.',
+  },
+  {
+    key: 'agent.gateway_timeout',
+    label: 'Idle timeout',
+    type: 'number',
+    hint: 'Seconds before the gateway drops a completely idle agent — 0 disables.',
+  },
+  {
+    key: 'max_live_sessions',
+    label: 'Live sessions',
+    type: 'number',
+    hint: 'Most gateway sessions kept warm in memory — 0 disables the cap.',
+  },
+];
+
+/** Walks one dotted config path through nested dicts; anything off-path reads as undefined. */
+function configFieldValue(cfg, key) {
+  let cur = cfg;
+  for (const part of String(key).split('.')) {
+    if (cur == null || typeof cur !== 'object' || Array.isArray(cur)) return undefined;
+    cur = cur[part];
+  }
+  return cur;
+}
+
+/**
+ * Builds the nested PUT body leaf for an allowlisted key ('agent.gateway_timeout' →
+ * {agent: {gateway_timeout: value}}). Only ever called with a key from CONFIG_FIELDS, so the
+ * path is always safe to nest.
+ */
+function configSetPath(key, value) {
+  const parts = String(key).split('.');
+  const root = {};
+  let node = root;
+  for (const part of parts.slice(0, -1)) {
+    node[part] = {};
+    node = node[part];
+  }
+  node[parts[parts.length - 1]] = value;
+  return root;
+}
+
+/**
+ * The five gateway settings in one shot: GET /api/config (the effective config — env-expanded,
+ * NOT redacted) + GET /api/config/defaults (for the customized marking) as a Promise.all pair
+ * (gatewayUsageOverview precedent). If either fails, that failure rides back — a half-summary
+ * is not a thing.
+ *
+ * THE PROJECTION IS THE GUARD: the composite reads ONLY the allowlisted dotted paths out of
+ * the raw document and builds a fresh result ({key, label, type, hint, options?, value,
+ * customized}) — the raw config never leaves the sidecar (§ SECURITY above). `customized` is
+ * strict value !== default ("" vs "" is not customized); a missing or off-type value reads as
+ * null (the row renders "—"). Error mapping per route: 400 → bad_request detail passthrough
+ * (the profile-naming rule); 404 → not_found via sessionScoped; 401 → the rotate-once retry
+ * inside gatewayRest; 500 → rest_unreachable.
+ *
+ * Returns: {ok:true, data:{fields:[row,…]}} or the typed failure.
+ */
+export async function configGetRest(gateway, { profile } = {}, { fetchImpl } = {}) {
+  const prof = restProfile(gateway, profile);
+  const [cfg, defaults] = await Promise.all([
+    gatewayRest(gateway, '/api/config', {
+      query: { profile: prof, include_defaults: true },
+      fetchImpl,
+    }),
+    gatewayRest(gateway, '/api/config/defaults', { fetchImpl }),
+  ]);
+  if (!cfg.ok) return sessionScoped(cfg);
+  if (!defaults.ok) return sessionScoped(defaults);
+  const doc = cfg.data && typeof cfg.data === 'object' && !Array.isArray(cfg.data) ? cfg.data : {};
+  const defDoc =
+    defaults.data && typeof defaults.data === 'object' && !Array.isArray(defaults.data)
+      ? defaults.data
+      : {};
+  const fields = CONFIG_FIELDS.map((f) => {
+    const row = { key: f.key, label: f.label, type: f.type, hint: f.hint };
+    if (f.options) row.options = f.options;
+    let value = configFieldValue(doc, f.key);
+    if (f.type === 'number') value = Number.isFinite(value) ? value : null;
+    else if (typeof value !== 'string') value = null;
+    const dflt = configFieldValue(defDoc, f.key);
+    row.value = value;
+    row.customized = value !== null && value !== dflt;
+    return row;
+  });
+  return { ok: true, data: { fields } };
+}
+
+/**
+ * Save ONE editable setting: PUT /api/config with a single nested leaf body
+ * ({config: configSetPath(key, value)}; the profile rides the query — env-family precedent,
+ * the route reads `body.profile or profile`). The route deep-merges the leaf over the file
+ * (config_env.py:138), so exactly one leaf moves and siblings survive; save_config strips
+ * values equal to the defaults, so reverting a field to its default removes the override
+ * (no special casing here).
+ *
+ * Local refusals with ZERO fetches (mcpSetEnabledRest empty-name precedent): the key is not
+ * in CONFIG_FIELDS — 'that setting is not editable here', which is what keeps model,
+ * security.* and any future secret-shaped key unreachable; a string field handed a non-string
+ * or an over-long value ('' is LEGAL — it reverts to the default); a select value outside its
+ * case-exact options; or a number that is not a whole number ≥ 0.
+ *
+ * Errors: 400 detail passthrough (the profile-naming rule — name-shaped, and the route has no
+ * value-echoing 400 path on the file backend); 422 → FIXED message, detail never surfaces (a
+ * pydantic RequestValidationError can echo the submitted config — house rule); 404 → not_found
+ * via sessionScoped; 401 → the rotate-once retry; 500 → rest_unreachable. timeoutMs rides the
+ * 5 s default — no override param exists (file-backed routes, no probe).
+ *
+ * Returns: {ok:true, data:{key, value}} (the trimmed value echoed for fidelity — profiles
+ * setDescription precedent) or the typed failure.
+ */
+export async function configSetFieldRest(
+  gateway,
+  key,
+  value,
+  { profile } = {},
+  { fetchImpl } = {},
+) {
+  const field = CONFIG_FIELDS.find((f) => f.key === key);
+  if (!field)
+    return {
+      ok: false,
+      error: { code: 'bad_request', message: 'that setting is not editable here' },
+    };
+  let out = value;
+  if (field.type === 'string') {
+    if (typeof value !== 'string')
+      return { ok: false, error: { code: 'bad_request', message: 'that value must be text' } };
+    out = value.trim();
+    if (field.maxLength != null && out.length > field.maxLength)
+      return {
+        ok: false,
+        error: {
+          code: 'bad_request',
+          message: `that value is too long (max ${field.maxLength} characters)`,
+        },
+      };
+  } else if (field.type === 'select') {
+    if (!field.options.includes(value))
+      return {
+        ok: false,
+        error: {
+          code: 'bad_request',
+          message: `that value must be one of: ${field.options.join(', ')}`,
+        },
+      };
+  } else if (field.type === 'number') {
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 0)
+      return {
+        ok: false,
+        error: { code: 'bad_request', message: 'that value must be a whole number of 0 or more' },
+      };
+  }
+  const r = await gatewayRest(gateway, '/api/config', {
+    method: 'PUT',
+    body: { config: configSetPath(field.key, out) },
+    query: { profile: restProfile(gateway, profile) },
+    fetchImpl,
+  });
+  if (!r.ok) {
+    // 422 detail NEVER rides through: pydantic can echo the submitted config.
+    if (r.error?.status === 422)
+      return {
+        ok: false,
+        error: { ...r.error, message: 'the Hermes backend rejected the request' },
+      };
+    return sessionScoped(r);
+  }
+  return { ok: true, data: { key: field.key, value: out } };
+}

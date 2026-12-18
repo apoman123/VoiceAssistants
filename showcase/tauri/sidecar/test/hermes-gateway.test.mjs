@@ -46,6 +46,8 @@ import {
   profileSetDescriptionRest,
   profileRenameRest,
   profileRemoveRest,
+  configGetRest,
+  configSetFieldRest,
   gatewaySessionActivity,
   ensureHermesServer,
   stopHermesServer,
@@ -3475,6 +3477,480 @@ class RpcGateway {
   assert.equal(n, 2, 'one 401 + one retry');
   assert.equal(gw.token, 'tok-html', 'the rotated token is re-cached');
   assert.deepEqual(JSON.parse(retriedBody), { content: 'soul after rotation' }, 'body preserved');
+}
+
+// ── configGetRest: five-field projection, fail-closed against the unredacted document ────────────
+// The live GET /api/config is NOT redacted (config.py:2283 expands ${VAR} refs), so the
+// composite reads ONLY the allowlisted dotted paths and builds a fresh result. The fixture
+// plants a fake secret under a non-allowlisted key; it must never appear in the result.
+const CFG_SECRET = 'sk-NEVER-RENDER-fixture-9f3a';
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  // NOTE: route order matters — '/api/config/defaults' must be listed BEFORE '/api/config'
+  // because routeFetch matches by pathname prefix.
+  const f = routeFetch([
+    [
+      '/api/config/defaults',
+      {
+        status: 200,
+        body: {
+          timezone: '',
+          display: { language: 'en' },
+          logging: { level: 'INFO' },
+          agent: { gateway_timeout: 1800 },
+          max_live_sessions: 16,
+          model: { api_key: '' },
+        },
+      },
+    ],
+    [
+      '/api/config',
+      {
+        status: 200,
+        body: {
+          timezone: 'Asia/Taipei',
+          display: { language: 'en' },
+          logging: { level: 'INFO' },
+          agent: { gateway_timeout: 900 },
+          max_live_sessions: 8,
+          model: { api_key: CFG_SECRET, name: 'gpt-x' },
+          security: { redact_secrets: true },
+          _config_version: 3,
+        },
+      },
+    ],
+  ]);
+  const r = await configGetRest(gw, {}, { fetchImpl: f });
+  assert.equal(r.ok, true);
+  const urls = f.calls.map((c) => c.url);
+  assert.deepEqual(
+    urls,
+    [
+      'http://127.0.0.1:9120/api/config?profile=edith&include_defaults=true',
+      'http://127.0.0.1:9120/api/config/defaults',
+    ],
+    'the config read is profile-scoped with explicit include_defaults; the defaults read is machine-global (NO ?profile=)',
+  );
+  assert.deepEqual(
+    r.data.fields.map((x) => x.key),
+    ['timezone', 'display.language', 'logging.level', 'agent.gateway_timeout', 'max_live_sessions'],
+    'the five allowlisted rows in CONFIG_FIELDS order',
+  );
+  const byKey = Object.fromEntries(r.data.fields.map((x) => [x.key, x]));
+  assert.equal(byKey.timezone.value, 'Asia/Taipei');
+  assert.equal(byKey.timezone.customized, true, 'set vs the "" default');
+  assert.equal(byKey.timezone.label, 'Timezone');
+  assert.equal(byKey.timezone.type, 'string');
+  assert.ok(byKey.timezone.hint.includes('Asia/Taipei'));
+  assert.equal('options' in byKey.timezone, false, 'string rows carry no options');
+  assert.equal(byKey['display.language'].value, 'en');
+  assert.equal(byKey['display.language'].customized, false, '"en" equals the default');
+  assert.equal(byKey['logging.level'].value, 'INFO');
+  assert.equal(byKey['logging.level'].customized, false);
+  assert.deepEqual(byKey['logging.level'].options, ['DEBUG', 'INFO', 'WARNING', 'ERROR']);
+  assert.equal(byKey['agent.gateway_timeout'].value, 900);
+  assert.equal(byKey['agent.gateway_timeout'].customized, true, '900 vs the 1800 default');
+  assert.equal(byKey.max_live_sessions.value, 8);
+  assert.equal(byKey.max_live_sessions.customized, true, '8 vs the 16 default');
+  // FAIL-CLOSED (§2.1): the raw document never leaves the composite — the planted secret and
+  // every non-allowlisted key are absent from the serialized result.
+  const serialized = JSON.stringify(r);
+  assert.equal(serialized.includes(CFG_SECRET), false, 'the planted secret is nowhere');
+  assert.equal(serialized.includes('gpt-x'), false);
+  assert.equal(serialized.includes('redact_secrets'), false);
+  assert.equal(serialized.includes('_config_version'), false);
+  // The caller's pick beats the gateway's; no profile anywhere -> no param on the config leg.
+  const f2 = routeFetch([
+    ['/api/config/defaults', { status: 200, body: {} }],
+    ['/api/config', { status: 200, body: {} }],
+  ]);
+  await configGetRest(gw, { profile: 'joseph' }, { fetchImpl: f2 });
+  assert.ok(f2.calls[0].url.endsWith('/api/config?profile=joseph&include_defaults=true'));
+  const bare = logsGateway({ tokenCached: 't' });
+  const f3 = routeFetch([
+    ['/api/config/defaults', { status: 200, body: {} }],
+    ['/api/config', { status: 200, body: {} }],
+  ]);
+  const r3 = await configGetRest(bare, {}, { fetchImpl: f3 });
+  assert.equal(r3.ok, true);
+  assert.equal(f3.calls[0].url, 'http://127.0.0.1:9120/api/config?include_defaults=true');
+  // Missing keys and off-type values read as null (the row renders "—"), never customized.
+  const f4 = routeFetch([
+    ['/api/config/defaults', { status: 200, body: { timezone: '', max_live_sessions: 16 } }],
+    ['/api/config', { status: 200, body: { max_live_sessions: 'abc' } }],
+  ]);
+  const r4 = await configGetRest(gw, {}, { fetchImpl: f4 });
+  const by4 = Object.fromEntries(r4.data.fields.map((x) => [x.key, x]));
+  assert.equal(by4.timezone.value, null, 'a missing key reads as null');
+  assert.equal(by4.timezone.customized, false);
+  assert.equal(by4['display.language'].value, null);
+  assert.equal(by4.max_live_sessions.value, null, 'an off-type number reads as null');
+  assert.equal(by4.max_live_sessions.customized, false);
+  // A non-string in a string field reads as null too.
+  const f5 = routeFetch([
+    ['/api/config/defaults', { status: 200, body: { timezone: '' } }],
+    ['/api/config', { status: 200, body: { timezone: 42 } }],
+  ]);
+  const r5 = await configGetRest(gw, {}, { fetchImpl: f5 });
+  assert.equal(r5.data.fields[0].value, null);
+  // Error mapping: 400 detail passthrough, 404 -> not_found, 500 -> rest_unreachable.
+  const f400 = routeFetch([
+    ['/api/config/defaults', { status: 200, body: {} }],
+    [
+      '/api/config',
+      {
+        status: 400,
+        body: {
+          detail:
+            "'Bad Profile' is not a valid profile name. Use lowercase letters, numbers, '-' or '_'.",
+        },
+      },
+    ],
+  ]);
+  const br = await configGetRest(gw, { profile: 'Bad Profile' }, { fetchImpl: f400 });
+  assert.equal(br.error.code, 'bad_request');
+  assert.match(br.error.message, /not a valid profile name/);
+  const f404 = routeFetch([
+    ['/api/config/defaults', { status: 200, body: {} }],
+    ['/api/config', { status: 404, body: { detail: "Profile 'ghost' does not exist." } }],
+  ]);
+  const nf = await configGetRest(gw, { profile: 'ghost' }, { fetchImpl: f404 });
+  assert.equal(nf.error.code, 'not_found');
+  assert.match(nf.error.message, /ghost/);
+  const f500 = routeFetch([
+    ['/api/config/defaults', { status: 200, body: {} }],
+    ['/api/config', { status: 500, body: { detail: 'Internal server error' } }],
+  ]);
+  const down = await configGetRest(gw, {}, { fetchImpl: f500 });
+  assert.equal(down.error.code, 'rest_unreachable');
+  // A failing defaults leg fails the whole composite too (a half-summary is not a thing).
+  const fDef = routeFetch([
+    ['/api/config/defaults', { status: 404, body: { detail: 'no route' } }],
+    ['/api/config', { status: 200, body: {} }],
+  ]);
+  const dnf = await configGetRest(gw, {}, { fetchImpl: fDef });
+  assert.equal(dnf.error.code, 'not_found');
+  // A non-object body reads as an empty document, not a crash.
+  const fNull = routeFetch([
+    ['/api/config/defaults', { status: 200, body: null }],
+    ['/api/config', { status: 200, body: null }],
+  ]);
+  const rn = await configGetRest(gw, {}, { fetchImpl: fNull });
+  assert.equal(rn.ok, true);
+  assert.ok(rn.data.fields.every((x) => x.value === null));
+}
+
+// ── configGetRest token rotation: one 401 per leg, the fresh token wins ─────────────────────────
+{
+  const gw = logsGateway({ tokenCached: 'stale' });
+  let cfgAttempts = 0;
+  const f = async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/api/config/defaults')
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+        text: async () => '{}',
+      };
+    cfgAttempts += 1;
+    const body = cfgAttempts === 1 ? { detail: 'expired' } : { timezone: 'UTC' };
+    return {
+      ok: cfgAttempts !== 1,
+      status: cfgAttempts === 1 ? 401 : 200,
+      json: async () => body,
+      text: async () => JSON.stringify(body),
+    };
+  };
+  const r = await configGetRest(gw, {}, { fetchImpl: f });
+  assert.equal(r.ok, true, 'the retry with the rotated token succeeds');
+  assert.equal(r.data.fields[0].value, 'UTC');
+  assert.equal(cfgAttempts, 2, 'one 401 + one retry on the config leg');
+  assert.equal(gw.token, 'tok-html', 'the rotated token is re-cached');
+  // Both legs 401 twice -> rest_unauthorized (the house fixed text).
+  const gw2 = logsGateway({ tokenCached: 'stale' });
+  const f2 = async () => ({
+    ok: false,
+    status: 401,
+    json: async () => ({ detail: 'expired' }),
+    text: async () => '{"detail":"expired"}',
+  });
+  const r2 = await configGetRest(gw2, {}, { fetchImpl: f2 });
+  assert.equal(r2.ok, false);
+  assert.equal(r2.error.code, 'rest_unauthorized');
+}
+
+// ── configSetFieldRest: single nested leaf per save, zero-fetch local refusals ───────────────────
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  const f = routeFetch([['/api/config', { status: 200, body: { ok: true } }]]);
+  // The nested-leaf body shape is EXACT per field (config_env.py:138 deep merge — one leaf).
+  const shapes = [
+    ['timezone', 'Asia/Taipei', { timezone: 'Asia/Taipei' }],
+    ['display.language', 'zh', { display: { language: 'zh' } }],
+    ['logging.level', 'DEBUG', { logging: { level: 'DEBUG' } }],
+    ['agent.gateway_timeout', 900, { agent: { gateway_timeout: 900 } }],
+    ['max_live_sessions', 8, { max_live_sessions: 8 }],
+  ];
+  for (const [key, value, leaf] of shapes) {
+    const rr = routeFetch([['/api/config', { status: 200, body: { ok: true } }]]);
+    const res = await configSetFieldRest(gw, key, value, {}, { fetchImpl: rr });
+    assert.equal(res.ok, true, key);
+    assert.deepEqual(res.data, { key, value }, `${key} echoes {key, value}`);
+    assert.equal(rr.calls[0].init.method, 'PUT');
+    assert.equal(rr.calls[0].url, 'http://127.0.0.1:9120/api/config?profile=edith');
+    assert.equal(rr.calls[0].init.headers['content-type'], 'application/json');
+    assert.deepEqual(JSON.parse(rr.calls[0].init.body), { config: leaf }, `${key} body leaf`);
+  }
+  // Strings are trimmed on the wire AND in the echo; '' is LEGAL (= revert to the default).
+  const ft = routeFetch([['/api/config', { status: 200, body: { ok: true } }]]);
+  const trimmed = await configSetFieldRest(
+    gw,
+    'timezone',
+    '  Asia/Taipei  ',
+    {},
+    { fetchImpl: ft },
+  );
+  assert.deepEqual(trimmed.data, { key: 'timezone', value: 'Asia/Taipei' });
+  assert.deepEqual(JSON.parse(ft.calls[0].init.body), { config: { timezone: 'Asia/Taipei' } });
+  const fe = routeFetch([['/api/config', { status: 200, body: { ok: true } }]]);
+  const empty = await configSetFieldRest(gw, 'timezone', '', {}, { fetchImpl: fe });
+  assert.equal(empty.ok, true);
+  assert.deepEqual(empty.data, { key: 'timezone', value: '' });
+  assert.deepEqual(JSON.parse(fe.calls[0].init.body), { config: { timezone: '' } });
+  // The caller's pick rides the query; the gateway profile is the fallback.
+  const fp = routeFetch([['/api/config', { status: 200, body: { ok: true } }]]);
+  await configSetFieldRest(gw, 'max_live_sessions', 4, { profile: 'joseph' }, { fetchImpl: fp });
+  assert.ok(fp.calls[0].url.endsWith('/api/config?profile=joseph'));
+  // Zero-fetch local refusals: unknown keys (incl. near-misses with whitespace) and the
+  // excluded families — model, security.*, approvals.mode, tts/stt — never touch the wire.
+  const fr = routeFetch([]);
+  for (const bad of [
+    'model',
+    'model.api_key',
+    'security.redact_secrets',
+    'approvals.mode',
+    'tts.provider',
+    'stt.provider',
+    'logging.level ',
+    ' timezone',
+    '',
+    null,
+    42,
+  ]) {
+    const res = await configSetFieldRest(gw, bad, 'x', {}, { fetchImpl: fr });
+    assert.equal(res.error.code, 'bad_request', String(bad));
+    assert.match(res.error.message, /not editable here/);
+  }
+  // Type refusals per descriptor.
+  for (const bad of [42, null, {}, [], true]) {
+    const res = await configSetFieldRest(gw, 'timezone', bad, {}, { fetchImpl: fr });
+    assert.equal(res.error.code, 'bad_request', String(bad));
+    assert.match(res.error.message, /must be text/);
+  }
+  const longTz = await configSetFieldRest(gw, 'timezone', 'a'.repeat(65), {}, { fetchImpl: fr });
+  assert.equal(longTz.error.code, 'bad_request');
+  assert.match(longTz.error.message, /too long \(max 64/);
+  const longLang = await configSetFieldRest(
+    gw,
+    'display.language',
+    'a'.repeat(33),
+    {},
+    { fetchImpl: fr },
+  );
+  assert.match(longLang.error.message, /too long \(max 32/);
+  // Select values are case-exact.
+  for (const bad of ['debug', 'TRACE', '', 42, null]) {
+    const res = await configSetFieldRest(gw, 'logging.level', bad, {}, { fetchImpl: fr });
+    assert.equal(res.error.code, 'bad_request', String(bad));
+    assert.match(res.error.message, /must be one of: DEBUG, INFO, WARNING, ERROR/);
+  }
+  // Numbers must be whole and >= 0.
+  for (const bad of [-1, -0.5, 1.5, '300', NaN, Infinity, null, true]) {
+    const res = await configSetFieldRest(gw, 'agent.gateway_timeout', bad, {}, { fetchImpl: fr });
+    assert.equal(res.error.code, 'bad_request', String(bad));
+    assert.match(res.error.message, /whole number of 0 or more/);
+  }
+  assert.equal(fr.calls.length, 0, 'the refusals never hit the network');
+  // Boundary values that ARE legal: 0 for both numbers, the 64/32-char caps exactly.
+  const fok = routeFetch([['/api/config', { status: 200, body: { ok: true } }]]);
+  const zero = await configSetFieldRest(gw, 'agent.gateway_timeout', 0, {}, { fetchImpl: fok });
+  assert.equal(zero.ok, true);
+  assert.deepEqual(zero.data, { key: 'agent.gateway_timeout', value: 0 });
+  const cap = await configSetFieldRest(gw, 'timezone', 'a'.repeat(64), {}, { fetchImpl: fok });
+  assert.equal(cap.ok, true);
+  // Server errors: 400 detail passthrough, 422 FIXED message (the echo never surfaces),
+  // 404 -> not_found, 500 -> rest_unreachable.
+  const f400 = routeFetch([
+    [
+      '/api/config',
+      {
+        status: 400,
+        body: {
+          detail:
+            "'Bad Profile' is not a valid profile name. Use lowercase letters, numbers, '-' or '_'.",
+        },
+      },
+    ],
+  ]);
+  const br = await configSetFieldRest(
+    gw,
+    'timezone',
+    'UTC',
+    { profile: 'Bad Profile' },
+    { fetchImpl: f400 },
+  );
+  assert.equal(br.error.code, 'bad_request');
+  assert.match(br.error.message, /not a valid profile name/);
+  const f422 = routeFetch([
+    [
+      '/api/config',
+      { status: 422, body: { detail: `Input error: config '${CFG_SECRET}' rejected` } },
+    ],
+  ]);
+  const e422 = await configSetFieldRest(gw, 'timezone', 'UTC', {}, { fetchImpl: f422 });
+  assert.equal(e422.error.code, 'bad_request');
+  assert.equal(e422.error.status, 422);
+  assert.equal(e422.error.message, 'the Hermes backend rejected the request');
+  assert.equal(JSON.stringify(e422).includes(CFG_SECRET), false, 'the echoed input never surfaces');
+  const f404 = routeFetch([
+    ['/api/config', { status: 404, body: { detail: "Profile 'ghost' does not exist." } }],
+  ]);
+  const nf = await configSetFieldRest(
+    gw,
+    'timezone',
+    'UTC',
+    { profile: 'ghost' },
+    { fetchImpl: f404 },
+  );
+  assert.equal(nf.error.code, 'not_found');
+  const f500 = routeFetch([
+    ['/api/config', { status: 500, body: { detail: 'Internal server error' } }],
+  ]);
+  const down = await configSetFieldRest(gw, 'timezone', 'UTC', {}, { fetchImpl: f500 });
+  assert.equal(down.error.code, 'rest_unreachable');
+}
+
+// ── config timeout tier: both composites ride the 5 s default (no override param exists) ────────
+{
+  const gw = logsGateway({ tokenCached: 't' });
+  const realTimeout = AbortSignal.timeout;
+  const budgets = [];
+  AbortSignal.timeout = (ms) => {
+    budgets.push(ms);
+    return realTimeout(ms);
+  };
+  try {
+    const fg = routeFetch([
+      ['/api/config/defaults', { status: 200, body: {} }],
+      ['/api/config', { status: 200, body: {} }],
+    ]);
+    await configGetRest(gw, {}, { fetchImpl: fg });
+    assert.deepEqual(budgets, [5_000, 5_000], 'both get legs ride the default 5s tier');
+    budgets.length = 0;
+    const fs2 = routeFetch([['/api/config', { status: 200, body: { ok: true } }]]);
+    await configSetFieldRest(gw, 'timezone', 'UTC', {}, { fetchImpl: fs2 });
+    assert.deepEqual(budgets, [5_000], 'the set rides the default 5s tier');
+  } finally {
+    AbortSignal.timeout = realTimeout;
+  }
+}
+
+// ── token-rotation retry on a config WRITE (body preserved across the retry) ─────────────────────
+{
+  const gw = logsGateway({ tokenCached: 'stale' });
+  let n = 0;
+  let retriedBody = null;
+  const f = async (url, init) => {
+    n += 1;
+    const first = n === 1;
+    if (!first) retriedBody = init.body;
+    const body = first ? { detail: 'expired' } : { ok: true };
+    return {
+      ok: !first,
+      status: first ? 401 : 200,
+      json: async () => body,
+      text: async () => JSON.stringify(body),
+    };
+  };
+  const r = await configSetFieldRest(gw, 'agent.gateway_timeout', 600, {}, { fetchImpl: f });
+  assert.equal(r.ok, true, 'the retry with the rotated token succeeds');
+  assert.deepEqual(r.data, { key: 'agent.gateway_timeout', value: 600 });
+  assert.equal(n, 2, 'one 401 + one retry');
+  assert.equal(gw.token, 'tok-html', 'the rotated token is re-cached');
+  assert.deepEqual(
+    JSON.parse(retriedBody),
+    { config: { agent: { gateway_timeout: 600 } } },
+    'body preserved',
+  );
+}
+
+// ── config hygiene (§2.1): a fixture secret planted in the GET response rides NO reply, URL,
+// request body or log line — the projection is the only guard (§ SECURITY, hermes-gateway.mjs) ────
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  const urls = [];
+  const bodies = [];
+  const f = routeFetch([
+    [
+      '/api/config/defaults',
+      { status: 200, body: { timezone: '', model: { api_key: CFG_SECRET } } },
+    ],
+    [
+      '/api/config',
+      {
+        status: 200,
+        body: {
+          timezone: 'Asia/Taipei',
+          model: { api_key: CFG_SECRET },
+          security: { redact_secrets: true },
+        },
+      },
+    ],
+  ]);
+  const logged = [];
+  const realLog = console.log;
+  const realWarn = console.warn;
+  const realError = console.error;
+  console.log = (...a) => logged.push(a.map(String).join(' '));
+  console.warn = (...a) => logged.push(a.map(String).join(' '));
+  console.error = (...a) => logged.push(a.map(String).join(' '));
+  let getr;
+  let setr;
+  try {
+    const wrapped = async (url, init) => {
+      urls.push(String(url));
+      if (init?.body != null) bodies.push(String(init.body));
+      return f(url, init);
+    };
+    getr = await configGetRest(gw, {}, { fetchImpl: wrapped });
+    setr = await configSetFieldRest(gw, 'timezone', 'UTC', {}, { fetchImpl: wrapped });
+  } finally {
+    console.log = realLog;
+    console.warn = realWarn;
+    console.error = realError;
+  }
+  assert.equal(getr.ok, true);
+  assert.equal(setr.ok, true);
+  // (a) no returned result/error object contains the fixture as a substring.
+  const replies = JSON.stringify([getr, setr]);
+  assert.equal(replies.includes(CFG_SECRET), false, 'the fixture never rides a reply');
+  // (b) the fetch recorder sees request bodies/URLs without it.
+  assert.equal(bodies.length, 1, 'only the PUT carried a body');
+  assert.equal(
+    bodies.some((b) => b.includes(CFG_SECRET)),
+    false,
+  );
+  assert.equal(
+    urls.some((u) => u.includes(CFG_SECRET)),
+    false,
+  );
+  // (c) stubbed console output captured nothing containing it.
+  assert.equal(
+    logged.some((l) => l.includes(CFG_SECRET)),
+    false,
+    'the fixture never rides a log line',
+  );
 }
 
 console.log('hermes gateway tests: passed');

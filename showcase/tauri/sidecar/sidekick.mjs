@@ -233,6 +233,8 @@ import {
   profileSetDescriptionRest,
   profileRenameRest,
   profileRemoveRest,
+  configGetRest,
+  configSetFieldRest,
 } from './hermes-gateway.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
 import { handoffNote } from './quote.mjs';
@@ -1210,6 +1212,25 @@ async function handleHermesGateway(m) {
       dropBackends();
       panel();
     }
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  // Config settings: the same REST-first family over the backend's /api/config routes (same
+  // origin, token-authed, served by `hermes serve`). The panel's contract wraps the raw
+  // shapes — config.get {fields}, config.setField {key, value}. These branches carry the env
+  // family's HARD logging rule by construction: GET /api/config is NOT redacted (it expands
+  // ${VAR} refs), so the projection in configGetRest keeps values out and NO logLine/console
+  // call may ever receive m.params or a response body — the branches stay pure dispatch.
+  // Unlike cron/skills/mcp/env/profiles there is NO gateway broadcast event for config saves
+  // (no config entry in change_watcher's _CHANGE_WATCHES) — the panel refetches through
+  // config.get after a successful write. Each helper never throws, so its typed result/error
+  // rides back in the gatewayRpc envelope; the not-connected guard above gates them.
+  if (m.method === 'config.get') {
+    const r = await configGetRest(hermesGateway, m.params ?? {});
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'config.setField') {
+    const p = m.params ?? {};
+    const r = await configSetFieldRest(hermesGateway, p.key, p.value, { profile: p.profile });
     return gatewayRpcReply(m, r, r.ok ? r.data : null);
   }
   const result = await hermesGateway.send(String(m.method ?? ''), m.params ?? {});

@@ -4145,6 +4145,352 @@
       ...kids,
     );
   };
+  // ------------------------------------------------------ settings: the gateway's own config
+  // The Model page's settings half: a curated five-field subset of the gateway's own config file,
+  // read and written over the sidecar's /api/config composites (config.get / config.setField).
+  // The read is a projection — the sidecar extracts only the allowlisted dotted paths, so the raw
+  // (NOT redacted) config never reaches the panel — and the write is a single-leaf deep merge, one
+  // field per save. Every ask carries its echo key; the list and the write wait one 20 s tier
+  // (config_timeout), and a lapsed SAVE has an unknown outcome — the write may have landed after
+  // the abort — so it forces a re-read either way. There is no gateway event for config saves, so
+  // every successful write re-reads the list, and the re-read is the truth. The settings are
+  // profile-scoped: they re-read when the pick moves, exactly like the env keys — never like the
+  // global roster.
+  const CFG_ECHOES = new Set(['gwcfg.get', 'gwcfg.set']);
+  const CFG_TIMEOUT_MS = 20_000; // single tier: the sidecar composites ride the 5 s default REST + slack
+  const cfgUI = {
+    get: null, // {fields, profile, scheduled?, fetched?, fetching?, error?, timer, stale?} — the held fields + the pick
+    set: null, // {key, draft, hint?, error?, fetching?, timer} — the one open editor / its write in flight
+  };
+  /** Sends one settings ask through the gateway bridge, with a give-up timer on its slot. The
+   *  typed code is config_timeout for the single 20 s tier; a lapsed SAVE has an unknown outcome
+   *  (the write may have landed after the abort), so it forces a re-read either way. */
+  const cfgSend = (slot, method, params, echo, ms = CFG_TIMEOUT_MS, code = 'config_timeout') => {
+    clearTimeout(slot.timer);
+    slot.fetching = true;
+    slot.error = null;
+    slot.timer = setTimeout(() => {
+      slot.fetching = false;
+      slot.error = {
+        code,
+        message: `The gateway did not answer "${method}" within ${Math.round(ms / 1000)} s.`,
+      };
+      if (echo === 'gwcfg.set') cfgRefetch();
+      render();
+    }, ms);
+    send({ type: 'hermes_gateway', method, params, echo });
+  };
+  /** The settings ask; `force` re-reads a held list (a write, a pick move, Retry). */
+  const cfgAskList = (force = false) => {
+    const L = cfgUI.get ?? (cfgUI.get = { fields: [] });
+    if (L.fetching) return;
+    if (!force && (L.error || L.fetched)) return;
+    L.profile = hermesProfileName();
+    cfgSend(L, 'config.get', { profile: L.profile }, 'gwcfg.get');
+  };
+  /** Re-read the held list after a write. A read already in flight predates the write, so it is
+   *  marked stale and the re-read goes out when that answer lands (the env precedent) — the
+   *  write's truth is never overwritten by an older read. */
+  const cfgRefetch = () => {
+    const L = cfgUI.get;
+    if (L?.fetching) L.stale = true;
+    cfgAskList(true);
+  };
+  /** The Model page's settings read that isn't held yet — called while the page draws. The
+   *  opening pass carries the env ask alone and the roster ask follows it one tick later (the
+   *  wire contracts the env and roster tests pin), so the settings read is scheduled one tick
+   *  behind the roster's: tick 0 belongs to the roster ask, the settings ask to the tick after. */
+  const ensureGatewaySettings = () => {
+    const L = cfgUI.get;
+    if (!L) {
+      cfgUI.get = { fields: [], scheduled: true };
+      setTimeout(() => {
+        const C = cfgUI.get;
+        if (!C?.scheduled) return;
+        C.scheduled = false;
+        cfgAskList(true);
+      }, 1);
+      return;
+    }
+    if (L.fetching || L.scheduled) return;
+    if (L.profile !== hermesProfileName()) return cfgAskList(true); // the pick moved: re-read
+    if (!L.error && (!L.fetched || L.stale)) cfgAskList();
+  };
+  /** True when this message belongs to the Model page: one of the config echoes. */
+  const cfgHandles = (m) =>
+    m.kind === 'agents' && m.view === 'gatewayRpc' && CFG_ECHOES.has(m.echo);
+  /** A pick the gateway no longer knows (404): the re-read is the way back to the truth. */
+  const cfgIsStale = (err) => err.code === 'not_found' || err.code === 'rest_not_found';
+  /** Folds one settings answer into the Model page's state, then redraws. */
+  function cfgOnMessage(m) {
+    const err = m.error ?? null;
+    if (m.echo === 'gwcfg.get') {
+      const L = cfgUI.get;
+      clearTimeout(L?.timer);
+      if (L) {
+        L.fetching = false;
+        if (err) L.error = err;
+        else {
+          L.fields = Array.isArray(m.result?.fields) ? m.result.fields : [];
+          L.fetched = true;
+          L.error = null;
+          // A write landed while this read was in flight: this answer predates it, so the
+          // re-read it triggered goes out now.
+          if (L.stale) {
+            L.stale = false;
+            cfgAskList(true);
+          }
+        }
+      }
+    } else if (m.echo === 'gwcfg.set') {
+      const S = cfgUI.set;
+      clearTimeout(S?.timer);
+      if (S && S.fetching) {
+        S.fetching = false;
+        if (err) {
+          S.error = err; // the write did not land: the editor keeps the typed text
+          if (cfgIsStale(err)) cfgRefetch(); // a stale pick: the re-read says the truth
+        } else {
+          // No gateway event exists for config saves, so the re-read after the write is the
+          // truth — the value and the chip update from the server, never an optimistic flip.
+          cfgUI.set = null;
+          note('Settings saved — the gateway reads them from disk.');
+          cfgRefetch();
+        }
+      }
+    }
+    render();
+  }
+  /** The held fields' row for a key, if it is there. */
+  const cfgField = (key) =>
+    (Array.isArray(cfgUI.get?.fields) ? cfgUI.get.fields : []).find((f) => f?.key === key) ?? null;
+  /** The field's current value as text — the editor's prefill and the dirty gate's baseline. */
+  const cfgValueText = (row) => (row?.value == null ? '' : String(row.value));
+  /** Opens (or closes) the inline editor for one field. The control is prefilled with the
+   *  current value — config values are not secrets, so the env family's never-pre-fill rule
+   *  does not apply here. One editor at a time (the env save-slot precedent). */
+  const cfgEditToggle = (key) => {
+    key = String(key ?? '');
+    if (!key || cfgUI.set?.fetching) return; // the write in flight holds the section
+    if (cfgUI.set?.key === key) {
+      cfgUI.set = null;
+      return render();
+    }
+    const row = cfgField(key);
+    if (!row) return;
+    cfgUI.set = { key, draft: cfgValueText(row), hint: null, error: null, timer: 0 };
+    render();
+  };
+  /** The editor's Cancel: discards the draft and closes. Nothing in the set is destructive, so
+   *  there is no two-step arm here. */
+  const cfgEditCancel = (key) => {
+    key = String(key ?? '');
+    if (cfgUI.set?.fetching || cfgUI.set?.key !== key) return;
+    cfgUI.set = null;
+    render();
+  };
+  /** Saves one field's typed draft — a single leaf per save (the sidecar deep-merges it). The
+   *  draft is validated by type before it goes out: a number that is not a whole number of 0 or
+   *  more, or a select value outside its options, is refused locally with ZERO sends. An empty
+   *  string is legal — it reverts the field to its default. */
+  const cfgSaveAsk = (key) => {
+    key = String(key ?? '');
+    const S = cfgUI.set;
+    if (!key || !S || S.key !== key || S.fetching) return; // one write at a time
+    const row = cfgField(key);
+    if (!row) return;
+    const draft = String(S.draft ?? '');
+    if (draft === cfgValueText(row)) return; // clean: the Save gate holds it; nothing to send
+    const type = String(row?.type ?? 'string');
+    let value;
+    if (type === 'number') {
+      const t = draft.trim();
+      const n = t === '' ? NaN : Number(t);
+      if (!Number.isFinite(n) || !Number.isInteger(n) || n < 0) {
+        S.hint = 'A whole number of 0 or more is required.';
+        S.error = null;
+        return render();
+      }
+      value = n;
+    } else if (type === 'select') {
+      const options = (Array.isArray(row.options) ? row.options : []).map(String);
+      if (!options.includes(draft)) {
+        S.hint = `Pick one of: ${options.join(', ')}.`;
+        S.error = null;
+        return render();
+      }
+      value = draft;
+    } else {
+      value = draft.trim(); // '' is legal — it reverts the field to its default
+    }
+    S.hint = null;
+    cfgSend(S, 'config.setField', { key, value, profile: hermesProfileName() }, 'gwcfg.set');
+    render();
+  };
+  /** The open editor under its row: the per-type control (text / select / number) prefilled with
+   *  the current value, Save (held while the draft is clean), Cancel, the local refusal and the
+   *  typed error with its Retry. */
+  const cfgEditor = (row) => {
+    const key = String(row?.key ?? '');
+    const S = cfgUI.set;
+    if (!S || S.key !== key) return null;
+    const type = String(row?.type ?? 'string');
+    const label = String(row?.label ?? key);
+    const dirty = String(S.draft ?? '') !== cfgValueText(row);
+    /** Keeps Save in step with the draft without rebuilding the pane under the caret (the soul
+     *  editor's in-place sync). */
+    const syncSave = () => {
+      const b = document.querySelector(`.pane [data-k="cfg-save-${CSS.escape(key)}"]`);
+      if (b) b.disabled = S.fetching || String(S.draft ?? '') === cfgValueText(row);
+    };
+    const control =
+      type === 'select'
+        ? el(
+            'select',
+            {
+              className: 'cfg-input',
+              'data-k': `cfg-input-${key}`,
+              'aria-label': `New ${label.toLowerCase()}`,
+              disabled: S.fetching,
+              on: {
+                change: (e) => {
+                  if (cfgUI.set !== S) return;
+                  S.draft = String(e.target.value ?? '');
+                  S.hint = null;
+                  syncSave();
+                },
+              },
+            },
+            ...(Array.isArray(row.options) ? row.options : []).map((o) =>
+              el('option', {
+                value: String(o),
+                textContent: String(o),
+                selected: String(o) === String(S.draft ?? ''),
+              }),
+            ),
+          )
+        : el('input', {
+            type: type === 'number' ? 'number' : 'text',
+            className: 'cfg-input',
+            value: String(S.draft ?? ''),
+            ...(type === 'string' ? { dir: 'auto' } : {}),
+            ...(type === 'number' ? { min: '0', step: '1' } : {}),
+            'data-k': `cfg-input-${key}`,
+            'aria-label': `New ${label.toLowerCase()}`,
+            autocomplete: 'off',
+            spellcheck: false,
+            disabled: S.fetching,
+            on: {
+              input: (e) => {
+                if (cfgUI.set !== S) return;
+                S.draft = String(e.target.value ?? '');
+                S.hint = null;
+                syncSave();
+              },
+              keydown: (e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  cfgSaveAsk(key);
+                } else if (e.key === 'Escape') {
+                  e.stopPropagation();
+                  cfgEditCancel(key);
+                }
+              },
+            },
+          });
+    return el(
+      'div',
+      { className: 'cfg-editor' },
+      el(
+        'div',
+        { className: 'cfg-input-row' },
+        el('span', { className: type === 'select' ? 'px field select' : 'px field' }, control),
+        btn(S.fetching ? 'Saving…' : 'Save', () => cfgSaveAsk(key), {
+          k: `cfg-save-${key}`,
+          disabled: S.fetching || !dirty,
+        }),
+        link('Cancel', () => cfgEditCancel(key), {
+          k: `cfg-cancel-${key}`,
+          disabled: S.fetching,
+        }),
+      ),
+      S.hint
+        ? el('p', { className: 'cfg-hint cfg-hint-bad', role: 'alert', textContent: S.hint })
+        : null,
+      S.error ? cronErrLine(S.error, () => cfgSaveAsk(key), 'cfg-save-retry') : null,
+    );
+  };
+  /** One settings row: the label, the current value, the muted customized chip and the field's
+   *  hint — plus the open editor under it. */
+  const cfgRow = (row) => {
+    const key = String(row?.key ?? '');
+    const S = cfgUI.set;
+    const busy = !!(S?.fetching && S.key === key);
+    const value = row?.value;
+    return el(
+      'li',
+      { className: 'cfg-item', 'data-k': `cfg-${key}` },
+      el(
+        'div',
+        { className: 'cfg-item-line' },
+        el('span', { className: 'cfg-label', textContent: String(row?.label ?? key) }),
+        el('span', {
+          className: 'cfg-value',
+          dir: 'auto',
+          textContent: value == null ? '—' : String(value),
+        }),
+        row?.customized ? el('span', { className: 'cfg-chip', textContent: 'customized' }) : null,
+      ),
+      row?.hint ? el('p', { className: 'cfg-hint', textContent: String(row.hint) }) : null,
+      el(
+        'div',
+        { className: 'cfg-acts' },
+        link('Edit', () => cfgEditToggle(key), { k: `cfg-edit-${key}`, disabled: busy }),
+      ),
+      S?.key === key ? cfgEditor(row) : null,
+    );
+  };
+  /** The Model page's Gateway settings group: the curated fields of the gateway's own config
+   *  file — one row per field with its value, the customized chip, the hint and the inline
+   *  editor — plus the loading / error states and the restart-lag note at the foot; never a
+   *  dead group. */
+  const gatewaySettingsGroup = () => {
+    const L = cfgUI.get;
+    const fields = (Array.isArray(L?.fields) ? L.fields : []).filter(
+      (f) => f && typeof f.key === 'string' && f.key,
+    );
+    const customized = fields.filter((f) => f.customized).length;
+    const retryList = () => {
+      cfgAskList(true);
+      render();
+    };
+    const kids = [];
+    if (!L || L.scheduled || (L.fetching && !fields.length))
+      kids.push(el('p', { className: 'empty', textContent: 'Reading the gateway settings…' }));
+    else if (L.error && !fields.length) kids.push(cronErrLine(L.error, retryList, 'cfg-retry'));
+    else {
+      if (L?.error && fields.length) kids.push(cronErrLine(L.error, retryList, 'cfg-retry'));
+      if (fields.length) kids.push(el('ul', { className: 'cfg-list' }, ...fields.map(cfgRow)));
+      else
+        kids.push(
+          el(
+            'div',
+            {},
+            el('p', { className: 'empty', textContent: 'No editable gateway settings.' }),
+          ),
+        );
+    }
+    return group(
+      'Gateway settings',
+      "What the gateway itself is configured with, from its config file on the gateway computer. The profile and model picks above are this app's overrides.",
+      L?.fetched && !L?.error ? customized || null : null,
+      ...kids,
+      el('p', {
+        className: 'cfg-foot',
+        textContent: 'Timezone, language and log level apply fully after the gateway restarts.',
+      }),
+    );
+  };
   /** The What I remember tab: searchable, paged facts with Forget. */
   function factList() {
     const f = state.facts,
@@ -4510,16 +4856,18 @@
       hintEl,
     );
   }
-  /** The Model page: the Hermes pick, the gateway's profile roster and the provider keys its gateway reads. */
+  /** The Model page: the Hermes pick, the gateway's profile roster, the provider keys and the gateway's own settings. */
   function modelPage() {
-    // The Model page is the Hermes pick, the roster behind it and the keys: which profile answers
-    // the chat, which model it runs on inside that profile, every profile on the gateway computer,
-    // and the provider API keys that profile's gateway stores. No tabs — this app is the Hermes
+    // The Model page is the Hermes pick, the roster behind it, the keys and the settings: which
+    // profile answers the chat, which model it runs on inside that profile, every profile on the
+    // gateway computer, the provider API keys that profile's gateway stores, and the few gateway
+    // settings the app exposes from the gateway's config file. No tabs — this app is the Hermes
     // agent's interface, so there is one agent to configure, its models come from the catalog, and
     // its keys live in the profile's .env.
     ensureEnvKeys(); // read the provider keys only when the held list is not fresh for this profile
     ensureProfiles(); // read the roster only when the held list is not fresh (the roster is global)
-    return [hermesGroup(), profilesGroup(), envKeysGroup()];
+    ensureGatewaySettings(); // read them only when the held list is not fresh (profile-scoped)
+    return [hermesGroup(), profilesGroup(), envKeysGroup(), gatewaySettingsGroup()];
   }
   // The Hermes tab on the Model page: this app is the Hermes agent's interface — the profile it
   // answers as and the model it runs on, with the way back to the app's own models. Both lists
@@ -6405,6 +6753,8 @@
       envOnMessage(m); // the Model page's provider-key traffic — never the console's
     else if (profilesHandles(m))
       profilesOnMessage(m); // the Model page's profiles traffic — never the console's
+    else if (cfgHandles(m))
+      cfgOnMessage(m); // the Model page's gateway-settings traffic — never the console's
     else if (m.kind === 'agents' || m.kind === 'hermes' || m.kind === 'lan')
       window.AgentsConsole?.onMessage(m);
     else if (m.kind === 'copied' && m.which === 'problem')
