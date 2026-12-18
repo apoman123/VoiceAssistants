@@ -8,7 +8,7 @@
 
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
-import { hermesBin, runHermes } from './hermes.mjs';
+import { hermesBin, runHermes, exportSessionAnywhere } from './hermes.mjs';
 
 const TOKEN_RE = /__HERMES_SESSION_TOKEN__\s*=\s*"([^"]+)"/;
 
@@ -44,6 +44,10 @@ export class HermesGateway extends EventEmitter {
     });
     this.ws = null;
     this.token = null; // session token read at connect(); reused for the REST logs endpoint
+    // Latched from the gateway.ready payload: session_authority is true only when the backend
+    // attached the authority surface (gateway/session_controls), which is where session.stats
+    // lives. A standalone serve leaves it undefined — the legacy session.usage path then applies.
+    this.sessionAuthority = false;
     this.seq = 0;
     this.pending = new Map(); // request id -> { resolve, reject }
     this._readyResolve = null;
@@ -112,6 +116,7 @@ export class HermesGateway extends EventEmitter {
       const params = m.params || {};
       const { type, payload, session_id: sid } = params;
       if (type === 'gateway.ready') {
+        this.sessionAuthority = Boolean(payload && payload.session_authority);
         this._readyResolve?.(payload || {});
         this.emit('ready', payload);
         return;
@@ -611,4 +616,767 @@ export async function gatewayLogs(
   } catch (e) {
     return fail('logs_unreachable', e?.message || String(e));
   }
+}
+
+// ── Sessions & usage (REST-first) ─────────────────────────────────────────────────────────────
+// `hermes serve` also serves the dashboard's session store and analytics over plain REST on the
+// same origin as the WS gateway. Those routers answer on BOTH gateway surfaces (authority and
+// legacy), which makes REST the surface-independent read path for browsing, transcripts and
+// usage — no resume side effects, works for dead sessions. Every call carries the session token
+// (X-Hermes-Session-Token, with the same rotate-once retry the logs endpoint uses), is time-boxed,
+// and never throws: outcomes are typed results the panel can render, mirroring gatewayLogs above.
+
+/** Request budget (ms) for the session REST family — same spirit as the logs endpoint. */
+const REST_TIMEOUT_MS = 5000;
+/** Session-list `order` values the backend accepts; anything else is a local bad_request. */
+const SESSION_ORDERS = new Set(['created', 'recent']);
+/** Session-list `archived` values the backend accepts; anything else is a local bad_request. */
+const SESSION_ARCHIVED = new Set(['exclude', 'only', 'include']);
+/** Transcript `order` values the backend accepts; anything else is a local bad_request. */
+const MESSAGE_ORDERS = new Set(['oldest', 'latest']);
+
+/**
+ * Pulls the backend's error detail out of a failed REST response. FastAPI wraps HTTPException
+ * details under `detail`: a plain string ("Session not found") or a structured object
+ * ({error: 'state_db_corrupt', message: ...} for the corrupt-store 503s).
+ */
+async function restErrorDetail(res) {
+  let text = '';
+  try {
+    text = await res.text();
+  } catch {
+    return { message: '', corrupt: false };
+  }
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return { message: text.trim(), corrupt: false };
+  }
+  const d = json && typeof json === 'object' ? (json.detail ?? json.error ?? json.message) : json;
+  if (d && typeof d === 'object') {
+    const error = typeof d.error === 'string' ? d.error : '';
+    return {
+      message: typeof d.message === 'string' && d.message.trim() ? d.message.trim() : error,
+      corrupt: error.startsWith('state_db_'),
+    };
+  }
+  if (typeof d === 'string' && d.trim()) return { message: d.trim(), corrupt: false };
+  return { message: text.trim(), corrupt: false };
+}
+
+/**
+ * One authenticated GET against the `hermes serve` REST API (same origin as the WS gateway —
+ * never a hardcoded port). Never throws: every outcome, including a backend that does not serve
+ * the route, comes back as a typed result.
+ *
+ * Args:
+ *   gateway — a HermesGateway (or anything exposing baseUrl, fetchToken and optionally token/
+ *     profile/fetchImpl); baseUrl anchors the request, the token authenticates it.
+ *   path — REST path under the origin, e.g. '/api/sessions'.
+ *   query — plain object of query params; null/undefined/'' values are left out.
+ *   fetchImpl / timeoutMs — injectable for tests.
+ *
+ * Returns:
+ *   {ok:true, status, data} — the parsed JSON body (null when it is not JSON), or
+ *   {ok:false, error:{code, message, status}} with code one of bad_request (400/422 detail),
+ *   rest_unauthorized (401 surviving one fresh-token retry), rest_not_found (404),
+ *   rest_corrupt (503 with a state_db_* detail), rest_unavailable (other 503, store busy) or
+ *   rest_unreachable (network failure, timeout, or any other status).
+ */
+export async function gatewayRest(
+  gateway,
+  path,
+  { query = null, fetchImpl, timeoutMs = REST_TIMEOUT_MS } = {},
+) {
+  const fail = (code, message, status) => ({ ok: false, error: { code, message, status } });
+  const params = new URLSearchParams();
+  for (const [k, v] of Object.entries(query ?? {})) {
+    if (v != null && v !== '') params.set(k, String(v));
+  }
+  const qs = params.toString();
+  const url = gateway.baseUrl.replace(/\/+$/, '') + path + (qs ? `?${qs}` : '');
+  const doFetch = fetchImpl || gateway.fetchImpl || fetch;
+  const call = (token) =>
+    doFetch(url, {
+      headers: { 'X-Hermes-Session-Token': token },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  try {
+    const token = gateway.token ?? (await gateway.fetchToken());
+    let res = await call(token);
+    if (res.status === 401) {
+      // The token rotates when the gateway restarts: re-read it once, retry, then give up.
+      const fresh = await gateway.fetchToken();
+      gateway.token = fresh;
+      res = await call(fresh);
+      if (res.status === 401)
+        return fail(
+          'rest_unauthorized',
+          'the Hermes session token was rejected twice — is the dashboard from another server run?',
+          401,
+        );
+    }
+    if (!res.ok) {
+      const { message, corrupt } = await restErrorDetail(res);
+      if (res.status === 404) return fail('rest_not_found', message || 'not found', 404);
+      if (res.status === 400 || res.status === 422)
+        return fail(
+          'bad_request',
+          message || 'the Hermes backend rejected the request',
+          res.status,
+        );
+      if (res.status === 503)
+        return corrupt
+          ? fail(
+              'rest_corrupt',
+              message || 'the Hermes session store is unreadable — run `hermes doctor`',
+              503,
+            )
+          : fail('rest_unavailable', message || 'the Hermes session store is busy — retry', 503);
+      return fail(
+        'rest_unreachable',
+        message || `the endpoint answered HTTP ${res.status}`,
+        res.status,
+      );
+    }
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null; // 2xx with a non-JSON body reads as no data, not a failure
+    }
+    return { ok: true, status: res.status, data };
+  } catch (e) {
+    return fail('rest_unreachable', e?.message || String(e));
+  }
+}
+
+/** The profile a REST call is scoped to: the caller's pick wins, else the gateway's. */
+function restProfile(gateway, profile) {
+  const p = typeof profile === 'string' ? profile.trim() : '';
+  if (p) return p;
+  return typeof gateway.profile === 'string' && gateway.profile ? gateway.profile : null;
+}
+
+/** An integer clamped into [min,max]; junk (or null) falls back to def. */
+function clampInt(v, min, max, def) {
+  let n = v == null ? def : Math.trunc(Number(v));
+  if (!Number.isFinite(n)) n = def;
+  return Math.min(max, Math.max(min, n));
+}
+
+/** Session-scoped 404s are the panel's stale-row signal; the WS convention calls it not_found. */
+function sessionScoped(r) {
+  return !r.ok && r.error?.code === 'rest_not_found'
+    ? { ok: false, error: { ...r.error, code: 'not_found' } }
+    : r;
+}
+
+/**
+ * Browse the session store: GET /api/sessions. Rich rows carry preview, last_active, the
+ * token/cost totals and the profile tag — everything the sidebar needs, on both surfaces.
+ *
+ * Args:
+ *   gateway — a connected (or token-having) HermesGateway.
+ *   limit/offset/order/archived/profile — list options; unknown order/archived values are
+ *     rejected locally without a round-trip.
+ *   fetchImpl — injectable for tests.
+ *
+ * Returns: {ok:true, data:{sessions, total, limit, offset, storage}} or the typed failure.
+ */
+export async function listSessionsRest(
+  gateway,
+  { limit, offset, order, archived, profile } = {},
+  { fetchImpl } = {},
+) {
+  const ord = order == null || order === '' ? 'created' : String(order);
+  if (!SESSION_ORDERS.has(ord))
+    return {
+      ok: false,
+      error: {
+        code: 'bad_request',
+        message: `unknown order "${order}" (valid: ${[...SESSION_ORDERS].join(', ')})`,
+      },
+    };
+  const arch = archived == null || archived === '' ? 'exclude' : String(archived);
+  if (!SESSION_ARCHIVED.has(arch))
+    return {
+      ok: false,
+      error: {
+        code: 'bad_request',
+        message: `unknown archived "${archived}" (valid: ${[...SESSION_ARCHIVED].join(', ')})`,
+      },
+    };
+  const prof = restProfile(gateway, profile);
+  const r = await gatewayRest(gateway, '/api/sessions', {
+    query: {
+      limit: clampInt(limit, 0, 100, 20),
+      offset: clampInt(offset, 0, Number.MAX_SAFE_INTEGER, 0),
+      order: ord,
+      archived: arch,
+      profile: prof,
+    },
+    fetchImpl,
+  });
+  if (!r.ok) return r;
+  const data = r.data && typeof r.data === 'object' ? r.data : {};
+  return {
+    ok: true,
+    data: {
+      sessions: Array.isArray(data.sessions) ? data.sessions : [],
+      total: Number(data.total) || 0,
+      limit: Number(data.limit) || 0,
+      offset: Number(data.offset) || 0,
+      storage: data.storage && typeof data.storage === 'object' ? data.storage : {},
+    },
+  };
+}
+
+/**
+ * Full-text session search: GET /api/sessions/search (FTS5 + title + id lanes, deduped by
+ * compression lineage — the returned session_id is the lineage tip and is safe to open).
+ * An empty query short-circuits to no hits without touching the network.
+ *
+ * Returns: {ok:true, data:{results}} or the typed failure.
+ */
+export async function searchSessionsRest(gateway, { q, limit, profile } = {}, { fetchImpl } = {}) {
+  const query = q == null ? '' : String(q);
+  if (!query.trim()) return { ok: true, data: { results: [] } };
+  const prof = restProfile(gateway, profile);
+  const r = await gatewayRest(gateway, '/api/sessions/search', {
+    query: { q: query, limit: clampInt(limit, 1, 100, 20), profile: prof },
+    fetchImpl,
+  });
+  if (!r.ok) return r;
+  const data = r.data && typeof r.data === 'object' ? r.data : {};
+  return { ok: true, data: { results: Array.isArray(data.results) ? data.results : [] } };
+}
+
+/**
+ * One transcript page: GET /api/sessions/{id}/messages (ancestor-inclusive, display-projected).
+ * Omitted limit = the backend's latest page of 500; order must be oldest|latest when given.
+ *
+ * Returns: {ok:true, data:{session_id, profile, messages, pagination}} or the typed failure.
+ */
+export async function sessionMessagesRest(
+  gateway,
+  sessionId,
+  { limit, offset, order, profile } = {},
+  { fetchImpl } = {},
+) {
+  const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+  if (!sid)
+    return { ok: false, error: { code: 'bad_request', message: 'a session id is required' } };
+  const ord = order == null || order === '' ? null : String(order);
+  if (ord && !MESSAGE_ORDERS.has(ord))
+    return {
+      ok: false,
+      error: {
+        code: 'bad_request',
+        message: `unknown order "${order}" (valid: ${[...MESSAGE_ORDERS].join(', ')})`,
+      },
+    };
+  const lim =
+    limit == null || !Number.isFinite(Number(limit)) ? null : clampInt(limit, 0, 500, 500);
+  const prof = restProfile(gateway, profile);
+  const r = await gatewayRest(gateway, `/api/sessions/${encodeURIComponent(sid)}/messages`, {
+    query: {
+      limit: lim,
+      offset: offset == null ? null : clampInt(offset, 0, Number.MAX_SAFE_INTEGER, 0),
+      order: ord,
+      profile: prof,
+    },
+    fetchImpl,
+  });
+  if (!r.ok) return sessionScoped(r);
+  const data = r.data && typeof r.data === 'object' ? r.data : {};
+  return {
+    ok: true,
+    data: {
+      session_id: data.session_id ?? sid,
+      profile: data.profile ?? prof,
+      messages: Array.isArray(data.messages) ? data.messages : [],
+      pagination: data.pagination && typeof data.pagination === 'object' ? data.pagination : null,
+    },
+  };
+}
+
+/**
+ * The prompt-metadata jump list: GET /api/sessions/{id}/timeline (cursor-paged entries).
+ *
+ * Returns: {ok:true, data:{session_id, profile, entries, pagination}} or the typed failure.
+ */
+export async function sessionTimelineRest(
+  gateway,
+  sessionId,
+  { limit, afterRowId, profile } = {},
+  { fetchImpl } = {},
+) {
+  const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+  if (!sid)
+    return { ok: false, error: { code: 'bad_request', message: 'a session id is required' } };
+  const prof = restProfile(gateway, profile);
+  const r = await gatewayRest(gateway, `/api/sessions/${encodeURIComponent(sid)}/timeline`, {
+    query: {
+      limit: clampInt(limit, 1, 500, 500),
+      after_row_id: clampInt(afterRowId, 0, Number.MAX_SAFE_INTEGER, 0),
+      profile: prof,
+    },
+    fetchImpl,
+  });
+  if (!r.ok) return sessionScoped(r);
+  const data = r.data && typeof r.data === 'object' ? r.data : {};
+  return {
+    ok: true,
+    data: {
+      session_id: data.session_id ?? sid,
+      profile: data.profile ?? prof,
+      entries: Array.isArray(data.entries) ? data.entries : [],
+      pagination: data.pagination && typeof data.pagination === 'object' ? data.pagination : null,
+    },
+  };
+}
+
+/**
+ * The one stored session row: GET /api/sessions/{id} — the detail/meta source for session.open
+ * and the cold-session counter fallback for sessionUsage.
+ *
+ * Returns: {ok:true, data:<row object or null>} or the typed failure.
+ */
+export async function sessionDetailRest(gateway, sessionId, { profile } = {}, { fetchImpl } = {}) {
+  const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+  if (!sid)
+    return { ok: false, error: { code: 'bad_request', message: 'a session id is required' } };
+  const r = await gatewayRest(gateway, `/api/sessions/${encodeURIComponent(sid)}`, {
+    query: { profile: restProfile(gateway, profile) },
+    fetchImpl,
+  });
+  if (!r.ok) return sessionScoped(r);
+  return { ok: true, data: r.data && typeof r.data === 'object' ? r.data : null };
+}
+
+/**
+ * Store-wide counters: GET /api/sessions/stats.
+ *
+ * Returns: {ok:true, data:{total, active_store, archived, messages, by_source}} or the failure.
+ */
+export async function sessionStatsRest(gateway, { profile } = {}, { fetchImpl } = {}) {
+  const r = await gatewayRest(gateway, '/api/sessions/stats', {
+    query: { profile: restProfile(gateway, profile) },
+    fetchImpl,
+  });
+  if (!r.ok) return r;
+  const data = r.data && typeof r.data === 'object' ? r.data : {};
+  return {
+    ok: true,
+    data: {
+      total: Number(data.total) || 0,
+      active_store: Number(data.active_store) || 0,
+      archived: Number(data.archived) || 0,
+      messages: Number(data.messages) || 0,
+      by_source: data.by_source && typeof data.by_source === 'object' ? data.by_source : {},
+    },
+  };
+}
+
+/**
+ * Usage analytics over a window: GET /api/analytics/usage (daily / by_model / by_task / totals).
+ * `days` clamps into the backend's 1..365 window (default 30).
+ */
+export async function analyticsUsageRest(gateway, { days, profile } = {}, { fetchImpl } = {}) {
+  const r = await gatewayRest(gateway, '/api/analytics/usage', {
+    query: { days: clampInt(days, 1, 365, 30), profile: restProfile(gateway, profile) },
+    fetchImpl,
+  });
+  return r.ok ? { ok: true, data: r.data && typeof r.data === 'object' ? r.data : {} } : r;
+}
+
+/**
+ * Per-model analytics over a window: GET /api/analytics/models (cards + totals.distinct_models).
+ */
+export async function analyticsModelsRest(gateway, { days, profile } = {}, { fetchImpl } = {}) {
+  const r = await gatewayRest(gateway, '/api/analytics/models', {
+    query: { days: clampInt(days, 1, 365, 30), profile: restProfile(gateway, profile) },
+    fetchImpl,
+  });
+  return r.ok ? { ok: true, data: r.data && typeof r.data === 'object' ? r.data : {} } : r;
+}
+
+// ── Usage normalization ───────────────────────────────────────────────────────────────────────
+// Three dialects describe the same counters: the session.stats dict (long names, authority
+// surface), the Usage contract (short names, legacy RPC + usage events) and a REST session row
+// (stored cumulative counters + costs, for cold/agentless sessions). normalizeUsage folds all
+// three into the panel's single shape so it never has to know which surface answered:
+//   {tokens:{input,output,cacheRead?,total,calls}, context:{used?,max?,percent?,source?},
+//    cost?:{estimated?,actual?}, latency?:{avgS?,tps?}, planGauge?}
+// Absent figures are omitted, never fabricated as zeros (the Usage contract's own rule).
+
+const numOr = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+/** Extracts the raw figures from one dialect into a common field set. */
+function usageFigures(src, kind) {
+  const s = src && typeof src === 'object' ? src : {};
+  const f = {};
+  if (kind === 'stats') {
+    // session.stats long names (gateway/session_usage.py::usage_stats).
+    f.input = numOr(s.input_tokens) || numOr(s.prompt_tokens) || 0;
+    f.output = numOr(s.output_tokens) || numOr(s.completion_tokens) || 0;
+    f.cacheRead = numOr(s.cache_read_tokens);
+    f.total = numOr(s.total_tokens) || 0;
+    f.calls = numOr(s.api_calls) || 0;
+    const used = numOr(s.last_prompt_tokens) || 0;
+    const max = numOr(s.context_length) || 0;
+    if (used > 0 && max > 0) {
+      // Mirror tui_usage: clamped occupancy, computed percent, source defaulting.
+      f.used = Math.min(used, max);
+      f.max = max;
+      f.percent = Math.max(0, Math.min(100, Math.round((f.used / f.max) * 100)));
+      f.source = (typeof s.context_source === 'string' && s.context_source) || 'provider_usage';
+    }
+    f.avgS = numOr(s.avg_latency_s);
+    f.tps = numOr(s.tokens_per_s);
+    f.estimated = numOr(s.cost_usd);
+    f.actual = null;
+  } else if (kind === 'row') {
+    // A REST session row: stored counters; total derived when the row lacks it.
+    f.input = numOr(s.input_tokens);
+    f.output = numOr(s.output_tokens);
+    f.cacheRead = numOr(s.cache_read_tokens);
+    f.total = numOr(s.total_tokens);
+    if (f.total == null && f.input != null && f.output != null) f.total = f.input + f.output;
+    f.calls = numOr(s.api_call_count);
+    f.used = f.max = f.percent = null;
+    f.source = null;
+    f.avgS = numOr(s.avg_latency_s);
+    f.tps = numOr(s.avg_tps);
+    f.estimated = numOr(s.estimated_cost_usd);
+    f.actual = numOr(s.actual_cost_usd);
+  } else {
+    // Usage contract short names (legacy session.usage + session.usage/message.complete events).
+    f.input = numOr(s.input) || numOr(s.prompt) || 0;
+    f.output = numOr(s.output) || numOr(s.completion) || 0;
+    f.cacheRead = numOr(s.cache_read);
+    f.total = numOr(s.total) || 0;
+    f.calls = numOr(s.calls) || 0;
+    f.used = numOr(s.context_used);
+    f.max = numOr(s.context_max);
+    f.percent = numOr(s.context_percent);
+    f.source = typeof s.context_source === 'string' && s.context_source ? s.context_source : null;
+    f.avgS = numOr(s.avg_latency_s);
+    f.tps = numOr(s.avg_tps);
+    f.estimated = numOr(s.cost_usd);
+    f.actual = null;
+  }
+  return f;
+}
+
+/** Folds one dialect's figures into the panel's normalized usage object. */
+function normalizeUsage(src, kind) {
+  const f = usageFigures(src, kind);
+  const tokens = {
+    input: f.input ?? 0,
+    output: f.output ?? 0,
+    total: f.total ?? 0,
+    calls: f.calls ?? 0,
+  };
+  if (f.cacheRead != null) tokens.cacheRead = f.cacheRead;
+  const context = {};
+  if (f.used != null) context.used = f.used;
+  if (f.max != null) context.max = f.max;
+  if (f.percent != null) context.percent = f.percent;
+  if (f.source) context.source = f.source;
+  const out = { tokens, context };
+  const cost = {};
+  if (f.estimated != null) cost.estimated = f.estimated;
+  if (f.actual != null) cost.actual = f.actual;
+  if (Object.keys(cost).length) out.cost = cost;
+  const latency = {};
+  if (f.avgS != null) latency.avgS = f.avgS;
+  if (f.tps != null) latency.tps = f.tps;
+  if (Object.keys(latency).length) out.latency = latency;
+  const gauge =
+    src && typeof src === 'object' && src.plan_gauge && typeof src.plan_gauge === 'object'
+      ? src.plan_gauge
+      : null;
+  if (gauge) out.planGauge = gauge;
+  return out;
+}
+
+/** True when a live read answered with nothing but zeros — the session never ran a turn here. */
+function isColdUsage(src, kind) {
+  const f = usageFigures(src, kind);
+  return !(f.input || f.output || f.cacheRead || f.total || f.calls);
+}
+
+/**
+ * One session's usage, normalized — surface-aware, with a stored-row fallback.
+ *
+ * Authority connections read session.stats (which resolves the listed id itself); legacy ones
+ * resume (omit_messages) and read session.usage with the runtime id. A cold/agentless session
+ * (zeros) — or a surface that refuses the RPC, e.g. -32601 — falls back to the REST detail
+ * row's cumulative counters and costs. Never throws.
+ *
+ * Args:
+ *   gateway — a connected HermesGateway.
+ *   sessionId — the listed/stored session id.
+ *   profile/fetchImpl — injectables.
+ *
+ * Returns: {ok:true, usage:<normalized>} or {ok:false, error:{code,message}} (not_found when
+ * the session is gone everywhere).
+ */
+export async function sessionUsage(gateway, sessionId, { profile } = {}, { fetchImpl } = {}) {
+  const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+  if (!sid)
+    return { ok: false, error: { code: 'bad_request', message: 'a session id is required' } };
+  const prof = restProfile(gateway, profile);
+  const rpcProfile = prof ? { profile: prof } : {};
+  let primary = null; // {src, kind} when a live read answered
+  if (gateway.sessionAuthority) {
+    const stats = await gateway
+      .send('session.stats', { session_id: sid, ...rpcProfile })
+      .catch(() => null);
+    if (stats && typeof stats === 'object') primary = { src: stats, kind: 'stats' };
+  } else {
+    let runtimeId = sid;
+    try {
+      const resumed = await gateway.send('session.resume', {
+        session_id: sid,
+        omit_messages: true,
+        ...rpcProfile,
+      });
+      runtimeId = resumed?.session_id || sid;
+    } catch {
+      runtimeId = null; // stale/deleted or refused — fall through to the stored row
+    }
+    if (runtimeId) {
+      const usage = await gateway
+        .send('session.usage', { session_id: runtimeId, ...rpcProfile })
+        .catch(() => null);
+      if (usage && typeof usage === 'object') primary = { src: usage, kind: 'usage' };
+    }
+  }
+  if (primary && !isColdUsage(primary.src, primary.kind))
+    return { ok: true, usage: normalizeUsage(primary.src, primary.kind) };
+  // Cold/agentless or refused: the stored row carries the cumulative counters.
+  const row = await sessionDetailRest(gateway, sid, { profile: prof }, { fetchImpl });
+  if (row.ok) {
+    const data = row.data && typeof row.data === 'object' ? row.data : null;
+    if (data) return { ok: true, usage: normalizeUsage(data, 'row') };
+    return {
+      ok: true,
+      usage: primary ? normalizeUsage(primary.src, primary.kind) : normalizeUsage(null, 'row'),
+    };
+  }
+  // The row could not be read: a live answer still stands, else surface the typed row error.
+  if (primary) return { ok: true, usage: normalizeUsage(primary.src, primary.kind) };
+  return sessionScoped(row);
+}
+
+/**
+ * Best-effort live status for an opened thread: resume (which also reports running/todo_state),
+ * then session.stats on the authority surface and the process/subagent lists the separate
+ * session.activity call used to fetch. Any resume failure degrades the whole block to null —
+ * the thread still opens from REST; there is just no live status.
+ */
+async function sessionLive(gateway, sessionId, { profile } = {}) {
+  const prof = typeof profile === 'string' && profile ? profile : null;
+  const rpcProfile = prof ? { profile: prof } : {};
+  let reply;
+  try {
+    reply = await gateway.send('session.resume', {
+      session_id: sessionId,
+      omit_messages: true,
+      ...rpcProfile,
+    });
+  } catch {
+    return null;
+  }
+  const runtimeId = reply?.session_id || sessionId;
+  const live = { running: Boolean(reply?.running), todoState: reply?.todo_state ?? null };
+  if (gateway.sessionAuthority) {
+    const stats = await gateway
+      .send('session.stats', { session_id: runtimeId, ...rpcProfile })
+      .catch(() => null);
+    if (stats && typeof stats === 'object') live.usage = normalizeUsage(stats, 'stats');
+  }
+  const [procs, subs] = await Promise.all([
+    gateway.send('process.list', { session_id: runtimeId, ...rpcProfile }).catch(() => null),
+    gateway.send('subagent.list', { session_id: runtimeId, ...rpcProfile }).catch(() => null),
+  ]);
+  live.processes = (procs && procs.processes) || [];
+  live.subagents = (subs && subs.subagents) || [];
+  return live;
+}
+
+/**
+ * Open a stored thread in one round-trip: the REST detail row (meta), the latest transcript
+ * page, and best-effort live status. Replaces the old open-thread CLI export plus a separate
+ * session.activity call. A 404 on the row is the stale-session signal (not_found).
+ *
+ * Returns: {ok:true, data:{sessionId, meta, messages, pagination, live}} or the typed failure.
+ */
+export async function gatewaySessionOpen(
+  gateway,
+  { sessionId, profile, limit } = {},
+  { fetchImpl } = {},
+) {
+  const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+  if (!sid)
+    return { ok: false, error: { code: 'bad_request', message: 'a session id is required' } };
+  const prof = restProfile(gateway, profile);
+  const [meta, msgs] = await Promise.all([
+    sessionDetailRest(gateway, sid, { profile: prof }, { fetchImpl }),
+    sessionMessagesRest(gateway, sid, { limit, order: 'latest', profile: prof }, { fetchImpl }),
+  ]);
+  if (!meta.ok) return sessionScoped(meta);
+  if (!msgs.ok) return sessionScoped(msgs);
+  const live = await sessionLive(gateway, sid, { profile: prof });
+  return {
+    ok: true,
+    data: {
+      sessionId: sid,
+      meta: meta.data,
+      messages: msgs.data.messages,
+      pagination: msgs.data.pagination,
+      live,
+    },
+  };
+}
+
+/**
+ * A transcript page over REST (no resume needed — works for dead sessions), plus an optional
+ * timeline jump-list page. Order defaults to 'latest' (the canonical open-transcript call);
+ * a failed timeline degrades to no jump list rather than failing the transcript.
+ *
+ * Returns: {ok:true, data:{sessionId, profile, messages, pagination, timeline?}} or the failure.
+ */
+export async function gatewaySessionTranscript(
+  gateway,
+  { sessionId, limit, offset, order, profile, timeline, timelineLimit, afterRowId } = {},
+  { fetchImpl } = {},
+) {
+  const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+  if (!sid)
+    return { ok: false, error: { code: 'bad_request', message: 'a session id is required' } };
+  const prof = restProfile(gateway, profile);
+  const msgs = await sessionMessagesRest(
+    gateway,
+    sid,
+    { limit, offset, order: order ?? 'latest', profile: prof },
+    { fetchImpl },
+  );
+  if (!msgs.ok) return sessionScoped(msgs);
+  const data = {
+    sessionId: sid,
+    profile: msgs.data.profile ?? prof,
+    messages: msgs.data.messages,
+    pagination: msgs.data.pagination,
+  };
+  if (timeline) {
+    const tl = await sessionTimelineRest(
+      gateway,
+      sid,
+      { limit: timelineLimit, afterRowId, profile: prof },
+      { fetchImpl },
+    );
+    if (tl.ok) data.timeline = { entries: tl.data.entries, pagination: tl.data.pagination };
+  }
+  return { ok: true, data };
+}
+
+/** A message's content as text: a plain string, or an array of parts whose .text is shown. */
+function contentText(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content))
+    return content.map((part) => (typeof part === 'string' ? part : (part?.text ?? ''))).join('');
+  return '';
+}
+
+/**
+ * Export one session. REST first (GET /api/sessions/{id}/export streams {…row, messages}); when
+ * the served store cannot answer (404), the token is refused, or the server is unreachable, the
+ * CLI's exportSessionAnywhere takes over — it scans every profile store, covering an id that
+ * lives in another profile. Both paths normalize to the CLI's parseExport shape
+ * ({session, messages:[{role,text,at}]}) so the panel renders one contract.
+ *
+ * Returns: {ok:true, data:{session, messages}} or the typed failure.
+ */
+export async function gatewaySessionExport(
+  gateway,
+  { sessionId, profile } = {},
+  { fetchImpl, env, runImpl } = {},
+) {
+  const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+  if (!sid)
+    return { ok: false, error: { code: 'bad_request', message: 'a session id is required' } };
+  const prof = restProfile(gateway, profile);
+  const r = await gatewayRest(gateway, `/api/sessions/${encodeURIComponent(sid)}/export`, {
+    query: { profile: prof },
+    fetchImpl,
+  });
+  if (r.ok && r.data && typeof r.data === 'object') {
+    const row = r.data;
+    const messages = Array.isArray(row.messages) ? row.messages : [];
+    return {
+      ok: true,
+      data: {
+        session: {
+          id: row.id ?? null,
+          title: row.title ?? null,
+          model: row.model ?? null,
+          source: row.source ?? null,
+          profile: row.profile ?? row.profile_name ?? prof,
+          startedAt: row.started_at ?? null,
+          lastActiveAt: row.last_activity_at ?? null,
+          messageCount: row.message_count ?? null,
+          toolCallCount: row.tool_call_count ?? null,
+          inputTokens: row.input_tokens ?? null,
+          outputTokens: row.output_tokens ?? null,
+          estimatedCostUsd: row.estimated_cost_usd ?? null,
+        },
+        messages: messages.map((msg) => ({
+          role: msg?.role ?? null,
+          text: contentText(msg?.content),
+          at: msg?.timestamp ?? null,
+        })),
+      },
+    };
+  }
+  const restFailed = !r.ok
+    ? r.error
+    : { code: 'rest_unreachable', message: 'the export endpoint answered an unexpected body' };
+  // A corrupt/busy store is a typed state worth surfacing as-is; anything else falls back to CLI.
+  if (restFailed.code === 'rest_corrupt' || restFailed.code === 'rest_unavailable') return r;
+  try {
+    const cli = await exportSessionAnywhere(sid, {
+      profile: prof ?? undefined,
+      env,
+      run: runImpl,
+    });
+    return { ok: true, data: { session: cli.session ?? null, messages: cli.messages ?? [] } };
+  } catch (e) {
+    return {
+      ok: false,
+      error: { code: e?.code || 'hermes_failed', message: e?.message || String(e) },
+    };
+  }
+}
+
+/**
+ * The usage card's data: REST /api/analytics/usage + /api/analytics/models in one shot.
+ * Either body failing fails the whole composite with its typed error.
+ *
+ * Returns: {ok:true, data:{usage, models, days}} or the typed failure.
+ */
+export async function gatewayUsageOverview(gateway, { days, profile } = {}, { fetchImpl } = {}) {
+  const prof = restProfile(gateway, profile);
+  const d = clampInt(days, 1, 365, 30);
+  const [usage, models] = await Promise.all([
+    analyticsUsageRest(gateway, { days: d, profile: prof }, { fetchImpl }),
+    analyticsModelsRest(gateway, { days: d, profile: prof }, { fetchImpl }),
+  ]);
+  if (!usage.ok) return usage;
+  if (!models.ok) return models;
+  return { ok: true, data: { usage: usage.data, models: models.data, days: d } };
 }

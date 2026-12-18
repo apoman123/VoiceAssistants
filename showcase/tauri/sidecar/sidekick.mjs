@@ -201,6 +201,13 @@ import {
   stopHermesServer,
   gatewaySessionActivity,
   gatewayLogs,
+  listSessionsRest,
+  searchSessionsRest,
+  gatewaySessionTranscript,
+  gatewaySessionOpen,
+  gatewaySessionExport,
+  sessionUsage,
+  gatewayUsageOverview,
 } from './hermes-gateway.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
 import { handoffNote } from './quote.mjs';
@@ -867,6 +874,24 @@ async function connectHermesGateway(baseUrl) {
 }
 
 /**
+ * Shapes a sessions/usage composite answer into the panel's gatewayRpc envelope — the same
+ * shape the logs branch uses: the echo round-trips, `method` names the composite, and the
+ * typed result (or the typed error, which never throws) rides along.
+ */
+function gatewayRpcReply(m, r, result) {
+  return {
+    type: 'panel',
+    msg: {
+      kind: 'agents',
+      view: 'gatewayRpc',
+      echo: m.echo ?? null,
+      method: m.method,
+      ...(r.ok ? { result } : { error: r.error }),
+    },
+  };
+}
+
+/**
  * Handles a panel gateway request: answer a pending server request (clarify/approval) with
  * `respond`, or run an RPC and return its result to the panel.
  */
@@ -915,6 +940,42 @@ async function handleHermesGateway(m) {
         result: activity,
       },
     };
+  }
+  // Sessions browse/search + transcript/open/export + usage: REST-first composites over the
+  // backend's /api/sessions* and /api/analytics/* routes (same origin, token-authed, served on
+  // both gateway surfaces). Each helper never throws, so its typed result/error rides back in
+  // the gatewayRpc envelope; the not-connected guard above still gates them.
+  if (m.method === 'sessions.list') {
+    const r = await listSessionsRest(hermesGateway, m.params ?? {});
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'sessions.search') {
+    const r = await searchSessionsRest(hermesGateway, m.params ?? {});
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'session.transcript') {
+    const r = await gatewaySessionTranscript(hermesGateway, m.params ?? {});
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'session.open') {
+    const r = await gatewaySessionOpen(hermesGateway, m.params ?? {});
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'session.export') {
+    const r = await gatewaySessionExport(hermesGateway, m.params ?? {}, { env: process.env });
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'session.usage') {
+    // The panel names the id session_id (the WS convention); accept sessionId too.
+    const p = m.params ?? {};
+    const r = await sessionUsage(hermesGateway, p.session_id ?? p.sessionId, {
+      profile: p.profile,
+    });
+    return gatewayRpcReply(m, r, r.ok ? r.usage : null);
+  }
+  if (m.method === 'usage.overview') {
+    const r = await gatewayUsageOverview(hermesGateway, m.params ?? {});
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
   }
   const result = await hermesGateway.send(String(m.method ?? ''), m.params ?? {});
   return {

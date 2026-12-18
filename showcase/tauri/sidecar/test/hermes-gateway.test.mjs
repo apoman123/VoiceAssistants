@@ -7,6 +7,20 @@ import {
   HermesGateway,
   gatewayChatTurn,
   gatewayLogs,
+  gatewayRest,
+  listSessionsRest,
+  searchSessionsRest,
+  sessionMessagesRest,
+  sessionTimelineRest,
+  sessionStatsRest,
+  sessionDetailRest,
+  analyticsUsageRest,
+  analyticsModelsRest,
+  sessionUsage,
+  gatewaySessionOpen,
+  gatewaySessionTranscript,
+  gatewaySessionExport,
+  gatewayUsageOverview,
   gatewaySessionActivity,
   ensureHermesServer,
   stopHermesServer,
@@ -15,6 +29,7 @@ import {
   hermesServeUrl,
   HERMES_SERVE_DEFAULT_PORT,
 } from '../hermes-gateway.mjs';
+import { HermesCliError } from '../hermes.mjs';
 
 const waitUntil = async (fn, ms = 2000) => {
   const t0 = Date.now();
@@ -613,6 +628,957 @@ const logsGateway = (o = {}) => {
   const badComp = await gatewayLogs(gw, { component: 'nope' }, { fetchImpl: never });
   assert.equal(badComp.error.code, 'bad_request');
   assert.equal(never.calls.length, 0, 'whitelist rejections never hit the network');
+}
+
+// ── gatewayRest: the shared session-store REST core ──────────────────────────────────────────
+// A route-matching fetch stand-in: the first route whose pathname prefix matches answers; a
+// route's value is {status, body}, an Error (the fetch itself throws), or a function of the URL.
+const routeFetch = (routes) => {
+  const calls = [];
+  const fn = async (url, init) => {
+    calls.push({ url: String(url), init });
+    const u = new URL(String(url));
+    for (const [prefix, r] of routes) {
+      if (!u.pathname.startsWith(prefix)) continue;
+      const resp = typeof r === 'function' ? r(u) : r;
+      if (resp instanceof Error) throw resp;
+      return {
+        ok: resp.status >= 200 && resp.status < 300,
+        status: resp.status,
+        json: async () => resp.body,
+        text: async () => (typeof resp.body === 'string' ? resp.body : JSON.stringify(resp.body)),
+      };
+    }
+    return { ok: false, status: 404, json: async () => ({}), text: async () => '{}' };
+  };
+  fn.calls = calls;
+  return fn;
+};
+
+// A gateway stand-in for the WS-side composites: records send() calls and answers them from a
+// script; the REST row reads ride the injected fetchImpl like every other composite.
+class RpcGateway {
+  constructor({ results = {}, errors = {}, authority = false, profile = null } = {}) {
+    this.sends = [];
+    this.results = results;
+    this.errors = errors;
+    this.sessionAuthority = authority;
+    this.profile = profile;
+    this.baseUrl = 'http://127.0.0.1:9120';
+    this.token = 'tok-rpc';
+    this.fetchToken = async () => 'tok-rpc';
+  }
+  send(method, params) {
+    this.sends.push({ method, params });
+    if (method in this.errors) return Promise.reject(this.errors[method]);
+    return Promise.resolve(this.results[method]);
+  }
+}
+
+{
+  // URL + query + headers: the baseUrl anchors the request, null/'' query values are dropped,
+  // the cached token rides the header, and the call is time-boxed.
+  const gw = logsGateway({ profile: 'edith' });
+  gw.token = 'tok-rest';
+  const f = routeFetch([['/api/sessions', { status: 200, body: { sessions: [], total: 0 } }]]);
+  const r = await gatewayRest(gw, '/api/sessions', {
+    query: {
+      limit: 20,
+      offset: null,
+      order: 'created',
+      archived: 'exclude',
+      profile: 'edith',
+      blank: '',
+    },
+    fetchImpl: f,
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.data, { sessions: [], total: 0 });
+  assert.equal(
+    f.calls[0].url,
+    'http://127.0.0.1:9120/api/sessions?limit=20&order=created&archived=exclude&profile=edith',
+  );
+  assert.equal(f.calls[0].init.headers['X-Hermes-Session-Token'], 'tok-rest');
+  assert.ok(f.calls[0].init.signal instanceof AbortSignal, 'the request carries a timeout signal');
+  assert.equal(gw.htmlReads(), 0, 'a cached token is never re-read');
+}
+{
+  // 401: the token is re-read once and the call retried; a second 401 is rest_unauthorized.
+  const gw = logsGateway({ tokenCached: 'stale' });
+  const f = logsFetch([
+    { status: 401, body: { detail: 'expired' } },
+    { status: 200, body: { ok: 1 } },
+  ]);
+  const r = await gatewayRest(gw, '/api/sessions', { fetchImpl: f });
+  assert.equal(r.ok, true);
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.calls[1].init.headers['X-Hermes-Session-Token'], 'tok-html');
+  assert.equal(gw.token, 'tok-html', 'the rotated token is cached');
+  assert.equal(gw.htmlReads(), 1);
+
+  const gw2 = logsGateway({ tokenCached: 'stale' });
+  const f2 = logsFetch([{ status: 401, body: { detail: 'expired' } }]);
+  const r2 = await gatewayRest(gw2, '/api/sessions', { fetchImpl: f2 });
+  assert.equal(r2.ok, false);
+  assert.equal(r2.error.code, 'rest_unauthorized');
+  assert.equal(r2.error.status, 401);
+  assert.equal(f2.calls.length, 2, 'the retry happens exactly once');
+}
+{
+  // Typed failures: 404 keeps the backend detail, 400/422 are bad_request, a state_db_* 503 is
+  // rest_corrupt, any other 503 is rest_unavailable, and a throwing fetch is rest_unreachable.
+  const gw = logsGateway({ tokenCached: 't' });
+  const nf = logsFetch([{ status: 404, body: { detail: 'Session not found' } }]);
+  const r = await gatewayRest(gw, '/api/sessions/ghost', { fetchImpl: nf });
+  assert.equal(r.error.code, 'rest_not_found');
+  assert.equal(r.error.message, 'Session not found');
+  assert.equal(r.error.status, 404);
+
+  const bad = logsFetch([{ status: 400, body: { detail: 'invalid order' } }]);
+  const r400 = await gatewayRest(gw, '/api/sessions', { fetchImpl: bad });
+  assert.equal(r400.error.code, 'bad_request');
+  assert.equal(r400.error.message, 'invalid order');
+
+  const bad422 = logsFetch([{ status: 422, body: { detail: { message: 'field required' } } }]);
+  const r422 = await gatewayRest(gw, '/api/sessions', { fetchImpl: bad422 });
+  assert.equal(r422.error.code, 'bad_request');
+  assert.equal(r422.error.message, 'field required');
+
+  const corrupt = logsFetch([
+    {
+      status: 503,
+      body: { detail: { error: 'state_db_corrupt', message: 'state.db is unreadable' } },
+    },
+  ]);
+  const rc = await gatewayRest(gw, '/api/sessions', { fetchImpl: corrupt });
+  assert.equal(rc.error.code, 'rest_corrupt');
+  assert.match(rc.error.message, /unreadable/);
+
+  const busy = logsFetch([{ status: 503, body: { detail: 'Session store is busy' } }]);
+  const rb = await gatewayRest(gw, '/api/sessions', { fetchImpl: busy });
+  assert.equal(rb.error.code, 'rest_unavailable');
+
+  const oops = logsFetch([{ status: 500, body: { detail: 'internal' } }]);
+  const r5 = await gatewayRest(gw, '/api/sessions', { fetchImpl: oops });
+  assert.equal(r5.error.code, 'rest_unreachable');
+  assert.equal(r5.error.status, 500);
+
+  const boom = logsFetch([new Error('ECONNREFUSED')]);
+  const rn = await gatewayRest(gw, '/api/sessions', { fetchImpl: boom });
+  assert.equal(rn.error.code, 'rest_unreachable');
+  assert.match(rn.error.message, /ECONNREFUSED/);
+}
+{
+  // A 2xx with a non-JSON body reads as no data, not a failure.
+  const gw = logsGateway({ tokenCached: 't' });
+  const f = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => {
+      throw new Error('not json');
+    },
+    text: async () => 'raw',
+  });
+  const r = await gatewayRest(gw, '/api/sessions', { fetchImpl: f });
+  assert.equal(r.ok, true);
+  assert.equal(r.data, null);
+}
+
+// ── listSessionsRest / searchSessionsRest ──────────────────────────────────────────────────────
+{
+  // Defaults + clamping + the profile pick: limit clamps into 0..100, offset floors at 0, and
+  // the caller's profile wins over the gateway's.
+  const gw = logsGateway({ profile: 'edith' });
+  gw.token = 't';
+  const f = routeFetch([
+    [
+      '/api/sessions',
+      {
+        status: 200,
+        body: { sessions: [{ id: 's1' }], total: 1, limit: 100, offset: 0, storage: { db: '/x' } },
+      },
+    ],
+  ]);
+  const r = await listSessionsRest(
+    gw,
+    { limit: 999, offset: -5, profile: 'joseph' },
+    { fetchImpl: f },
+  );
+  assert.equal(r.ok, true);
+  assert.equal(
+    f.calls[0].url,
+    'http://127.0.0.1:9120/api/sessions?limit=100&offset=0&order=created&archived=exclude&profile=joseph',
+  );
+  assert.deepEqual(r.data.sessions, [{ id: 's1' }]);
+  assert.equal(r.data.total, 1);
+  assert.deepEqual(r.data.storage, { db: '/x' });
+}
+{
+  // Junk numbers fall back to the defaults; no profile on the gateway -> no profile param;
+  // a body without the keys normalizes to empties.
+  const gw = logsGateway();
+  gw.token = 't';
+  const f = routeFetch([['/api/sessions', { status: 200, body: {} }]]);
+  const r = await listSessionsRest(
+    gw,
+    { limit: 'abc', offset: null, order: '', archived: '' },
+    { fetchImpl: f },
+  );
+  assert.equal(r.ok, true);
+  assert.equal(
+    f.calls[0].url,
+    'http://127.0.0.1:9120/api/sessions?limit=20&offset=0&order=created&archived=exclude',
+  );
+  assert.deepEqual(r.data, { sessions: [], total: 0, limit: 0, offset: 0, storage: {} });
+}
+{
+  // Unknown enums are rejected locally, with no round-trip at all.
+  const gw = logsGateway({ tokenCached: 't' });
+  const f = routeFetch([['/api/sessions', { status: 200, body: {} }]]);
+  const bad = await listSessionsRest(gw, { order: 'sideways' }, { fetchImpl: f });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.error.code, 'bad_request');
+  assert.match(bad.error.message, /created, recent/);
+  const badArch = await listSessionsRest(gw, { archived: 'sometimes' }, { fetchImpl: f });
+  assert.equal(badArch.error.code, 'bad_request');
+  assert.match(badArch.error.message, /exclude, only, include/);
+  assert.equal(f.calls.length, 0, 'whitelist rejections never hit the network');
+}
+{
+  // Search: q rides the query, limit clamps into 1..100; an empty/blank q never hits the wire.
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  const f = routeFetch([
+    ['/api/sessions/search', { status: 200, body: { results: [{ session_id: 's1' }] } }],
+  ]);
+  const r = await searchSessionsRest(gw, { q: 'deploy', limit: 500 }, { fetchImpl: f });
+  assert.equal(r.ok, true);
+  assert.equal(
+    f.calls[0].url,
+    'http://127.0.0.1:9120/api/sessions/search?q=deploy&limit=100&profile=edith',
+  );
+  assert.deepEqual(r.data.results, [{ session_id: 's1' }]);
+  const empty = await searchSessionsRest(gw, { q: '   ' }, { fetchImpl: f });
+  assert.deepEqual(empty, { ok: true, data: { results: [] } });
+  const missing = await searchSessionsRest(gw, {}, { fetchImpl: f });
+  assert.deepEqual(missing.data, { results: [] });
+  assert.equal(f.calls.length, 1, 'the empty queries made no extra request');
+}
+
+// ── sessionMessagesRest / sessionTimelineRest ───────────────────────────────────────────────────
+{
+  // The id is URL-encoded and the limit clamps to the server cap; order passes through.
+  const gw = logsGateway({ tokenCached: 't' });
+  const f = routeFetch([
+    [
+      '/api/sessions/',
+      {
+        status: 200,
+        body: {
+          session_id: 'a b',
+          messages: [{ role: 'user', content: 'hi' }],
+          pagination: { limit: 500, offset: 0, order: 'oldest', returned: 1 },
+        },
+      },
+    ],
+  ]);
+  const r = await sessionMessagesRest(
+    gw,
+    'a b',
+    { limit: 9999, order: 'oldest' },
+    { fetchImpl: f },
+  );
+  assert.equal(r.ok, true);
+  assert.equal(
+    f.calls[0].url,
+    'http://127.0.0.1:9120/api/sessions/a%20b/messages?limit=500&order=oldest',
+  );
+  assert.equal(r.data.session_id, 'a b');
+  assert.deepEqual(r.data.messages, [{ role: 'user', content: 'hi' }]);
+  assert.equal(r.data.pagination.order, 'oldest');
+}
+{
+  // An omitted limit leaves the param out entirely (the backend's latest page applies); a
+  // missing id or unknown order is a local bad_request; a 404 is the stale-row signal.
+  const gw = logsGateway({ tokenCached: 't' });
+  const f = routeFetch([['/api/sessions/', { status: 200, body: { messages: [] } }]]);
+  await sessionMessagesRest(gw, 's1', {}, { fetchImpl: f });
+  assert.equal(f.calls[0].url, 'http://127.0.0.1:9120/api/sessions/s1/messages');
+  const noId = await sessionMessagesRest(gw, '  ', {}, { fetchImpl: f });
+  assert.equal(noId.error.code, 'bad_request');
+  const badOrd = await sessionMessagesRest(gw, 's1', { order: 'middle' }, { fetchImpl: f });
+  assert.equal(badOrd.error.code, 'bad_request');
+  assert.match(badOrd.error.message, /oldest, latest/);
+  assert.equal(f.calls.length, 1, 'the rejections made no extra request');
+  const f404 = routeFetch([
+    ['/api/sessions/', { status: 404, body: { detail: 'Session not found' } }],
+  ]);
+  const nf = await sessionMessagesRest(gw, 'ghost', {}, { fetchImpl: f404 });
+  assert.equal(nf.error.code, 'not_found');
+}
+{
+  // Timeline: limit/after_row_id clamp into the backend window; junk falls back to defaults.
+  const gw = logsGateway({ tokenCached: 't' });
+  const f = routeFetch([
+    [
+      '/api/sessions/',
+      { status: 200, body: { entries: [{ row_id: 3 }], pagination: { limit: 200 } } },
+    ],
+  ]);
+  const r = await sessionTimelineRest(gw, 's1', { limit: 200, afterRowId: 7 }, { fetchImpl: f });
+  assert.equal(r.ok, true);
+  assert.equal(
+    f.calls[0].url,
+    'http://127.0.0.1:9120/api/sessions/s1/timeline?limit=200&after_row_id=7',
+  );
+  assert.deepEqual(r.data.entries, [{ row_id: 3 }]);
+  const f2 = routeFetch([['/api/sessions/', { status: 200, body: { entries: [] } }]]);
+  await sessionTimelineRest(gw, 's1', { limit: 'abc', afterRowId: -3 }, { fetchImpl: f2 });
+  assert.equal(
+    f2.calls[0].url,
+    'http://127.0.0.1:9120/api/sessions/s1/timeline?limit=500&after_row_id=0',
+  );
+  const noId = await sessionTimelineRest(gw, '', {}, { fetchImpl: f2 });
+  assert.equal(noId.error.code, 'bad_request');
+}
+
+// ── sessionDetailRest / sessionStatsRest / analytics ────────────────────────────────────────────
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  const f = routeFetch([
+    [
+      '/api/sessions/stats',
+      {
+        status: 200,
+        body: { total: '3', active_store: 2, archived: 0, messages: 10, by_source: { local: 3 } },
+      },
+    ],
+    ['/api/sessions/', { status: 200, body: { id: 's1', title: 'T' } }],
+    ['/api/analytics/usage', { status: 200, body: { daily: [] } }],
+    ['/api/analytics/models', { status: 200, body: { models: [] } }],
+  ]);
+  const st = await sessionStatsRest(gw, {}, { fetchImpl: f });
+  assert.equal(st.ok, true);
+  assert.deepEqual(st.data, {
+    total: 3,
+    active_store: 2,
+    archived: 0,
+    messages: 10,
+    by_source: { local: 3 },
+  });
+  const d = await sessionDetailRest(gw, 's1', {}, { fetchImpl: f });
+  assert.equal(d.ok, true);
+  assert.equal(d.data.title, 'T');
+  assert.equal(f.calls[1].url, 'http://127.0.0.1:9120/api/sessions/s1?profile=edith');
+  const noId = await sessionDetailRest(gw, '', {}, { fetchImpl: f });
+  assert.equal(noId.error.code, 'bad_request');
+  const f404 = routeFetch([
+    ['/api/sessions/', { status: 404, body: { detail: 'Session not found' } }],
+  ]);
+  const d404 = await sessionDetailRest(gw, 'ghost', {}, { fetchImpl: f404 });
+  assert.equal(d404.error.code, 'not_found');
+  // days clamps into the backend's 1..365 window; junk falls back to 30.
+  const au = await analyticsUsageRest(gw, { days: 9999 }, { fetchImpl: f });
+  assert.ok(au.ok);
+  assert.ok(f.calls.some((c) => c.url.includes('/api/analytics/usage?days=365&profile=edith')));
+  const am = await analyticsModelsRest(gw, { days: 'abc' }, { fetchImpl: f });
+  assert.ok(am.ok);
+  assert.ok(f.calls.some((c) => c.url.includes('/api/analytics/models?days=30&profile=edith')));
+}
+
+// ── sessionUsage: one normalized shape across every surface ─────────────────────────────────────
+{
+  // Authority surface: session.stats resolves the listed id itself — no resume happens — and
+  // the long names fold into the normalized shape.
+  const gw = new RpcGateway({
+    authority: true,
+    results: {
+      'session.stats': {
+        input_tokens: 100,
+        output_tokens: 50,
+        cache_read_tokens: 10,
+        total_tokens: 150,
+        api_calls: 3,
+        last_prompt_tokens: 800,
+        context_length: 2000,
+        context_source: 'provider_usage',
+        avg_latency_s: 1.2,
+        tokens_per_s: 30,
+        cost_usd: 0.05,
+        plan_gauge: { id: 'day', label: 'D' },
+      },
+    },
+  });
+  const f = routeFetch([['/api/sessions/', { status: 200, body: { input_tokens: 1 } }]]);
+  const r = await sessionUsage(gw, 'listed-1', {}, { fetchImpl: f });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.usage.tokens, { input: 100, output: 50, total: 150, calls: 3, cacheRead: 10 });
+  assert.deepEqual(r.usage.context, {
+    used: 800,
+    max: 2000,
+    percent: 40,
+    source: 'provider_usage',
+  });
+  assert.deepEqual(r.usage.latency, { avgS: 1.2, tps: 30 });
+  assert.deepEqual(r.usage.cost, { estimated: 0.05 });
+  assert.deepEqual(r.usage.planGauge, { id: 'day', label: 'D' });
+  assert.deepEqual(
+    gw.sends.map((s) => s.method),
+    ['session.stats'],
+    'the authority surface never resumes',
+  );
+  assert.equal(gw.sends[0].params.session_id, 'listed-1');
+  assert.equal(f.calls.length, 0, 'a warm stats answer never touches the REST row');
+}
+{
+  // Legacy surface: resume (omit_messages) translates the listed id, session.usage reads the
+  // runtime id — and the Usage short names fold to the SAME shape as the authority path.
+  const statsSrc = {
+    input_tokens: 100,
+    output_tokens: 50,
+    cache_read_tokens: 10,
+    total_tokens: 150,
+    api_calls: 3,
+    last_prompt_tokens: 800,
+    context_length: 2000,
+    context_source: 'provider_usage',
+    avg_latency_s: 1.2,
+    tokens_per_s: 30,
+    cost_usd: 0.05,
+    plan_gauge: { id: 'day', label: 'D' },
+  };
+  const usageSrc = {
+    input: 100,
+    output: 50,
+    cache_read: 10,
+    total: 150,
+    calls: 3,
+    context_used: 800,
+    context_max: 2000,
+    context_percent: 40,
+    context_source: 'provider_usage',
+    avg_latency_s: 1.2,
+    avg_tps: 30,
+    cost_usd: 0.05,
+    plan_gauge: { id: 'day', label: 'D' },
+  };
+  const auth = new RpcGateway({ authority: true, results: { 'session.stats': statsSrc } });
+  const fromStats = await sessionUsage(auth, 'listed-1');
+  const leg = new RpcGateway({
+    results: { 'session.resume': { session_id: 'rt-1' }, 'session.usage': usageSrc },
+  });
+  const fromUsage = await sessionUsage(leg, 'listed-1');
+  assert.equal(fromStats.ok, true);
+  assert.equal(fromUsage.ok, true);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(fromUsage.usage)),
+    JSON.parse(JSON.stringify(fromStats.usage)),
+    'both surfaces normalize identically',
+  );
+  assert.deepEqual(
+    leg.sends.map((s) => s.method),
+    ['session.resume', 'session.usage'],
+  );
+  assert.equal(leg.sends[0].params.omit_messages, true, 'the resume skips the transcript payload');
+  assert.equal(leg.sends[1].params.session_id, 'rt-1', 'usage reads the runtime id');
+}
+{
+  // Failover: a refused RPC (e.g. -32601 on a locked-down surface) falls back to the stored
+  // row's cumulative counters and costs; total is derived when the row lacks it.
+  const gw = new RpcGateway({
+    authority: true,
+    errors: { 'session.stats': Object.assign(new Error('Method not found'), { code: -32601 }) },
+  });
+  const f = routeFetch([
+    [
+      '/api/sessions/cold-1',
+      {
+        status: 200,
+        body: {
+          id: 'cold-1',
+          input_tokens: 900,
+          output_tokens: 300,
+          api_call_count: 7,
+          estimated_cost_usd: 0.42,
+          actual_cost_usd: 0.4,
+          avg_latency_s: 2,
+          avg_tps: 25,
+        },
+      },
+    ],
+  ]);
+  const r = await sessionUsage(gw, 'cold-1', {}, { fetchImpl: f });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.usage.tokens, { input: 900, output: 300, total: 1200, calls: 7 });
+  assert.deepEqual(r.usage.cost, { estimated: 0.42, actual: 0.4 });
+  assert.deepEqual(r.usage.latency, { avgS: 2, tps: 25 });
+}
+{
+  // Cold session: the live read answered with nothing but zeros — the stored row wins.
+  const gw = new RpcGateway({
+    authority: true,
+    results: {
+      'session.stats': {
+        input_tokens: 0,
+        output_tokens: 0,
+        total_tokens: 0,
+        api_calls: 0,
+        cache_read_tokens: 0,
+      },
+    },
+  });
+  const f = routeFetch([
+    [
+      '/api/sessions/',
+      { status: 200, body: { input_tokens: 12, output_tokens: 3, api_call_count: 1 } },
+    ],
+  ]);
+  const r = await sessionUsage(gw, 's1', {}, { fetchImpl: f });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.usage.tokens, { input: 12, output: 3, total: 15, calls: 1 });
+}
+{
+  // Gone everywhere: no live answer and the row 404s -> the typed not_found.
+  const gw = new RpcGateway({ authority: true, errors: { 'session.stats': new Error('nope') } });
+  const f = routeFetch([
+    ['/api/sessions/', { status: 404, body: { detail: 'Session not found' } }],
+  ]);
+  const r = await sessionUsage(gw, 'ghost', {}, { fetchImpl: f });
+  assert.equal(r.ok, false);
+  assert.equal(r.error.code, 'not_found');
+}
+{
+  // The live answer still stands when the row read fails underneath it (fetch failure).
+  const gw = new RpcGateway({
+    authority: true,
+    results: {
+      'session.stats': { input_tokens: 0, output_tokens: 0, total_tokens: 0, api_calls: 0 },
+    },
+  });
+  const f = routeFetch([['/api/sessions/', new Error('ECONNREFUSED')]]);
+  const r = await sessionUsage(gw, 's1', {}, { fetchImpl: f });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.usage.tokens, { input: 0, output: 0, total: 0, calls: 0 });
+}
+{
+  // Legacy: a rejected resume (stale/deleted) skips session.usage and reads the stored row.
+  const gw = new RpcGateway({ errors: { 'session.resume': new Error('not found') } });
+  const f = routeFetch([
+    [
+      '/api/sessions/',
+      { status: 200, body: { input_tokens: 5, output_tokens: 2, api_call_count: 1 } },
+    ],
+  ]);
+  const r = await sessionUsage(gw, 'stale-1', {}, { fetchImpl: f });
+  assert.equal(r.ok, true);
+  assert.deepEqual(
+    gw.sends.map((s) => s.method),
+    ['session.resume'],
+  );
+  assert.deepEqual(r.usage.tokens, { input: 5, output: 2, total: 7, calls: 1 });
+}
+{
+  // A missing session id is a local bad_request; the profile pick rides the RPC params.
+  const gw = new RpcGateway({
+    authority: true,
+    profile: 'edith',
+    results: {
+      'session.stats': { input_tokens: 1, output_tokens: 1, total_tokens: 2, api_calls: 1 },
+    },
+  });
+  const bad = await sessionUsage(gw, '   ');
+  assert.equal(bad.error.code, 'bad_request');
+  assert.equal(gw.sends.length, 0);
+  await sessionUsage(gw, 's1', { profile: 'joseph' });
+  assert.equal(
+    gw.sends[0].params.profile,
+    'joseph',
+    'the caller pick wins over the gateway profile',
+  );
+}
+
+// ── gatewaySessionOpen over a real gateway + FakeWebSocket ──────────────────────────────────────
+// The WS side is auto-answered from a script (the frame log doubles as the ordering assertion);
+// the REST side is a route-matching fetch. Covers resume->stats ordering on the authority
+// surface, degradation when the resume rejects (live:null, not an error), and not_found for a
+// deleted row.
+{
+  const prev = FakeWebSocket.last;
+  const gw = new HermesGateway({
+    baseUrl: 'http://127.0.0.1:9120',
+    WebSocketImpl: FakeWebSocket,
+    fetchImpl: fetchHtml(htmlWithToken('tok-open')),
+    profile: 'edith',
+  });
+  const connectP = gw.connect({ readyTimeout: 2000 });
+  await waitUntil(() => FakeWebSocket.last && FakeWebSocket.last !== prev);
+  const ws = FakeWebSocket.last;
+  ws.receive({
+    jsonrpc: '2.0',
+    method: 'event',
+    params: { type: 'gateway.ready', payload: { session_authority: true } },
+  });
+  await connectP;
+  assert.equal(gw.sessionAuthority, true, 'the ready payload latched the authority surface');
+
+  const rpc = [];
+  const script = {
+    'session.resume': { session_id: 'rt-9', running: true, todo_state: { items: [] } },
+    'session.stats': { input_tokens: 4, output_tokens: 2, total_tokens: 6, api_calls: 1 },
+    'process.list': { processes: [{ id: 'p1' }] },
+    'subagent.list': { subagents: [] },
+  };
+  ws.send = (text) => {
+    ws.sent.push(text);
+    const frame = JSON.parse(text);
+    if (frame.id == null || frame.method == null) return;
+    rpc.push({ method: frame.method, session_id: frame.params?.session_id });
+    queueMicrotask(() =>
+      ws.receive({ jsonrpc: '2.0', id: frame.id, result: script[frame.method] }),
+    );
+  };
+  const rest = routeFetch([
+    [
+      '/api/sessions/s1/messages',
+      {
+        status: 200,
+        body: {
+          session_id: 's1',
+          profile: 'default',
+          messages: [{ role: 'user', content: 'hi' }],
+          pagination: { limit: 200, offset: 0, order: 'latest', returned: 1 },
+        },
+      },
+    ],
+    ['/api/sessions/s1', { status: 200, body: { id: 's1', title: 'T', input_tokens: 4 } }],
+  ]);
+  const r = await gatewaySessionOpen(gw, { sessionId: 's1', limit: 200 }, { fetchImpl: rest });
+  assert.equal(r.ok, true);
+  assert.equal(r.data.sessionId, 's1');
+  assert.equal(r.data.meta.title, 'T');
+  assert.deepEqual(r.data.messages, [{ role: 'user', content: 'hi' }]);
+  assert.equal(r.data.live.running, true);
+  assert.deepEqual(r.data.live.todoState, { items: [] });
+  assert.deepEqual(r.data.live.usage.tokens, { input: 4, output: 2, total: 6, calls: 1 });
+  assert.deepEqual(r.data.live.processes, [{ id: 'p1' }]);
+  assert.deepEqual(
+    rpc,
+    [
+      { method: 'session.resume', session_id: 's1' },
+      { method: 'session.stats', session_id: 'rt-9' },
+      { method: 'process.list', session_id: 'rt-9' },
+      { method: 'subagent.list', session_id: 'rt-9' },
+    ],
+    'resume precedes stats, and stats reads the runtime id',
+  );
+  gw.close();
+}
+{
+  // A resume that rejects degrades the live block to null — the thread still opens from REST.
+  const prev = FakeWebSocket.last;
+  const gw = new HermesGateway({
+    baseUrl: 'http://127.0.0.1:9120',
+    WebSocketImpl: FakeWebSocket,
+    fetchImpl: fetchHtml(htmlWithToken('tok-open2')),
+  });
+  const connectP = gw.connect({ readyTimeout: 2000 });
+  await waitUntil(() => FakeWebSocket.last && FakeWebSocket.last !== prev);
+  const ws = FakeWebSocket.last;
+  ws.receive({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: {} } });
+  await connectP;
+  assert.equal(
+    gw.sessionAuthority,
+    false,
+    'a ready payload without the flag keeps the legacy path',
+  );
+  ws.send = (text) => {
+    ws.sent.push(text);
+    const frame = JSON.parse(text);
+    if (frame.id == null || frame.method == null) return;
+    if (frame.method === 'session.resume')
+      queueMicrotask(() =>
+        ws.receive({ jsonrpc: '2.0', id: frame.id, error: { message: 'session not found' } }),
+      );
+    else queueMicrotask(() => ws.receive({ jsonrpc: '2.0', id: frame.id, result: {} }));
+  };
+  const rest = routeFetch([
+    [
+      '/api/sessions/s1/messages',
+      { status: 200, body: { messages: [{ role: 'user', content: 'hi' }] } },
+    ],
+    ['/api/sessions/s1', { status: 200, body: { id: 's1', title: 'T' } }],
+  ]);
+  const r = await gatewaySessionOpen(gw, { sessionId: 's1' }, { fetchImpl: rest });
+  assert.equal(r.ok, true);
+  assert.equal(r.data.live, null, 'the resume failure degrades live, not the whole open');
+  assert.equal(r.data.meta.title, 'T');
+  gw.close();
+}
+{
+  // A deleted row is the panel's stale-session signal; a dead session is never resumed.
+  const prev = FakeWebSocket.last;
+  const gw = new HermesGateway({
+    baseUrl: 'http://127.0.0.1:9120',
+    WebSocketImpl: FakeWebSocket,
+    fetchImpl: fetchHtml(htmlWithToken('tok-open3')),
+  });
+  const connectP = gw.connect({ readyTimeout: 2000 });
+  await waitUntil(() => FakeWebSocket.last && FakeWebSocket.last !== prev);
+  FakeWebSocket.last.receive({
+    jsonrpc: '2.0',
+    method: 'event',
+    params: { type: 'gateway.ready', payload: {} },
+  });
+  await connectP;
+  let wsCalls = 0;
+  FakeWebSocket.last.send = (text) => {
+    FakeWebSocket.last.sent.push(text);
+    const frame = JSON.parse(text);
+    if (frame.id != null && frame.method != null) wsCalls += 1;
+  };
+  const rest = routeFetch([
+    ['/api/sessions/', { status: 404, body: { detail: 'Session not found' } }],
+  ]);
+  const r = await gatewaySessionOpen(gw, { sessionId: 'ghost' }, { fetchImpl: rest });
+  assert.equal(r.ok, false);
+  assert.equal(r.error.code, 'not_found');
+  assert.equal(wsCalls, 0, 'a dead session is never resumed');
+  const noId = await gatewaySessionOpen(gw, {});
+  assert.equal(noId.error.code, 'bad_request');
+  gw.close();
+}
+
+// ── gatewaySessionTranscript ────────────────────────────────────────────────────────────────────
+{
+  // REST-only (no resume needed — dead sessions read fine); the timeline is an opt-in page that
+  // degrades quietly when it fails.
+  const f = routeFetch([
+    [
+      '/api/sessions/s1/timeline',
+      {
+        status: 200,
+        body: { session_id: 's1', entries: [{ row_id: 2 }], pagination: { limit: 200 } },
+      },
+    ],
+    [
+      '/api/sessions/s1/messages',
+      {
+        status: 200,
+        body: {
+          session_id: 's1',
+          profile: 'default',
+          messages: [{ role: 'user', content: 'hi' }],
+          pagination: { limit: 500, order: 'latest' },
+        },
+      },
+    ],
+  ]);
+  const r = await gatewaySessionTranscript(
+    new RpcGateway({}),
+    { sessionId: 's1', limit: 500, timeline: true, timelineLimit: 200 },
+    { fetchImpl: f },
+  );
+  assert.equal(r.ok, true);
+  assert.equal(r.data.sessionId, 's1');
+  assert.deepEqual(r.data.messages, [{ role: 'user', content: 'hi' }]);
+  assert.deepEqual(r.data.timeline.entries, [{ row_id: 2 }]);
+  assert.ok(f.calls[0].url.includes('order=latest'), 'the transcript defaults to the latest page');
+  assert.ok(f.calls[1].url.includes('after_row_id=0'));
+
+  // No timeline flag -> one request only.
+  const f2 = routeFetch([['/api/sessions/s1/messages', { status: 200, body: { messages: [] } }]]);
+  const r2 = await gatewaySessionTranscript(
+    new RpcGateway({}),
+    { sessionId: 's1' },
+    { fetchImpl: f2 },
+  );
+  assert.equal(r2.ok, true);
+  assert.equal('timeline' in r2.data, false);
+  assert.equal(f2.calls.length, 1);
+
+  // A failed timeline degrades to no jump list rather than failing the transcript.
+  const f3 = routeFetch([
+    ['/api/sessions/s1/timeline', { status: 503, body: { detail: 'store busy' } }],
+    ['/api/sessions/s1/messages', { status: 200, body: { messages: [] } }],
+  ]);
+  const r3 = await gatewaySessionTranscript(
+    new RpcGateway({}),
+    { sessionId: 's1', timeline: true },
+    { fetchImpl: f3 },
+  );
+  assert.equal(r3.ok, true);
+  assert.equal('timeline' in r3.data, false);
+
+  // A dead session 404s as not_found; a missing id is a local bad_request.
+  const f4 = routeFetch([
+    ['/api/sessions/', { status: 404, body: { detail: 'Session not found' } }],
+  ]);
+  const r4 = await gatewaySessionTranscript(
+    new RpcGateway({}),
+    { sessionId: 'ghost' },
+    { fetchImpl: f4 },
+  );
+  assert.equal(r4.error.code, 'not_found');
+  const noId = await gatewaySessionTranscript(new RpcGateway({}), {});
+  assert.equal(noId.error.code, 'bad_request');
+}
+
+// ── gatewaySessionExport ────────────────────────────────────────────────────────────────────────
+{
+  // REST success: the streamed row + raw messages normalize to the CLI's export contract,
+  // joining array-content parts into text.
+  const f = routeFetch([
+    [
+      '/api/sessions/s1/export',
+      {
+        status: 200,
+        body: {
+          id: 's1',
+          title: 'T',
+          model: 'm',
+          source: 'local',
+          profile_name: 'edith',
+          started_at: '2026-01-01',
+          message_count: 2,
+          messages: [
+            { role: 'user', content: 'hello', timestamp: 't1' },
+            { role: 'assistant', content: [{ text: 'part one ' }, { text: 'part two' }] },
+          ],
+        },
+      },
+    ],
+  ]);
+  const r = await gatewaySessionExport(new RpcGateway({}), { sessionId: 's1' }, { fetchImpl: f });
+  assert.equal(r.ok, true);
+  assert.equal(r.data.session.id, 's1');
+  assert.equal(r.data.session.profile, 'edith');
+  assert.equal(r.data.session.startedAt, '2026-01-01');
+  assert.equal(r.data.session.messageCount, 2);
+  assert.deepEqual(r.data.messages, [
+    { role: 'user', text: 'hello', at: 't1' },
+    { role: 'assistant', text: 'part one part two', at: null },
+  ]);
+}
+{
+  // REST 404 -> the CLI's exportSessionAnywhere takes over, with the profile pick riding the
+  // -p flag; both paths hand the panel the same {session, messages} contract.
+  const f = routeFetch([
+    ['/api/sessions/', { status: 404, body: { detail: 'Session not found' } }],
+  ]);
+  const runs = [];
+  const runImpl = async (args) => {
+    runs.push(args);
+    return JSON.stringify({
+      id: 's1',
+      title: 'T',
+      profile_name: 'joseph',
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+  };
+  const r = await gatewaySessionExport(
+    new RpcGateway({}),
+    { sessionId: 's1', profile: 'joseph' },
+    { fetchImpl: f, runImpl, env: {} },
+  );
+  assert.equal(r.ok, true);
+  assert.equal(f.calls.length, 1, 'REST was tried first');
+  assert.equal(runs.length, 1, 'the CLI ran exactly once');
+  assert.deepEqual(runs[0], [
+    '-p',
+    'joseph',
+    'sessions',
+    'export',
+    '--session-id',
+    's1',
+    '--format',
+    'jsonl',
+    '-',
+  ]);
+  assert.equal(r.data.session.id, 's1');
+  assert.equal(r.data.session.profile, 'joseph');
+  assert.deepEqual(r.data.messages, [{ role: 'user', text: 'hi', at: null }]);
+}
+{
+  // A corrupt/busy store is surfaced as-is; the CLI never masks a typed store state.
+  for (const [detail, code] of [
+    [{ error: 'state_db_corrupt', message: 'state.db is unreadable' }, 'rest_corrupt'],
+    ['Session store is busy', 'rest_unavailable'],
+  ]) {
+    const f = routeFetch([['/api/sessions/', { status: 503, body: { detail } }]]);
+    let cliRan = false;
+    const r = await gatewaySessionExport(
+      new RpcGateway({}),
+      { sessionId: 's1' },
+      {
+        fetchImpl: f,
+        runImpl: async () => {
+          cliRan = true;
+          return '{}';
+        },
+      },
+    );
+    assert.equal(r.ok, false);
+    assert.equal(r.error.code, code);
+    assert.equal(cliRan, false, 'a typed store state never falls through to the CLI');
+  }
+}
+{
+  // The CLI's own failure is a typed error; a missing id never spawns anything.
+  const f = routeFetch([
+    ['/api/sessions/', { status: 404, body: { detail: 'Session not found' } }],
+  ]);
+  const runImpl = async () => {
+    throw new HermesCliError('not_found', "No session 's1'.");
+  };
+  const r = await gatewaySessionExport(
+    new RpcGateway({}),
+    { sessionId: 's1', profile: 'joseph' },
+    { fetchImpl: f, runImpl },
+  );
+  assert.equal(r.ok, false);
+  assert.equal(r.error.code, 'not_found');
+  assert.match(r.error.message, /No session 's1'/);
+  const noId = await gatewaySessionExport(new RpcGateway({}), {});
+  assert.equal(noId.error.code, 'bad_request');
+}
+
+// ── gatewayUsageOverview ────────────────────────────────────────────────────────────────────────
+{
+  // Both analytics bodies merge into one card payload, with the clamped days echoed back.
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  const f = routeFetch([
+    [
+      '/api/analytics/usage',
+      { status: 200, body: { daily: [{ day: '2026-01-01' }], totals: { input: 5 } } },
+    ],
+    [
+      '/api/analytics/models',
+      { status: 200, body: { models: [{ model: 'm1' }], totals: { distinct_models: 1 } } },
+    ],
+  ]);
+  const r = await gatewayUsageOverview(gw, { days: 7 }, { fetchImpl: f });
+  assert.equal(r.ok, true);
+  assert.equal(r.data.days, 7);
+  assert.deepEqual(r.data.usage.totals, { input: 5 });
+  assert.deepEqual(r.data.models.totals, { distinct_models: 1 });
+  assert.ok(f.calls.every((c) => c.url.includes('days=7&profile=edith')));
+
+  // Days clamp into the backend window; junk falls back to 30. Each overview fires usage
+  // first, then models, so the pairs land at (0,1), (2,3), ...
+  const f2 = routeFetch([['/api/analytics/', { status: 200, body: {} }]]);
+  await gatewayUsageOverview(gw, { days: 9999 }, { fetchImpl: f2 });
+  assert.ok(f2.calls[0].url.includes('days=365') && f2.calls[1].url.includes('days=365'));
+  await gatewayUsageOverview(gw, { days: 'abc' }, { fetchImpl: f2 });
+  assert.ok(f2.calls[2].url.includes('days=30') && f2.calls[3].url.includes('days=30'));
+
+  // Either body failing fails the composite with its typed error.
+  const f3 = routeFetch([
+    ['/api/analytics/usage', { status: 503, body: { detail: 'store busy' } }],
+    ['/api/analytics/models', { status: 200, body: {} }],
+  ]);
+  const r3 = await gatewayUsageOverview(gw, {}, { fetchImpl: f3 });
+  assert.equal(r3.ok, false);
+  assert.equal(r3.error.code, 'rest_unavailable');
 }
 
 console.log('hermes gateway tests: passed');

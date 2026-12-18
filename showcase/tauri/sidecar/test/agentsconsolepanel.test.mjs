@@ -1215,4 +1215,202 @@ const PROVIDERS_ANSWER = {
   assert.equal(b.scrollTop, b.scrollHeight, 'returning to the bottom re-sticks');
 }
 
+// --- the sidebar search: typing debounces a server search; hits render as verbatim text --------
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  const input = s.pane
+    .walk()
+    .find((n) => n.tagName === 'INPUT' && n.attributes['aria-label'] === 'Search threads');
+  assert.ok(input, 'the sidebar carries the search input');
+  input.listeners.input({ target: { value: 'hello' } });
+  assert.ok(
+    !s.sent.some((m) => m.view === 'sessions.search'),
+    'the server search waits for the typing pause',
+  );
+  s.fireTimers(300);
+  const search = s.sent.find((m) => m.view === 'sessions.search');
+  assert.ok(search, 'the debounced server search went out');
+  assert.equal(search.type, 'hermes_gateway');
+  assert.equal(search.params.q, 'hello');
+  assert.equal(search.echo, 'gwsearch');
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'gatewayRpc',
+    echo: 'gwsearch',
+    method: 'sessions.search',
+    result: {
+      results: [
+        {
+          session_id: 'h1',
+          title: 'Hello world',
+          snippet: 'the <b>hello</b> matched',
+          last_active: 1700000000,
+          input_tokens: 100,
+          output_tokens: 50,
+        },
+      ],
+    },
+  });
+  const hit = s.pane
+    .walk()
+    .find((n) => n.tagName === 'BUTTON' && n.className?.split(' ').includes('hz-search-hit'));
+  assert.ok(hit, 'the server hit renders with the hit marker');
+  const snippet = s.pane.walk().find((n) => n.className === 'hz-search-snippet');
+  assert.ok(snippet, 'the hit carries a snippet');
+  assert.equal(snippet.textContent, 'the <b>hello</b> matched', 'the snippet is verbatim text');
+  assert.equal(snippet.children.length, 0, 'no elements were made out of the snippet');
+  assert.ok(
+    s.pane.walk().some((n) => n.className === 'hz-thread-tokens'),
+    'the hit carries its token total',
+  );
+}
+
+// --- the gateway connection switches the list to REST; rows carry tokens; a click resumes -------
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage({ kind: 'agents', view: 'gatewayState', connected: true });
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  const listAsk = s.sent.find((m) => m.view === 'sessions.list');
+  assert.ok(listAsk, 'the gateway connection asks for the REST session list');
+  assert.equal(listAsk.type, 'hermes_gateway');
+  assert.equal(listAsk.echo, 'gwlist');
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'gatewayRpc',
+    echo: 'gwlist',
+    method: 'sessions.list',
+    result: {
+      sessions: [
+        {
+          id: 'r1',
+          title: 'REST row',
+          last_active: 1700000000,
+          input_tokens: 1200,
+          output_tokens: 300,
+          preview: 'a preview',
+        },
+      ],
+    },
+  });
+  const tokSpan = s.pane.walk().find((n) => n.className === 'hz-thread-tokens');
+  assert.ok(tokSpan, 'the REST row carries its token total');
+  assert.equal(tokSpan.textContent, '1.5k tok', 'tokens are formatted compactly');
+  const rowBtn = s.pane
+    .walk()
+    .find((n) => n.tagName === 'BUTTON' && n.className?.split(' ').includes('hz-thread'));
+  assert.ok(rowBtn, 'the REST row renders');
+  rowBtn.listeners.click();
+  const openAsk = s.sent.find((m) => m.view === 'session.open');
+  assert.ok(openAsk, 'clicking a REST row opens via session.open (the resume path)');
+  assert.equal(openAsk.params.sessionId, 'r1');
+  assert.equal(openAsk.echo, 'gwopen');
+}
+
+// --- the usage chip: an open hermes session carries it; a tick updates it in place -------------
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  s.console2.onMessage({ kind: 'agents', view: 'voiceSession', echo: {}, sessionId: 'v1' });
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'session',
+    echo: { provider: 'hermes', sessionId: 'v1' },
+    session: { title: 'Voice session' },
+    messages: [{ role: 'user', text: 'hi' }],
+  });
+  s.openChat();
+  let chip = s.chatPane.walk().find((n) => n.className === 'hz-usage-chip');
+  assert.ok(chip, 'the open hermes session carries the usage chip');
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'gatewayEvent',
+    type: 'session.usage',
+    sessionId: 'v1',
+    payload: { usage: { total: 1500, context_percent: 42, cache_hit_pct: 88 } },
+  });
+  chip = s.chatPane.walk().find((n) => n.className === 'hz-usage-chip');
+  assert.ok(chip, 'the chip survives the tick');
+  assert.equal(
+    chip.textContent,
+    '1.5k tok · ctx 42% · 88% cache',
+    'the tick updates the chip in place',
+  );
+}
+
+// --- the usage card: opening it loads the overview; the model bars and sparkline render --------
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  const card = s.pane
+    .walk()
+    .find((n) => n.tagName === 'DETAILS' && n.children[0]?.textContent === 'Usage');
+  assert.ok(card, 'the details column carries a Usage card');
+  card.listeners.toggle({ target: { open: true } });
+  const ovAsk = s.sent.find((m) => m.view === 'usage.overview');
+  assert.ok(ovAsk, 'opening the usage card asks for the overview');
+  assert.equal(ovAsk.echo, 'gwusageov');
+  assert.ok(
+    s.sent.some((m) => m.view === 'usage.bars'),
+    'the plan/top-up bars ride along',
+  );
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'gatewayRpc',
+    echo: 'gwusageov',
+    method: 'usage.overview',
+    result: {
+      usage: {
+        totals: {
+          total_input: 1000,
+          total_output: 500,
+          total_sessions: 2,
+          total_api_calls: 5,
+        },
+        by_model: [{ model: 'gpt-4', input_tokens: 1000, output_tokens: 500 }],
+        daily: [{ day: '2026-12-18', input_tokens: 1000, output_tokens: 500 }],
+      },
+      days: 30,
+    },
+  });
+  assert.ok(
+    s.pane.walk().some((n) => n.className === 'hz-usage-bar'),
+    'the per-model usage bar renders',
+  );
+  assert.ok(
+    s.pane.walk().some((n) => n.className === 'hz-usage-bar-fill'),
+    'the bar has a fill',
+  );
+  assert.ok(
+    s.pane.walk().some((n) => n.className === 'hz-usage-spark-bar'),
+    'the daily sparkline renders',
+  );
+}
+
+// --- sessions.changed from any client re-reads the thread list ---------------------------------
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'sessions',
+    echo: { provider: 'hermes' },
+    sessions: [{ id: 's1', title: 'One', lastActive: '2m ago' }],
+  });
+  const before = s.sent.length;
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'gatewayEvent',
+    type: 'sessions.changed',
+    payload: {},
+  });
+  assert.ok(s.sent.length > before, 'sessions.changed re-reads the thread list');
+  assert.equal(s.sent.at(-1).view, 'sessions');
+}
+
 console.log('agentsconsolepanel tests: passed');

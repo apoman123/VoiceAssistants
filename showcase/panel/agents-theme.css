@@ -901,6 +901,34 @@
 :is(#pane-sessions, #pane-chat) .hz-confirm-yes:hover {
   background: var(--hz-danger-container);
 }
+/* Server search hits: the same row geometry as a local thread, plus a snippet line under the
+   title (clamped to two) and a primary hairline on the left telling a server hit from the
+   instant client filter. */
+:is(#pane-sessions, #pane-chat) .hz-search-hit {
+  border-left: 2px solid color-mix(in srgb, var(--hz-primary) 40%, transparent);
+  padding-left: calc(var(--hz-space-md) - 2px);
+}
+:is(#pane-sessions, #pane-chat) .hz-search-snippet {
+  font: var(--hz-font-body-xs);
+  letter-spacing: var(--hz-track-body-xs);
+  color: var(--hz-secondary-text);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  word-break: break-word;
+}
+/* Token meta: the row's input+output total in compact words ('1.2k tok'), a muted pill. */
+:is(#pane-sessions, #pane-chat) .hz-thread-tokens {
+  justify-self: start;
+  font: var(--hz-font-label-xs);
+  letter-spacing: var(--hz-track-label-xs);
+  color: var(--hz-muted);
+  background: color-mix(in srgb, var(--hz-foreground) 7%, transparent);
+  border-radius: var(--hz-radius-pill);
+  padding: 0 var(--hz-space-sm);
+  white-space: nowrap;
+}
 
 :is(#pane-sessions, #pane-chat) .hz-main {
   display: flex;
@@ -1325,6 +1353,125 @@
   color: var(--hz-yellow);
 }
 
+/* Usage: the chat-head chip, the per-session card and the details-card figures. Token/cost
+   numbers are label–value rows; bars are thin tracks whose fill width the wire's figures drive
+   (client-side share math — geometry never carries meaning color alone). */
+:is(#pane-sessions, #pane-chat) .hz-usage-chip {
+  border: 1px solid color-mix(in srgb, var(--hz-stroke-secondary) 60%, transparent);
+  background: transparent;
+  color: var(--hz-secondary-text);
+  font: var(--hz-font-label-xs);
+  letter-spacing: var(--hz-track-label-xs);
+  padding: var(--hz-space-xs) var(--hz-space-sm);
+  min-height: 32px;
+  border-radius: var(--hz-radius-pill);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background var(--hz-dur-1) var(--hz-ease-standard),
+    color var(--hz-dur-1) var(--hz-ease-standard);
+}
+:is(#pane-sessions, #pane-chat) .hz-usage-chip:hover {
+  background: var(--hz-state-hover);
+  color: var(--hz-foreground);
+}
+:is(#pane-sessions, #pane-chat) .hz-usage-card {
+  display: grid;
+  gap: var(--hz-space-sm);
+}
+:is(#pane-sessions, #pane-chat) .hz-usage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hz-space-sm);
+}
+:is(#pane-sessions, #pane-chat) .hz-usage-close {
+  border: none;
+  background: transparent;
+  color: var(--hz-muted);
+  font: inherit;
+  font-size: 1.05rem;
+  line-height: 1;
+  padding: var(--hz-space-xs) var(--hz-space-sm);
+  border-radius: var(--hz-radius-sm);
+  cursor: pointer;
+}
+:is(#pane-sessions, #pane-chat) .hz-usage-close:hover {
+  color: var(--hz-foreground);
+  background: var(--hz-state-hover);
+}
+:is(#pane-sessions, #pane-chat) .hz-usage-body {
+  display: grid;
+  gap: var(--hz-space-md);
+}
+:is(#pane-sessions, #pane-chat) .hz-usage-rows {
+  display: grid;
+  gap: var(--hz-space-xs);
+}
+:is(#pane-sessions, #pane-chat) .hz-usage-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--hz-space-sm);
+  font: var(--hz-font-body-xs);
+  letter-spacing: var(--hz-track-body-xs);
+  color: var(--hz-secondary-text);
+}
+:is(#pane-sessions, #pane-chat) .hz-usage-val {
+  color: var(--hz-foreground);
+  text-align: right;
+}
+:is(#pane-sessions, #pane-chat) .hz-usage-models {
+  display: grid;
+  gap: var(--hz-space-sm);
+}
+:is(#pane-sessions, #pane-chat) .hz-usage-model {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(56px, 30%) auto;
+  align-items: center;
+  gap: var(--hz-space-sm);
+  font: var(--hz-font-label-xs);
+  letter-spacing: var(--hz-track-label-xs);
+  color: var(--hz-secondary-text);
+}
+:is(#pane-sessions, #pane-chat) .hz-usage-model-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:is(#pane-sessions, #pane-chat) .hz-usage-model-tok {
+  color: var(--hz-muted);
+  white-space: nowrap;
+}
+:is(#pane-sessions, #pane-chat) .hz-usage-bar {
+  position: relative;
+  display: block;
+  height: 6px;
+  border-radius: var(--hz-radius-pill);
+  background: color-mix(in srgb, var(--hz-foreground) 10%, transparent);
+  overflow: hidden;
+}
+:is(#pane-sessions, #pane-chat) .hz-usage-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--hz-info);
+}
+/* Daily sparkline: one thin bar per day in the window, the height its tokens' share of the
+   busiest day — decorative texture (aria-hidden in the markup), the numbers carry meaning. */
+:is(#pane-sessions, #pane-chat) .hz-usage-spark {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 44px;
+}
+:is(#pane-sessions, #pane-chat) .hz-usage-spark-bar {
+  flex: 1 1 0;
+  min-width: 2px;
+  border-radius: var(--hz-radius-xs) var(--hz-radius-xs) 0 0;
+  background: color-mix(in srgb, var(--hz-info) 65%, transparent);
+}
+
 /* The provider rail: one pill per agent provider, presence dot inside, the picked one filled.
    Filter/choice chips NEVER wrap into multiple rows — the bar scrolls horizontally instead. */
 :is(#pane-sessions, #pane-chat) .hz-rail {
@@ -1528,7 +1675,8 @@
     min-height: 48px;
   }
   :is(#pane-sessions, #pane-chat) .hz-rail-pill,
-  :is(#pane-sessions, #pane-chat) .hz-mode-btn {
+  :is(#pane-sessions, #pane-chat) .hz-mode-btn,
+  :is(#pane-sessions, #pane-chat) .hz-usage-chip {
     min-height: 40px;
   }
 }

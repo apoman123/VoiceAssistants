@@ -14,6 +14,8 @@ window.AgentsConsole = (() => {
   const VOICE_TIMEOUT_MS = 30_000; // how long the mic waits for a transcript before giving up
   const REQUEST_TIMEOUT_MS = 25_000; // how long a console view waits for its answer before a typed timeout
   const LOGS_POLL_MS = 5_000; // the logs card's auto-refresh cadence (the dashboard's poll rate)
+  const SEARCH_DEBOUNCE_MS = 300; // how long the sidebar search waits for typing to pause
+  const USAGE_TICK_MS = 1_000; // usage redraw throttle: mid-turn session.usage ticks land ~1/s
   // The permission-mode vocabulary, mirrored from the sidecar's permission.mjs (same contract):
   // the picker offers them in this order and every git write rides along with the pick.
   const PERM_MODES = [
@@ -143,6 +145,94 @@ window.AgentsConsole = (() => {
   // The logs scroll container captured on render (the streamNode pattern) so the pane can stick
   // it back to the bottom after a redraw without a layout pass.
   let logsNode = null;
+  // The gateway sessions/usage cluster: the debounced server search and the echo correlation of
+  // every in-flight gateway ask, the open session's live usage figures (chat-head chip + full
+  // card), the usage card's window pick and plan bars, and the captured chip node so a mid-turn
+  // usage tick can update its text without a pane rebuild (the streamNode lesson).
+  let gwSearchTimer = null; // the 300 ms debounce timer of the sidebar search
+  let gwSearchAsk = null; // {key, q} of the in-flight sessions.search
+  let gwSearchPending = null; // a newer query typed while a search was in flight
+  let gwListAsk = null; // {key} of the in-flight sessions.list
+  let gwOpenAsk = null; // {key, sessionId} of the in-flight session.open
+  let gwSessAsk = null; // {key, sessionId} of the in-flight session.transcript
+  let gwUsageOvAsk = null; // {key} of the in-flight usage.overview
+  let gwUsage = null; // chip figures for the open session: {total?, ctx?, cache?} | null
+  let gwUsageCard = null; // last session.usage result (normalized) for the open session
+  let gwUsageCardError = null; // typed error of the last session.usage ask
+  let gwUsageCardLoading = false;
+  let gwUsageCardTimer = null; // the give-up timer of the session.usage ask
+  let gwUsageCardAsk = null; // {sessionId} of the in-flight session.usage ask
+  let gwUsageBars = null; // usage.bars result | null
+  let gwUsageBarsLoading = false;
+  let gwUsageBarsTimer = null; // the give-up timer of the usage.bars ask
+  let usageDays = 30; // the usage card's window pick
+  let usageChipNode = null; // the chip button, captured on render for in-place ticks
+  let gwUsageRenderedAt = 0; // timestamp of the last usage-driven pane rebuild (throttle)
+
+  // ----- REST row mapping (the gateway composites' shapes → the shapes this file renders) ----
+  /** Token count in the sidebar's compact words (the panel.js tokens() formatter, localized). */
+  const tokens = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+
+  /** An epoch-seconds timestamp (REST rows' last_active) as the CLI's relative words. */
+  const relTime = (epochSeconds) => {
+    const secs = Math.max(0, Math.round(Date.now() / 1000 - Number(epochSeconds)));
+    if (!Number.isFinite(secs)) return '';
+    if (secs < 60) return 'just now';
+    const mins = Math.round(secs / 60);
+    if (mins < 60) return `${mins}m ago`;
+    const hours = Math.round(mins / 60);
+    if (hours < 24) return `${hours}h ago`;
+    const days = Math.round(hours / 24);
+    if (days < 7) return `${days}d ago`;
+    return new Date(Number(epochSeconds) * 1000).toISOString().slice(0, 10);
+  };
+
+  /**
+   * Maps a REST session row (richRow: sessions-table columns plus preview/tokens/last_active)
+   * onto the sidebar's row shape {id, title, lastActive, profile} plus the new tokens/preview.
+   * The CLI rows keep their human lastActive string; REST rows carry epoch seconds.
+   */
+  const restSessionRow = (r) => {
+    const input = typeof r.input_tokens === 'number' ? r.input_tokens : null;
+    const output = typeof r.output_tokens === 'number' ? r.output_tokens : null;
+    return {
+      id: String(r.id ?? r.session_id ?? ''),
+      title: typeof r.title === 'string' ? r.title : '',
+      lastActive:
+        r.last_active != null && Number.isFinite(Number(r.last_active))
+          ? relTime(r.last_active)
+          : typeof r.lastActive === 'string'
+            ? r.lastActive
+            : '',
+      profile: typeof r.profile === 'string' && r.profile ? r.profile : null,
+      tokens: input != null || output != null ? (input ?? 0) + (output ?? 0) : null,
+      preview: typeof r.preview === 'string' ? r.preview : '',
+    };
+  };
+
+  /**
+   * Maps REST transcript messages onto the transcript's {role, text} bubbles. Rows the display
+   * projection hid (display_kind 'hidden' — scaffold notices, unrecoverable compaction
+   * summaries) are dropped, exactly as the gateway's own history projection drops them; a
+   * display_content projection (steer text, withheld prompts) wins over the raw content.
+   */
+  const restMessages = (messages) => {
+    const textOf = (m) => {
+      if (typeof m.display_content === 'string' && m.display_content) return m.display_content;
+      const c = m.content;
+      if (typeof c === 'string') return c;
+      if (Array.isArray(c))
+        return c.map((part) => (typeof part === 'string' ? part : (part?.text ?? ''))).join('');
+      return '';
+    };
+    return (Array.isArray(messages) ? messages : [])
+      .filter((m) => m && m.display_kind !== 'hidden')
+      .map((m) => ({
+        role: typeof m.role === 'string' ? m.role : 'assistant',
+        text: textOf(m),
+        at: m.timestamp ?? null,
+      }));
+  };
 
   /** The cache entry for a view key, created on first use. */
   const entry = (key) => {
@@ -257,6 +347,18 @@ window.AgentsConsole = (() => {
       clearTimeout(voiceTimer);
       voiceTimer = null;
     }
+    // The gateway cluster rides along: no usage figure, ask or give-up timer survives.
+    clearGwUsage();
+    if (gwSearchTimer) {
+      clearTimeout(gwSearchTimer);
+      gwSearchTimer = null;
+    }
+    if (gwUsageBarsTimer) {
+      clearTimeout(gwUsageBarsTimer);
+      gwUsageBarsTimer = null;
+    }
+    gwUsageBars = null;
+    gwUsageBarsLoading = false;
     renderPane();
   };
 
@@ -380,15 +482,14 @@ window.AgentsConsole = (() => {
     );
   };
 
-  /** One thread row: the title plus its profile and last-activity meta; clicking opens it. */
+  /** One thread row: the title plus its profile and last-activity meta; clicking opens it.
+   *  Search hits pass {hit: true, snippet} — the same markup plus the server's snippet line. */
   /** Deletes one session: hides the row at once, then the sidecar removes it and onMessage reconciles. */
   const deleteThread = (s) => {
     confirmDeleteId = null;
     // Optimistic: a hermes delete takes seconds, so drop the row now instead of leaving the user
     // poking a row that is already gone. onMessage keeps it dropped on success, restores it on error.
-    const se = entry(sessionsKey());
-    if (se?.data && Array.isArray(se.data.sessions))
-      se.data.sessions = se.data.sessions.filter((x) => x.id !== s.id);
+    dropSessionRow(s.id);
     send({
       type: 'agent_console',
       view: 'sessionDelete',
@@ -401,7 +502,7 @@ window.AgentsConsole = (() => {
     renderPane();
   };
 
-  const threadRow = (s) => {
+  const threadRow = (s, opts = {}) => {
     // Waiting on the confirm: the row becomes "Delete this session? [Delete] [Cancel]".
     if (confirmDeleteId === s.id)
       return el(
@@ -431,27 +532,21 @@ window.AgentsConsole = (() => {
         'button',
         {
           type: 'button',
-          class: `hz-thread${thread === s.id ? ' hz-thread-on' : ''}`,
-          onclick: () => {
-            thread = s.id;
-            chat.error = null;
-            ensure(`session:${provider}:${s.id}`, {
-              view: 'session',
-              sessionId: s.id,
-              provider,
-              profile: profile || undefined,
-            });
-            renderPane();
-            refreshGatewayActivity();
-            // Picking a thread means talking in it: hand over to the Chat tab.
-            window.__jarvisTab?.('chat');
-          },
+          class: `hz-thread${thread === s.id ? ' hz-thread-on' : ''}${
+            opts.hit ? ' hz-search-hit' : ''
+          }`,
+          ...(s.preview ? { title: s.preview } : {}),
+          onclick: () => openThread(s),
         },
-        el('span', { class: 'hz-thread-title', text: s.title || s.id.slice(0, 14) }),
+        el('span', { class: 'hz-thread-title', text: s.title || String(s.id).slice(0, 14) }),
+        ...(opts.snippet ? [el('span', { class: 'hz-search-snippet', text: opts.snippet })] : []),
         el('span', {
           class: 'hz-thread-meta',
           text: [s.profile, s.lastActive].filter(Boolean).join(' · '),
         }),
+        ...(s.tokens != null && s.tokens > 0
+          ? [el('span', { class: 'hz-thread-tokens', text: `${tokens(s.tokens)} tok` })]
+          : []),
       ),
       el('button', {
         type: 'button',
@@ -466,13 +561,37 @@ window.AgentsConsole = (() => {
     );
   };
 
+  /** Maps one server search hit onto the row shape threadRow renders: the lineage tip
+   *  (session_id) is the id that opens safely, and FTS hits carry no recency of their own —
+   *  session_started stands in when last_active is null. */
+  const searchHitRow = (h) => {
+    const input = typeof h.input_tokens === 'number' ? h.input_tokens : null;
+    const output = typeof h.output_tokens === 'number' ? h.output_tokens : null;
+    const when = h.last_active ?? h.session_started;
+    return threadRow(
+      {
+        id: String(h.session_id ?? h.id ?? ''),
+        title: typeof h.title === 'string' ? h.title : '',
+        lastActive: when != null && Number.isFinite(Number(when)) ? relTime(when) : '',
+        profile: typeof h.profile === 'string' && h.profile ? h.profile : null,
+        tokens: input != null || output != null ? (input ?? 0) + (output ?? 0) : null,
+        preview: typeof h.preview === 'string' ? h.preview : '',
+      },
+      { hit: true, snippet: typeof h.snippet === 'string' && h.snippet ? h.snippet : null },
+    );
+  };
+
   /** The sessions list key for the active provider and profile filter. */
   const sessionsKey = () => `sessions:${provider}:${profile}`;
 
-  /** The sidebar: new-chat button, profile filter (hermes), search and the matching threads. */
+  /** The sidebar: new-chat button, profile filter (hermes), search and the matching threads.
+   *  The search is two layers: the instant client-side title/id filter below, and — once typing
+   *  pauses with at least two characters — the server's full-text hits, which replace the
+   *  filtered list while they answer the current query. */
   const sidebar = () => {
     const all = cache.get(sessionsKey())?.data?.sessions ?? [];
-    const q = threadQuery.trim().toLowerCase();
+    const raw = threadQuery.trim();
+    const q = raw.toLowerCase();
     const visible = q
       ? all.filter(
           (s) =>
@@ -484,6 +603,64 @@ window.AgentsConsole = (() => {
               .includes(q),
         )
       : all;
+    // The server hits for the exact query on screen; anything else (older query, no answer, a
+    // lost search) falls back to the client-filtered list silently.
+    const se = cache.get(searchKey());
+    const hits =
+      provider === 'hermes' && raw.length >= 2 && se?.data && se.data.q === raw
+        ? Array.isArray(se.data.results)
+          ? se.data.results
+          : []
+        : null;
+    const listErr = cache.get(sessionsKey());
+    const rows = (m) =>
+      el(
+        'div',
+        { class: 'hz-threads' },
+        ...(m.warnings ?? []).map((w) => el('div', { class: 'hz-warn', text: `Not read: ${w}` })),
+        ...(visible.length
+          ? visible.map((s) => threadRow(s))
+          : [
+              el('p', {
+                class: 'hz-note',
+                text: q ? 'No threads match the search.' : 'Send your first message below.',
+              }),
+            ]),
+      );
+    let listBody;
+    if (hits) {
+      listBody = el(
+        'div',
+        { class: 'hz-threads' },
+        ...(hits.length
+          ? hits.map(searchHitRow)
+          : [el('p', { class: 'hz-note', text: 'No threads match the search.' })]),
+      );
+    } else if (listErr?.error && listErr?.data) {
+      // A corrupt/busy store answers with the server's text while the rows already on screen
+      // stay (the gateway's own "list was not cleared" contract).
+      listBody = el(
+        'div',
+        {},
+        el(
+          'div',
+          { class: 'hz-frame-error' },
+          el('p', {
+            class: 'hz-note hz-note-error',
+            text: listErr.error.message ?? 'The list could not be read.',
+          }),
+          el('button', {
+            type: 'button',
+            class: 'px btn ghost mini',
+            text: 'Retry',
+            onclick: () => retry(sessionsKey()),
+          }),
+        ),
+        rows(listErr.data),
+      );
+    } else {
+      listBody = frame(sessionsKey(), 'No sessions found.', rows);
+    }
     return el(
       'nav',
       { class: 'hz-side', 'aria-label': 'Threads' },
@@ -496,6 +673,7 @@ window.AgentsConsole = (() => {
             thread = 'new';
             localConv = [];
             chat.error = null;
+            clearGwUsage();
             renderPane();
             window.__jarvisTab?.('chat');
           },
@@ -512,6 +690,7 @@ window.AgentsConsole = (() => {
         oninput: (ev) => {
           threadQuery = ev.target.value;
           renderPane();
+          scheduleGatewaySearch();
           // The list was just rebuilt: put the caret back where the user left it.
           const again = document.querySelector('#pane-sessions .hz-search');
           if (again) {
@@ -520,21 +699,7 @@ window.AgentsConsole = (() => {
           }
         },
       }),
-      frame(sessionsKey(), 'No sessions found.', (m) =>
-        el(
-          'div',
-          { class: 'hz-threads' },
-          ...(m.warnings ?? []).map((w) => el('div', { class: 'hz-warn', text: `Not read: ${w}` })),
-          ...(visible.length
-            ? visible.map(threadRow)
-            : [
-                el('p', {
-                  class: 'hz-note',
-                  text: q ? 'No threads match the search.' : 'Send your first message below.',
-                }),
-              ]),
-        ),
-      ),
+      listBody,
     );
   };
 
@@ -1086,6 +1251,686 @@ window.AgentsConsole = (() => {
       params: { session_id: thread },
       echo: 'gwact',
     });
+  };
+
+  // ----- the gateway sessions cluster: browse, search, open, usage ----------------------------
+  // The sidecar composites (sessions.list/search, session.open/transcript/usage, usage.overview,
+  // usage.bars) ride the same gatewayRpc envelope as the logs tail. REST is the surface-
+  // independent read path; every ask is gated on the gateway being connected AND hermes having
+  // the sessions capability, and every typed failure degrades to the CLI path (or to nothing) —
+  // the pane keeps working as today.
+
+  /** True when the gateway can serve the sessions cluster right now. */
+  const gatewaySessionsReady = () =>
+    provider === 'hermes' && gwConnected && Boolean(capabilitiesOf('hermes')?.sessions);
+
+  /** The open session's usage figures are cleared on every thread switch so the previous
+   *  session's counters never leak into the new header. */
+  const clearGwUsage = () => {
+    gwUsage = null;
+    gwUsageCard = null;
+    gwUsageCardError = null;
+    gwUsageCardLoading = false;
+    gwUsageCardAsk = null;
+    if (gwUsageCardTimer) {
+      clearTimeout(gwUsageCardTimer);
+      gwUsageCardTimer = null;
+    }
+    usageChipNode = null;
+  };
+
+  /** Drops one row from the cached list — the deleteThread optimistic-drop pattern, reused for
+   *  sessions that died between list and open. */
+  const dropSessionRow = (id) => {
+    const se = entry(sessionsKey());
+    if (se?.data && Array.isArray(se.data.sessions))
+      se.data.sessions = se.data.sessions.filter((x) => x.id !== id);
+  };
+
+  /** The thread list's cache key. */
+  const usageKey = () => `usage:${provider}`;
+
+  /** Marks the thread list stale and re-reads it (sessions.changed, a dead row, a reconnect).
+   *  An ask already in flight lands and renders; the 20 s AUTO_REFRESH backstop covers races. */
+  const invalidateSessions = () => {
+    const se = entry(sessionsKey());
+    se.fetched = false;
+    if (!se.loading) askSessionsList();
+  };
+
+  /**
+   * Asks for the thread list: REST-first through the gateway when it can serve it (the rich
+   * rows carry preview, last_active and the token totals the sidebar shows), the CLI `sessions`
+   * view otherwise and as the silent fallback when the REST read is refused (401/unreachable).
+   * Waits for the detection answer like every other provider view — an ask before it would
+   * only earn a typed error.
+   */
+  const askSessionsList = () => {
+    if (!capabilitiesOf(provider)) return;
+    const key = sessionsKey();
+    const e = entry(key);
+    if (e.loading || e.fetched) return;
+    if (gatewaySessionsReady()) {
+      gwListAsk = { key };
+      ensure(key, {
+        type: 'hermes_gateway',
+        view: 'sessions.list',
+        method: 'sessions.list',
+        params: { limit: 20, order: 'recent', profile: profile || undefined },
+        echo: 'gwlist',
+      });
+    } else {
+      ensure(key, { view: 'sessions', provider, profile: profile || undefined });
+    }
+  };
+
+  /**
+   * Opens a thread: the gateway's session.open round-trip (meta + latest messages + live
+   * status) when it can serve it, the CLI export ask otherwise. The CLI path also refreshes the
+   * activity panel; the gateway answer carries the live status itself.
+   */
+  const openThread = (s, opts = {}) => {
+    thread = s.id;
+    chat.error = null;
+    clearGwUsage();
+    // The previous session's live activity must not ride into the new one; the gateway answer
+    // carries the fresh lists, the CLI path re-asks below.
+    gwActivity = null;
+    const key = `session:${provider}:${s.id}`;
+    const e = entry(key);
+    if (!(e.loading || e.fetched)) {
+      if (gatewaySessionsReady()) {
+        gwOpenAsk = { key, sessionId: s.id, profile: s.profile || profile || undefined };
+        ensure(key, {
+          type: 'hermes_gateway',
+          view: 'session.open',
+          method: 'session.open',
+          params: { sessionId: s.id, profile: s.profile || profile || undefined },
+          echo: 'gwopen',
+        });
+      } else {
+        ensure(key, {
+          view: 'session',
+          sessionId: s.id,
+          provider,
+          profile: s.profile || profile || undefined,
+        });
+        refreshGatewayActivity();
+      }
+    }
+    renderPane();
+    // Picking a thread means talking in it: hand over to the Chat tab.
+    if (opts.jump !== false) window.__jarvisTab?.('chat');
+  };
+
+  /** Re-asks an open thread through the CLI export (the gateway ask failed with a typed error):
+   *  the entry is reset first so ensure fires again — the open-thread behavior is never lost. */
+  const openThreadCli = (key, sid, prof) => {
+    const e = cache.get(key);
+    if (e) {
+      if (e.timer) {
+        clearTimeout(e.timer);
+        e.timer = null;
+      }
+      e.loading = false;
+      e.fetched = false;
+      e.error = null;
+    }
+    ensure(key, {
+      view: 'session',
+      sessionId: sid,
+      provider,
+      profile: prof || profile || undefined,
+    });
+  };
+
+  /** A session-scoped read answered not_found: the row died elsewhere. The transcript area says
+   *  so (with a Retry on the error frame), the dead row drops from the sidebar and the list
+   *  re-reads — sessions.changed usually fires for the same reason. */
+  const sessionGone = (sid, key) => {
+    const gone = { code: 'not_found', message: 'That conversation no longer exists.' };
+    chat.error = gone;
+    if (sid) dropSessionRow(sid);
+    invalidateSessions();
+    const e = key ? cache.get(key) : null;
+    if (e) {
+      if (e.timer) {
+        clearTimeout(e.timer);
+        e.timer = null;
+      }
+      e.loading = false;
+      e.error = gone;
+    }
+    renderPane();
+  };
+
+  /** The open thread's transcript, REST-first (session.transcript — a read with no resume side
+   *  effects), gated by the same !chat.sending condition as the CLI refetch it replaces. */
+  const sendSessionTranscript = (key, sid) => {
+    const e = entry(key);
+    if (e.loading || e.fetched) return;
+    gwSessAsk = { key, sessionId: sid };
+    ensure(key, {
+      type: 'hermes_gateway',
+      view: 'session.transcript',
+      method: 'session.transcript',
+      params: { sessionId: sid, limit: 200, profile: profile || undefined },
+      echo: 'gwsess',
+    });
+  };
+
+  /** The sidebar search's cache key: the server hits live beside the CLI list. */
+  const searchKey = () => `search:${provider}:${profile}`;
+
+  /**
+   * Arms the debounced server search. The instant client-side title/id filter keeps running
+   * regardless; once typing pauses for SEARCH_DEBOUNCE_MS with at least two characters, the
+   * server search goes out. Below the threshold (or on another provider) the timer is dropped.
+   */
+  const scheduleGatewaySearch = () => {
+    if (gwSearchTimer) {
+      clearTimeout(gwSearchTimer);
+      gwSearchTimer = null;
+    }
+    const q = threadQuery.trim();
+    if (!(provider === 'hermes' && q.length >= 2)) return;
+    gwSearchTimer = setTimeout(() => {
+      gwSearchTimer = null;
+      sendGatewaySearch(q);
+    }, SEARCH_DEBOUNCE_MS);
+  };
+
+  /** One debounced sessions.search ask. A failure is silent: the client-side filter keeps the
+   *  list working, and the hits list simply never appears. A newer query typed while this one
+   *  is in flight waits in gwSearchPending and re-fires when the answer lands. */
+  const sendGatewaySearch = (q) => {
+    const key = searchKey();
+    const e = entry(key);
+    if (e.loading) {
+      gwSearchPending = q;
+      return;
+    }
+    e.loading = true;
+    e.error = null;
+    const req = {
+      type: 'hermes_gateway',
+      view: 'sessions.search',
+      method: 'sessions.search',
+      params: { q, limit: 20, profile: profile || undefined },
+      echo: 'gwsearch',
+    };
+    e.msg = req;
+    gwSearchAsk = { key, q };
+    const timer = setTimeout(() => {
+      const cur = cache.get(key);
+      if (cur && cur.loading && cur.msg === req) {
+        cur.loading = false;
+        renderPane();
+      }
+    }, REQUEST_TIMEOUT_MS);
+    e.timer = timer;
+    send(req, () => {
+      clearTimeout(timer);
+      const cur = cache.get(key);
+      if (cur) cur.loading = false;
+      renderPane();
+    });
+  };
+
+  // ----- usage: the chat-head chip, the per-session card, the details-column card ------------
+
+  /** The chip's text: the present figures only — the contract omits absent ones, never zeros. */
+  const usageChipText = () => {
+    const parts = [];
+    if (gwUsage) {
+      if (typeof gwUsage.total === 'number') parts.push(`${tokens(gwUsage.total)} tok`);
+      if (typeof gwUsage.context_percent === 'number')
+        parts.push(`ctx ${Math.round(gwUsage.context_percent)}%`);
+      if (typeof gwUsage.cache_hit_pct === 'number')
+        parts.push(`${Math.round(gwUsage.cache_hit_pct)}% cache`);
+    }
+    return parts.length ? parts.join(' · ') : 'usage';
+  };
+
+  /**
+   * Folds one usage tick in: with the Chat pane on screen the chip's text updates in place (the
+   * streamNode lesson — a pane rebuild per tick is the jank); without the chip there, a full
+   * redraw at most once per USAGE_TICK_MS, since mid-turn session.usage ticks land about every
+   * second.
+   */
+  const applyUsageTick = () => {
+    if (!thread || thread === 'new' || thread === 'local') return;
+    const chatEl = document.getElementById('pane-chat');
+    if (!chatEl || chatEl.hidden) return; // the chip lives in the Chat header only
+    if (usageChipNode) {
+      usageChipNode.textContent = usageChipText();
+      return;
+    }
+    const now = Date.now();
+    if (now - gwUsageRenderedAt < USAGE_TICK_MS) return;
+    gwUsageRenderedAt = now;
+    renderPane();
+  };
+
+  /** Asks for the open session's full usage card (the chip's click target). One ask in flight;
+   *  a late answer for a thread the user already left is dropped. */
+  const sendSessionUsage = () => {
+    if (!thread || thread === 'new' || thread === 'local' || gwUsageCardLoading) return;
+    gwUsageCardLoading = true;
+    gwUsageCardError = null;
+    gwUsageCardAsk = { sessionId: thread };
+    if (gwUsageCardTimer) clearTimeout(gwUsageCardTimer);
+    gwUsageCardTimer = setTimeout(() => {
+      gwUsageCardTimer = null;
+      if (!gwUsageCardLoading) return;
+      gwUsageCardLoading = false;
+      gwUsageCardError = {
+        code: 'console_timeout',
+        message: `The console did not answer "session.usage" within ${Math.round(
+          REQUEST_TIMEOUT_MS / 1000,
+        )} s.`,
+      };
+      renderPane();
+    }, REQUEST_TIMEOUT_MS);
+    send(
+      {
+        type: 'hermes_gateway',
+        view: 'session.usage',
+        method: 'session.usage',
+        params: { session_id: thread, profile: profile || undefined },
+        echo: 'gwusage',
+      },
+      (error) => {
+        if (gwUsageCardTimer) {
+          clearTimeout(gwUsageCardTimer);
+          gwUsageCardTimer = null;
+        }
+        if (!gwUsageCardLoading) return;
+        gwUsageCardLoading = false;
+        gwUsageCardError = error;
+        renderPane();
+      },
+    );
+    renderPane();
+  };
+
+  /** Closes the per-session usage card. */
+  const closeSessionUsage = () => {
+    gwUsageCard = null;
+    gwUsageCardError = null;
+    gwUsageCardLoading = false;
+    gwUsageCardAsk = null;
+    if (gwUsageCardTimer) {
+      clearTimeout(gwUsageCardTimer);
+      gwUsageCardTimer = null;
+    }
+    renderPane();
+  };
+
+  /** The usage card's window: a day pick or Refresh forces the re-read, opening the collapsed
+   *  card loads it once. The plan/top-up bars ride along (fail-open: a lost read is the
+   *  "unavailable" note, never zeros and never a stuck card). */
+  const refreshUsageOverview = (force) => {
+    const key = usageKey();
+    const e = entry(key);
+    if (e.loading && !force) return;
+    if (force) {
+      // A forced re-read supersedes an ask in flight: reset the entry and re-send. The older
+      // answer may still land first — last writer wins, and the newer ask re-arms the timer.
+      e.loading = false;
+      e.fetched = false;
+      e.error = null;
+      if (e.timer) {
+        clearTimeout(e.timer);
+        e.timer = null;
+      }
+    } else if (e.fetched) return; // loaded already and not forced: nothing to re-read
+    gwUsageOvAsk = { key };
+    ensure(key, {
+      type: 'hermes_gateway',
+      view: 'usage.overview',
+      method: 'usage.overview',
+      params: { days: usageDays, profile: profile || undefined },
+      echo: 'gwusageov',
+    });
+    sendUsageBars();
+    renderPane();
+  };
+
+  /** The usage.bars proxy ask, with its own give-up timer (a rejected RPC answers nothing). */
+  const sendUsageBars = () => {
+    if (gwUsageBarsLoading) return;
+    gwUsageBarsLoading = true;
+    if (gwUsageBarsTimer) clearTimeout(gwUsageBarsTimer);
+    gwUsageBarsTimer = setTimeout(() => {
+      gwUsageBarsTimer = null;
+      gwUsageBarsLoading = false;
+      gwUsageBars = { available: false };
+      renderPane();
+    }, REQUEST_TIMEOUT_MS);
+    send(
+      {
+        type: 'hermes_gateway',
+        view: 'usage.bars',
+        method: 'usage.bars',
+        params: { profile: profile || undefined },
+        echo: 'gwusagebars',
+      },
+      () => {
+        if (gwUsageBarsTimer) {
+          clearTimeout(gwUsageBarsTimer);
+          gwUsageBarsTimer = null;
+        }
+        gwUsageBarsLoading = false;
+        gwUsageBars = { available: false };
+        renderPane();
+      },
+    );
+  };
+
+  /** The chat head's usage pill: the open session's live figures, click for the full card. The
+   *  node is captured on render so a mid-turn tick can update its text in place. */
+  const usageChip = () => {
+    if (provider !== 'hermes') {
+      usageChipNode = null;
+      return null;
+    }
+    const btn = el('button', {
+      type: 'button',
+      class: 'hz-usage-chip',
+      title: 'Session usage — click for the full card',
+      text: usageChipText(),
+      onclick: sendSessionUsage,
+    });
+    usageChipNode = btn;
+    return btn;
+  };
+
+  /** One label/value line of the usage cards. */
+  const usageRow = (label, value) =>
+    el(
+      'div',
+      { class: 'hz-usage-row' },
+      el('span', { class: 'hz-usage-key', text: label }),
+      el('span', { class: 'hz-usage-val', text: value }),
+    );
+
+  /** A dollar figure: null is "—", never $0.00 (old rows carry null costs, not zeros). */
+  const money = (v) =>
+    typeof v === 'number' && Number.isFinite(v)
+      ? `$${Math.abs(v) >= 0.01 ? v.toFixed(2) : v.toFixed(4)}`
+      : '—';
+
+  /** The normalized per-session usage (the sidecar's single contract) as label/value rows; a
+   *  session that never ran a turn is "No turns yet", not zeros with decimals. */
+  const sessionUsageBody = (u) => {
+    const t = u?.tokens ?? {};
+    const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+    if (!num(t.input) && !num(t.output) && !num(t.total) && !num(t.calls) && !num(t.cacheRead))
+      return el('p', { class: 'hz-note', text: 'No turns yet.' });
+    const rows = [
+      usageRow('Input', num(t.input) != null ? `${tokens(t.input)} tok` : '—'),
+      usageRow('Output', num(t.output) != null ? `${tokens(t.output)} tok` : '—'),
+      usageRow('Total', num(t.total) != null ? `${tokens(t.total)} tok` : '—'),
+      usageRow('Turns', num(t.calls) != null ? String(num(t.calls)) : '—'),
+    ];
+    if (num(t.cacheRead) != null) rows.push(usageRow('Cache read', `${tokens(t.cacheRead)} tok`));
+    const ctx = u?.context ?? {};
+    if (num(ctx.percent) != null)
+      rows.push(
+        usageRow(
+          'Context',
+          `${Math.round(num(ctx.percent))}%${
+            num(ctx.used) != null && num(ctx.max) != null
+              ? ` (${tokens(num(ctx.used))} / ${tokens(num(ctx.max))} tok)`
+              : ''
+          }`,
+        ),
+      );
+    const cost = u?.cost ?? {};
+    if (num(cost.estimated) != null || num(cost.actual) != null)
+      rows.push(usageRow('Cost', `${money(cost.estimated)} est / ${money(cost.actual)} act`));
+    const lat = u?.latency ?? {};
+    if (num(lat.avgS) != null || num(lat.tps) != null)
+      rows.push(
+        usageRow(
+          'Latency',
+          [
+            num(lat.avgS) != null ? `${num(lat.avgS).toFixed(1)}s avg` : null,
+            num(lat.tps) != null ? `${Math.round(num(lat.tps))} tok/s` : null,
+          ]
+            .filter(Boolean)
+            .join(' · ') || '—',
+        ),
+      );
+    const gauge = u?.planGauge;
+    if (gauge && typeof gauge.label === 'string')
+      rows.push(
+        usageRow(
+          'Plan',
+          num(gauge.used_bp) != null
+            ? `${gauge.label} — ${Math.round(num(gauge.used_bp) / 100)}% used`
+            : gauge.label,
+        ),
+      );
+    return el('div', { class: 'hz-usage-rows' }, ...rows);
+  };
+
+  /** The full per-session usage card (the chip's click target): the figures, or the typed error
+   *  with its Retry, or the loading line while the ask is in flight. */
+  const sessionUsagePanel = () => {
+    if (provider !== 'hermes' || !thread || thread === 'new' || thread === 'local') return null;
+    if (!gwUsageCardLoading && !gwUsageCard && !gwUsageCardError) return null;
+    let body;
+    if (gwUsageCardError)
+      body = el(
+        'div',
+        { class: 'hz-frame-error' },
+        el('p', {
+          class: 'hz-note hz-note-error',
+          text: gwUsageCardError.message ?? 'Usage could not be read.',
+        }),
+        el('button', {
+          type: 'button',
+          class: 'px btn ghost mini',
+          text: 'Retry',
+          onclick: sendSessionUsage,
+        }),
+      );
+    else if (gwUsageCardLoading) body = el('p', { class: 'hz-note', text: 'Loading…' });
+    else body = sessionUsageBody(gwUsageCard);
+    return el(
+      'div',
+      { class: 'hz-card hz-usage-card' },
+      el(
+        'div',
+        { class: 'hz-usage-head' },
+        el('p', { class: 'hz-card-title', text: 'Session usage' }),
+        el('button', {
+          type: 'button',
+          class: 'hz-usage-close',
+          'aria-label': 'Close usage card',
+          text: '×',
+          onclick: closeSessionUsage,
+        }),
+      ),
+      body,
+    );
+  };
+
+  /**
+   * The details column's Usage card: the global window (7/30/90 days) through the
+   * usage.overview composite — totals, the per-model bars and the daily sparkline — plus the
+   * plan/top-up bars. Collapsed by default like the other cards; it loads when opened, on a day
+   * pick or on Refresh.
+   */
+  const usageCard = () => {
+    if (provider !== 'hermes') return null;
+    const key = usageKey();
+    // Pre-create the entry: the frame shows its empty text until the first load, never "Loading…".
+    entry(key);
+    return el(
+      'details',
+      {
+        class: 'hz-card hz-usage-card',
+        ontoggle: (ev) => {
+          if (ev?.target?.open) refreshUsageOverview(false);
+        },
+      },
+      el('summary', { text: 'Usage' }),
+      el(
+        'div',
+        { class: 'hz-token-row' },
+        el(
+          'label',
+          { class: 'hz-picker' },
+          el('span', { class: 'hz-picker-label', text: 'Window' }),
+          el(
+            'select',
+            {
+              'aria-label': 'Usage window',
+              onchange: (ev) => {
+                usageDays = Number(ev.target.value) || 30;
+                refreshUsageOverview(true);
+              },
+            },
+            ...[7, 30, 90].map((d) =>
+              el('option', { value: String(d), selected: d === usageDays }, `${d} days`),
+            ),
+          ),
+        ),
+        el('button', {
+          type: 'button',
+          class: 'px btn ghost mini',
+          text: 'Refresh',
+          onclick: () => refreshUsageOverview(true),
+        }),
+      ),
+      frame(key, 'No usage data yet.', usageCardBody),
+      usageBarsBody(),
+    );
+  };
+
+  /** The overview answer: totals row, the per-model bars and the daily sparkline. An empty
+   *  window is the empty state ("No usage in the last N days."), never a blank pane. */
+  const usageCardBody = (d) => {
+    const usage = d?.usage ?? {};
+    const totals = usage.totals ?? {};
+    const daily = Array.isArray(usage.daily) ? usage.daily : [];
+    const byModel = Array.isArray(usage.by_model) ? usage.by_model : [];
+    const days = Number(d?.days) || usageDays;
+    const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+    const empty =
+      daily.length === 0 &&
+      byModel.length === 0 &&
+      !num(totals.total_input) &&
+      !num(totals.total_output) &&
+      !num(totals.total_cache_read) &&
+      !num(totals.total_sessions) &&
+      !num(totals.total_api_calls);
+    if (empty) return el('p', { class: 'hz-note', text: `No usage in the last ${days} days.` });
+    const tok = (v) => (num(v) != null ? `${tokens(num(v))} tok` : '—');
+    const rows = [
+      usageRow('Input', tok(totals.total_input)),
+      usageRow('Output', tok(totals.total_output)),
+      usageRow('Cache read', tok(totals.total_cache_read)),
+      usageRow(
+        'Cost',
+        `${money(totals.total_estimated_cost)} est / ${money(totals.total_actual_cost)} act`,
+      ),
+      usageRow(
+        'Sessions',
+        num(totals.total_sessions) != null ? String(num(totals.total_sessions)) : '—',
+      ),
+      usageRow(
+        'API calls',
+        num(totals.total_api_calls) != null ? String(num(totals.total_api_calls)) : '—',
+      ),
+    ];
+    // The per-model bars: each model's share of the busiest model's tokens — client-side math
+    // on the wire's figures (the wire carries numbers, never geometry).
+    const modelRows = byModel
+      .map((m) => ({
+        name: String(m.model ?? 'model'),
+        value: (num(m.input_tokens) ?? 0) + (num(m.output_tokens) ?? 0),
+      }))
+      .filter((m) => m.value > 0);
+    const maxModel = Math.max(1, ...modelRows.map((m) => m.value));
+    const models = modelRows.length
+      ? el(
+          'div',
+          { class: 'hz-usage-models' },
+          ...modelRows.map((m) =>
+            el(
+              'div',
+              { class: 'hz-usage-model' },
+              el('span', { class: 'hz-usage-model-name', text: m.name }),
+              el(
+                'span',
+                { class: 'hz-usage-bar' },
+                el('span', {
+                  class: 'hz-usage-bar-fill',
+                  style: `width:${Math.max(2, Math.round((m.value / maxModel) * 100))}%`,
+                }),
+              ),
+              el('span', { class: 'hz-usage-model-tok', text: `${tokens(m.value)} tok` }),
+            ),
+          ),
+        )
+      : null;
+    // The daily sparkline: one bar per day in the window, the height its tokens' share of the
+    // busiest day. Decorative texture — the numbers above carry the meaning.
+    const dayTokens = (x) => (num(x.input_tokens) ?? 0) + (num(x.output_tokens) ?? 0);
+    const maxDay = Math.max(1, ...daily.map(dayTokens));
+    const spark = daily.length
+      ? el(
+          'div',
+          { class: 'hz-usage-spark', 'aria-hidden': 'true' },
+          ...daily.map((day) =>
+            el('span', {
+              class: 'hz-usage-spark-bar',
+              style: `height:${Math.max(4, Math.round((dayTokens(day) / maxDay) * 100))}%`,
+            }),
+          ),
+        )
+      : null;
+    return el(
+      'div',
+      { class: 'hz-usage-body' },
+      el('div', { class: 'hz-usage-rows' }, ...rows),
+      models,
+      spark,
+    );
+  };
+
+  /** The plan/top-up bars under the overview: the fail-open {available:false} (or a lost ask)
+   *  is the unavailable note, never zeros. */
+  const usageBarsBody = () => {
+    if (!gwUsageBars) return null;
+    const bar = (label, b) =>
+      b
+        ? el(
+            'div',
+            { class: 'hz-usage-model' },
+            el('span', { class: 'hz-usage-model-name', text: label }),
+            el(
+              'span',
+              { class: 'hz-usage-bar' },
+              el('span', {
+                class: 'hz-usage-bar-fill',
+                style: `width:${Math.min(
+                  100,
+                  Math.max(0, Math.round((Number(b.fill_fraction) || 0) * 100)),
+                )}%`,
+              }),
+            ),
+            el('span', { class: 'hz-usage-model-tok', text: String(b.remaining_display ?? '') }),
+          )
+        : null;
+    const plan = bar('Plan', gwUsageBars.plan_bar);
+    const topup = bar('Top-up', gwUsageBars.topup_bar);
+    if (!plan && !topup) return el('p', { class: 'hz-note', text: 'Plan usage unavailable.' });
+    return el('div', { class: 'hz-usage-models' }, plan, topup);
   };
 
   /**
@@ -2118,12 +2963,14 @@ window.AgentsConsole = (() => {
     );
   };
 
-  /** The right-hand column: provider status, app connection, workspace, per-provider sections. */
+  /** The right-hand column: provider status, app connection, usage, workspace, per-provider
+   *  sections. */
   const detailsColumn = () =>
     el(
       'aside',
       { class: 'hz-details', 'aria-label': 'Details' },
       statusCard(),
+      usageCard(),
       lanCard(),
       gitCard(),
       artifactsCard(),
@@ -2151,7 +2998,7 @@ window.AgentsConsole = (() => {
     const caps = capabilitiesOf(provider);
     if (caps) {
       refreshIfStale(sessionsKey());
-      ensure(sessionsKey(), { view: 'sessions', provider, profile: profile || undefined });
+      askSessionsList();
       ensure(`status:${provider}`, { view: 'status', provider });
       if (caps.artifacts) ensure(`artifacts:${provider}`, { view: 'artifacts', provider });
       if (caps.profiles) ensure('profiles', { view: 'profiles', provider });
@@ -2174,18 +3021,24 @@ window.AgentsConsole = (() => {
   };
 
   /**
-   * The Chat tab's slim header: the open session's title beside a way to start over. It stays
-   * away on a fresh chat or a local one-shot, where the conversation column heads itself.
+   * The Chat tab's slim header: the open session's title beside a way to start over, plus the
+   * usage chip (hermes only — the click target for the full session-usage card). It stays away
+   * on a fresh chat or a local one-shot, where the conversation column heads itself.
    *
    * @returns {Element|null} the header, or null when the column's own heading covers it.
    */
   const chatHead = () => {
-    if (!thread || thread === 'new' || thread === 'local') return null;
-    const title = cache.get(`session:${provider}:${thread}`)?.data?.title ?? 'Chat';
+    if (!thread || thread === 'new' || thread === 'local') {
+      usageChipNode = null;
+      return null;
+    }
+    const data = cache.get(`session:${provider}:${thread}`)?.data;
+    const title = data?.title ?? data?.session?.title ?? 'Chat';
     return el(
       'div',
       { class: 'hz-chat-head' },
       el('h3', { class: 'hz-card-title', text: title }),
+      usageChip(),
       el(
         'button',
         {
@@ -2195,6 +3048,7 @@ window.AgentsConsole = (() => {
             thread = 'new';
             localConv = [];
             chat.error = null;
+            clearGwUsage();
             renderPane();
           },
         },
@@ -2229,16 +3083,21 @@ window.AgentsConsole = (() => {
       // Not mid-turn: a refetch right now folds the user's just-sent message in from the server,
       // and the reply's commit below would then add it a second time (the message doubles).
       if (thread && thread !== 'new' && thread !== 'local' && !chat.sending) {
-        refreshIfStale(`session:${provider}:${thread}`);
-        ensure(`session:${provider}:${thread}`, {
-          view: 'session',
-          sessionId: thread,
-          provider,
-          profile: profile || undefined,
-        });
+        const key = `session:${provider}:${thread}`;
+        refreshIfStale(key);
+        // REST-first: the transcript page is a read with no resume side effects; the CLI export
+        // ask stays as the fallback path (gateway down, or a typed REST failure).
+        if (gatewaySessionsReady()) sendSessionTranscript(key, thread);
+        else
+          ensure(key, {
+            view: 'session',
+            sessionId: thread,
+            provider,
+            profile: profile || undefined,
+          });
       }
     }
-    return [chatHead(), mainColumn()].filter(Boolean);
+    return [chatHead(), sessionUsagePanel(), mainColumn()].filter(Boolean);
   };
 
   /**
@@ -2258,13 +3117,259 @@ window.AgentsConsole = (() => {
     }
     if (m.kind !== 'agents' && m.kind !== 'hermes') return;
     if (m.view === 'gatewayState') {
+      const was = gwConnected;
       gwConnected = !!m.connected;
+      if (m.connected && !was) {
+        // Reconnected: the thread list re-reads REST-first, and the open thread re-opens through
+        // the gateway (its live status came back with the connection). The entry is reset first
+        // so the re-open actually re-asks instead of resting on the cached answer.
+        invalidateSessions();
+        if (thread && thread !== 'new' && thread !== 'local' && gatewaySessionsReady()) {
+          const key = `session:${provider}:${thread}`;
+          const e = entry(key);
+          // Drop the pre-reconnect ask entirely (its answer may still land and is harmless —
+          // last writer wins with a valid transcript either way) so the re-open actually fires.
+          e.fetched = false;
+          e.loading = false;
+          e.error = null;
+          if (e.timer) {
+            clearTimeout(e.timer);
+            e.timer = null;
+          }
+          openThread({ id: thread, profile: profile || undefined }, { jump: false });
+        }
+      }
       renderPane();
       return;
     }
     if (m.view === 'gatewayRpc' && m.echo === 'gwact') {
       // The status panel's activity query came back: processes + subagents for the open session.
       gwActivity = m.error ? null : (m.result ?? null);
+      renderPane();
+      return;
+    }
+    if (m.view === 'gatewayRpc' && m.echo === 'gwlist') {
+      // The REST session list: rich rows mapped onto the sidebar shape, or the typed failure.
+      const ask = gwListAsk;
+      gwListAsk = null;
+      const key = ask?.key ?? sessionsKey();
+      const e = cache.get(key);
+      if (e?.timer) {
+        clearTimeout(e.timer);
+        e.timer = null;
+      }
+      if (!e) {
+        renderPane();
+        return;
+      }
+      e.loading = false;
+      if (m.error) {
+        if (m.error.code === 'rest_corrupt' || m.error.code === 'rest_unavailable') {
+          // The server's detail text is the state; the rows already on screen stay (the
+          // gateway's own "list was not cleared" contract) and Retry re-reads.
+          e.error = m.error;
+        } else {
+          // 401 / unreachable / not-connected: degrade silently to the CLI list — the pane
+          // keeps working as today.
+          e.fetched = false;
+          e.error = null;
+          ensure(key, { view: 'sessions', provider, profile: profile || undefined });
+        }
+        renderPane();
+        return;
+      }
+      const rows = Array.isArray(m.result?.sessions) ? m.result.sessions : [];
+      e.fetched = true;
+      e.ts = Date.now();
+      e.error = null;
+      e.data = { sessions: rows.map(restSessionRow), warnings: [] };
+      renderPane();
+      return;
+    }
+    if (m.view === 'gatewayRpc' && m.echo === 'gwsearch') {
+      // The debounced server search's hits, keyed by the query they answer for. A refused or
+      // lost search is silent: the instant client-side filter keeps the list working.
+      const ask = gwSearchAsk;
+      gwSearchAsk = null;
+      const key = ask?.key ?? searchKey();
+      const e = cache.get(key);
+      if (e?.timer) {
+        clearTimeout(e.timer);
+        e.timer = null;
+      }
+      if (e) {
+        e.loading = false;
+        if (m.error) e.data = null;
+        else
+          e.data = {
+            q: ask?.q ?? '',
+            results: Array.isArray(m.result?.results) ? m.result.results : [],
+          };
+      }
+      // A newer query typed while this one was in flight goes out now.
+      if (gwSearchPending) {
+        const pending = gwSearchPending;
+        gwSearchPending = null;
+        sendGatewaySearch(pending);
+      }
+      renderPane();
+      return;
+    }
+    if (m.view === 'gatewayRpc' && m.echo === 'gwopen') {
+      // The gateway's one-round-trip open: seed the transcript cache (the frame renders it),
+      // fold the live status in (it replaces the separate session.activity ask), and let the
+      // CLI export ask take over any other typed failure.
+      const ask = gwOpenAsk;
+      gwOpenAsk = null;
+      const sid = m.result?.sessionId ?? ask?.sessionId ?? thread;
+      const key = sid && sid !== 'new' && sid !== 'local' ? `session:${provider}:${sid}` : null;
+      const e = key ? cache.get(key) : null;
+      if (e?.timer) {
+        clearTimeout(e.timer);
+        e.timer = null;
+      }
+      if (m.error) {
+        if (ask && thread && ask.sessionId !== thread) {
+          renderPane();
+          return; // the ask belongs to a thread that is no longer open
+        }
+        if (m.error.code === 'not_found') {
+          sessionGone(sid, key);
+          return;
+        }
+        if (key) openThreadCli(key, sid, ask?.profile);
+        renderPane();
+        return;
+      }
+      if (!e) {
+        renderPane();
+        return;
+      }
+      // Mid-turn (the chatPage condition): a seed now would fold the user's just-sent message
+      // in from the server and the reply's commit would add it a second time. Leave the entry
+      // un-fetched so the next render re-asks once the turn lands.
+      if (chat.sending) {
+        e.loading = false;
+        e.fetched = false;
+        renderPane();
+        return;
+      }
+      e.loading = false;
+      e.fetched = true;
+      e.ts = Date.now();
+      e.error = null;
+      const r = m.result ?? {};
+      e.data = {
+        title: r.meta?.title ?? null,
+        messages: restMessages(r.messages),
+        meta: r.meta ?? null,
+      };
+      const live = r.live;
+      if (live) gwActivity = { processes: live.processes ?? [], subagents: live.subagents ?? [] };
+      renderPane();
+      return;
+    }
+    if (m.view === 'gatewayRpc' && m.echo === 'gwsess') {
+      // The open thread's stale re-read: map the REST page onto the transcript (the title an
+      // earlier open seeded stays), and let the CLI ask take over any other typed failure.
+      const ask = gwSessAsk;
+      gwSessAsk = null;
+      const sid = ask?.sessionId ?? thread;
+      const key = sid && sid !== 'new' && sid !== 'local' ? `session:${provider}:${sid}` : null;
+      const e = key ? cache.get(key) : null;
+      if (e?.timer) {
+        clearTimeout(e.timer);
+        e.timer = null;
+      }
+      if (ask && thread && ask.sessionId !== thread) {
+        renderPane();
+        return; // the thread moved on
+      }
+      if (m.error) {
+        if (m.error.code === 'not_found') {
+          sessionGone(sid, key);
+          return;
+        }
+        if (key) openThreadCli(key, sid, profile);
+        renderPane();
+        return;
+      }
+      if (!e) {
+        renderPane();
+        return;
+      }
+      if (chat.sending) {
+        // Mid-turn: same gate as the chatPage refetch — leave the entry un-fetched so the
+        // next render re-asks once the turn lands.
+        e.loading = false;
+        e.fetched = false;
+        renderPane();
+        return;
+      }
+      e.loading = false;
+      e.fetched = true;
+      e.ts = Date.now();
+      e.error = null;
+      e.data = { ...(e.data ?? {}), messages: restMessages(m.result?.messages) };
+      renderPane();
+      return;
+    }
+    if (m.view === 'gatewayRpc' && m.echo === 'gwusage') {
+      // The chip's full card: the normalized figures, or the typed error with its Retry.
+      if (gwUsageCardTimer) {
+        clearTimeout(gwUsageCardTimer);
+        gwUsageCardTimer = null;
+      }
+      gwUsageCardLoading = false;
+      const ask = gwUsageCardAsk;
+      gwUsageCardAsk = null;
+      if (!ask || ask.sessionId !== thread) {
+        renderPane();
+        return; // stale: the thread moved on between ask and answer
+      }
+      if (m.error) {
+        gwUsageCardError = m.error;
+        gwUsageCard = null;
+      } else {
+        gwUsageCardError = null;
+        gwUsageCard = m.result ?? null;
+      }
+      renderPane();
+      return;
+    }
+    if (m.view === 'gatewayRpc' && m.echo === 'gwusageov') {
+      // The usage card's window: the merged analytics bodies, or the typed error (the frame's
+      // Retry re-sends it; cached figures stay put until a good answer lands).
+      const ask = gwUsageOvAsk;
+      gwUsageOvAsk = null;
+      const key = ask?.key ?? usageKey();
+      const e = cache.get(key);
+      if (e?.timer) {
+        clearTimeout(e.timer);
+        e.timer = null;
+      }
+      if (e) {
+        e.loading = false;
+        if (m.error) e.error = m.error;
+        else {
+          e.fetched = true;
+          e.ts = Date.now();
+          e.error = null;
+          e.data = m.result ?? null;
+        }
+      }
+      renderPane();
+      return;
+    }
+    if (m.view === 'gatewayRpc' && m.echo === 'gwusagebars') {
+      // The plan/top-up bars: fail-open by contract — a refused or lost read is the
+      // "unavailable" note, never zeros.
+      if (gwUsageBarsTimer) {
+        clearTimeout(gwUsageBarsTimer);
+        gwUsageBarsTimer = null;
+      }
+      gwUsageBarsLoading = false;
+      gwUsageBars = m.error ? { available: false } : (m.result ?? { available: false });
       renderPane();
       return;
     }
@@ -2285,8 +3390,51 @@ window.AgentsConsole = (() => {
       return;
     }
     if (m.view === 'gatewayRequest' || m.view === 'gatewayEvent') {
-      // A finished turn may have started or ended background work — refresh the activity panel.
-      if (m.view === 'gatewayEvent' && m.type === 'message.complete') refreshGatewayActivity();
+      // A finished turn may have started or ended background work — refresh the activity panel —
+      // and carry the authoritative final usage into the chip (payload.usage, Usage|null).
+      if (m.view === 'gatewayEvent' && m.type === 'message.complete') {
+        refreshGatewayActivity();
+        if (!m.sessionId || m.sessionId === thread) {
+          gwUsage = m.payload?.usage ?? null;
+          applyUsageTick();
+        }
+      }
+      // The mid-turn usage ticker (~1/s): read payload.usage only (the top-level counters are
+      // deprecated), and only for the open session — another session's figures must not leak
+      // into the header.
+      if (m.view === 'gatewayEvent' && m.type === 'session.usage') {
+        if (!m.sessionId || m.sessionId === thread) {
+          gwUsage = m.payload?.usage ?? null;
+          applyUsageTick();
+        }
+        return;
+      }
+      // Store mutations from any client: the thread list is stale — re-read it (the 20 s
+      // AUTO_REFRESH backstop stays either way).
+      if (m.view === 'gatewayEvent' && m.type === 'sessions.changed') {
+        invalidateSessions();
+        renderPane();
+        return;
+      }
+      // Auto-titling renamed a session: patch the cached row (and the open head) in place.
+      if (m.view === 'gatewayEvent' && m.type === 'session.title') {
+        const p = m.payload ?? {};
+        const sid = p.session_id ?? m.sessionId;
+        const title = typeof p.title === 'string' ? p.title : null;
+        if (sid && title) {
+          const se = cache.get(sessionsKey());
+          if (se?.data && Array.isArray(se.data.sessions)) {
+            const row = se.data.sessions.find((r) => r.id === sid);
+            if (row) row.title = title;
+          }
+          if (thread === sid) {
+            const oe = cache.get(`session:${provider}:${sid}`);
+            if (oe?.data) oe.data = { ...oe.data, title };
+          }
+          renderPane();
+        }
+        return;
+      }
       // Tool calls stream in per turn: track them by id so the strip shows live progress.
       if (m.view === 'gatewayEvent' && (m.type === 'tool.start' || m.type === 'tool.started')) {
         const p = m.payload ?? {};
@@ -2340,16 +3488,9 @@ window.AgentsConsole = (() => {
     if (m.view === 'voiceSession' && m.sessionId) {
       // The voice assistant just talked in this Hermes session. When the Chat tab has nothing
       // of its own open, adopt it so the user lands in the live conversation instead of the
-      // blank welcome screen.
+      // blank welcome screen — through the same open path a sidebar click takes.
       if (!thread || thread === 'new' || thread === 'local') {
-        thread = m.sessionId;
-        ensure(`session:${provider}:${m.sessionId}`, {
-          view: 'session',
-          sessionId: m.sessionId,
-          provider,
-          profile: profile || undefined,
-        });
-        renderPane();
+        openThread({ id: m.sessionId, profile: profile || undefined }, { jump: false });
       }
       return;
     }
@@ -2524,16 +3665,19 @@ window.AgentsConsole = (() => {
       return;
     }
     if (m.view === 'sessionDelete') {
-      // The delete landed: drop the confirm, close the thread if the one deleted was the open one,
-      // and re-read the list — the optimistic row drop is kept on success and restored on failure,
-      // so the list always ends up matching the server.
+      // The delete landed: drop the confirm, close the thread if the one deleted was the open
+      // one, and re-read the list — the optimistic row drop is kept on success and restored on
+      // failure, so the list always ends up matching the server.
       confirmDeleteId = null;
       if (m.error) chat.error = m.error;
-      else if (thread === m.sessionId) thread = null;
+      else if (thread === m.sessionId) {
+        thread = null;
+        clearGwUsage();
+      }
       const se = entry(sessionsKey());
       se.fetched = false;
-      clearTimeout(se.timer);
-      ensure(sessionsKey(), { view: 'sessions', provider, profile: profile || undefined });
+      // An ask already in flight keeps its timer and its answer; otherwise re-read now.
+      if (!se.loading) askSessionsList();
       renderPane();
       return;
     }
