@@ -103,6 +103,9 @@ window.AgentsConsole = (() => {
   let voiceMode = false; // the voice-conversation loop: reply spoken, mic re-armed
   let threadQuery = ''; // the sidebar search text
   let draft = ''; // the composer's half-typed message, kept across re-renders
+  let attachOpen = false; // the composer's + menu is open
+  let linkOpen = false; // the + menu's inline "add link" field is open
+  let linkDraft = ''; // the half-typed link URL
   let voice = { listening: false, error: null }; // dictation state of the composer's mic
   let voiceTimer = null; // the mic's give-up timer
   let composerSubmit = null; // the open composer's submit, for the voice loop's auto-send
@@ -782,6 +785,86 @@ window.AgentsConsole = (() => {
     });
 
   /**
+   * Opens a native file or folder dialog through the shell and resolves to the chosen path, or null
+   * when the user cancels or no shell dialog is available (the browser preview). The path is meant to
+   * be dropped into the draft as an @reference the gateway expands into the model's context.
+   */
+  const pickPath = async (command, title) => {
+    if (!TAURI) return null;
+    try {
+      return (await TAURI(command, { title })) ?? null;
+    } catch {
+      return null;
+    }
+  };
+
+  /** Appends a reference (an @path or a bare link) to the draft, closes the + menu, and re-renders. */
+  const insertDraft = (text) => {
+    const sep = draft && !/\s$/.test(draft) ? ' ' : '';
+    draft = draft + sep + text + ' ';
+    attachOpen = false;
+    linkOpen = false;
+    linkDraft = '';
+    renderPane();
+  };
+
+  /**
+   * The + menu above the composer: attach a photo/file, a folder, or a link. Each becomes an @path /
+   * URL in the draft; the agent reads the reference as context. Null when the menu is closed.
+   *
+   * Returns: a menu element, or null.
+   */
+  const attachMenu = () => {
+    if (!attachOpen && !linkOpen) return null;
+    const opt = (text, onclick) =>
+      el('button', { type: 'button', class: 'hz-attach-opt', text, onclick });
+    return el(
+      'div',
+      { class: 'hz-attach-menu' },
+      opt('Photo or file', async () => {
+        const p = await pickPath('pick_file', 'Attach a file or image');
+        if (p) insertDraft('@' + p);
+      }),
+      opt('Folder', async () => {
+        const p = await pickPath('pick_folder', 'Choose a folder');
+        if (p) insertDraft('@' + p);
+      }),
+      opt('Link', () => {
+        linkOpen = !linkOpen;
+        renderPane();
+      }),
+      linkOpen
+        ? el(
+            'div',
+            { class: 'hz-attach-link' },
+            el(
+              'textarea',
+              {
+                class: 'hz-input',
+                rows: '1',
+                placeholder: 'https://',
+                'aria-label': 'Link URL',
+                oninput: (ev) => {
+                  linkDraft = ev.target.value;
+                },
+                onkeydown: (ev) => {
+                  if (ev.key === 'Enter' && !ev.isComposing) {
+                    ev.preventDefault();
+                    if (linkDraft.trim()) insertDraft(linkDraft.trim());
+                  }
+                },
+              },
+              linkDraft,
+            ),
+            opt('Add', () => {
+              if (linkDraft.trim()) insertDraft(linkDraft.trim());
+            }),
+          )
+        : null,
+    );
+  };
+
+  /**
    * The composer dock: the mode row (permission mode, run target, voice loop) over the input row
    * (textarea, mic, send). Enter sends, Shift+Enter adds a line; the draft lives in `draft` so a
    * re-render mid-typing keeps it. opts.msg builds the sidekick message for one send.
@@ -837,9 +920,26 @@ window.AgentsConsole = (() => {
           voiceToggle(),
         ),
       ),
+      attachMenu(),
       el(
         'div',
         { class: 'hz-composer' },
+        el('button', {
+          type: 'button',
+          class: 'hz-attach-btn',
+          title: 'Attach a file, folder or link',
+          'aria-label': 'Attach',
+          text: '+',
+          disabled: chat.sending || undefined,
+          onclick: () => {
+            attachOpen = !attachOpen;
+            if (!attachOpen) {
+              linkOpen = false;
+              linkDraft = '';
+            }
+            renderPane();
+          },
+        }),
         area,
         el('button', {
           type: 'button',

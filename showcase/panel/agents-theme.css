@@ -134,6 +134,57 @@
   white-space: nowrap;
   color: var(--hz-muted);
 }
+/* The composer's + attach trigger and its menu (photo/file, folder, link). */
+:is(#pane-sessions, #pane-chat) .hz-attach-btn {
+  flex: 0 0 auto;
+  width: 2rem;
+  height: 2rem;
+  font-size: 1.15rem;
+  line-height: 1;
+  color: var(--hz-muted);
+  background: transparent;
+  border: 1px solid var(--hz-stroke-nous);
+  border-radius: var(--hz-radius-sm);
+  cursor: pointer;
+}
+:is(#pane-sessions, #pane-chat) .hz-attach-btn:hover {
+  color: var(--hz-primary);
+  border-color: var(--hz-primary);
+}
+:is(#pane-sessions, #pane-chat) .hz-attach-menu {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+  padding: 0.45rem 0.5rem;
+  margin-bottom: 0.4rem;
+  background: var(--hz-card);
+  border: 1px solid var(--hz-stroke-nous);
+  border-radius: var(--hz-radius-sm);
+}
+:is(#pane-sessions, #pane-chat) .hz-attach-opt {
+  padding: 0.3rem 0.65rem;
+  font-size: 0.8rem;
+  color: var(--hz-foreground);
+  background: transparent;
+  border: 1px solid var(--hz-stroke-nous);
+  border-radius: var(--hz-radius-sm);
+  cursor: pointer;
+}
+:is(#pane-sessions, #pane-chat) .hz-attach-opt:hover {
+  color: var(--hz-primary);
+  border-color: var(--hz-primary);
+}
+:is(#pane-sessions, #pane-chat) .hz-attach-link {
+  display: flex;
+  flex: 1 1 100%;
+  gap: 0.4rem;
+  align-items: center;
+}
+:is(#pane-sessions, #pane-chat) .hz-attach-link .hz-input {
+  flex: 1;
+  min-width: 0;
+}
 
 :is(#pane-sessions, #pane-chat) .hz-tabs {
   display: inline-flex;

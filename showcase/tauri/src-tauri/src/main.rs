@@ -608,6 +608,20 @@ async fn pick_folder(app: AppHandle, title: Option<String>, start: Option<String
     d.blocking_pick_folder()?.into_path().ok().map(|p| p.to_string_lossy().into_owned())
 }
 
+/// The panel's "Attach…" file dialog: pick an image or document so the chat can hand it to the agent
+/// as an @path reference (the gateway expands the reference into the model's context). The chosen
+/// file's full path, or None when cancelled. Async, so the wait isn't on the main thread (the dialog
+/// itself runs there).
+#[tauri::command]
+async fn pick_file(app: AppHandle, title: Option<String>) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    let d = app
+        .dialog()
+        .file()
+        .set_title(title.unwrap_or_else(|| "Attach a file".into()));
+    d.blocking_pick_file()?.into_path().ok().map(|p| p.to_string_lossy().into_owned())
+}
+
 /// Closes the guide without the drop-in (the chat-only guide is done).
 #[tauri::command]
 fn guide_close(app: AppHandle) {
@@ -1940,7 +1954,7 @@ fn main() {
         .manage(HighlightChord(Mutex::new(vec!["control".into(), "command".into()])))
         .manage(VoiceModel(Mutex::new(None)))
         .manage(PermGuide(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![buddy, ink_wait, set_hot, set_hit_rects, sidecar_send, set_typing, perm_status, perm_request, perm_guide, screen_check, open_settings, onboarding_finish, guide_close, panel_hide, pick_folder, esc_watch, relaunch, focus_guide, guide_aside, drag_window])
+        .invoke_handler(tauri::generate_handler![buddy, ink_wait, set_hot, set_hit_rects, sidecar_send, set_typing, perm_status, perm_request, perm_guide, screen_check, open_settings, onboarding_finish, guide_close, panel_hide, pick_folder, pick_file, esc_watch, relaunch, focus_guide, guide_aside, drag_window])
         .on_menu_event(|app, e| match e.id.as_ref() {
             "quit" => app.exit(0),
             "restart" => spawn_sidecar(app),

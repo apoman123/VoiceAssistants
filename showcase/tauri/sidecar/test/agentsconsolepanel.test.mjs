@@ -861,4 +861,42 @@ const PROVIDERS_ANSWER = {
   );
 }
 
+// --- the + button opens the attach menu; Link drops a URL into the draft -------------------------
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  s.openChat();
+  const plus = s.chatPane.walk().find((n) => n.className === 'hz-attach-btn');
+  assert.ok(plus, 'the + attach button renders');
+  plus.listeners.click();
+  let texts = s.chatPane.walk().map((n) => n.textContent);
+  assert.ok(
+    texts.some((t) => /Photo or file/.test(t)),
+    'the menu offers a photo/file',
+  );
+  assert.ok(
+    texts.some((t) => /Folder/.test(t)),
+    'the menu offers a folder',
+  );
+  assert.ok(
+    texts.some((t) => /^Link$/.test(t)),
+    'the menu offers a link',
+  );
+  // Link opens an inline URL field; typing + Add drops the URL into the composer draft.
+  const linkOpt = s.chatPane.walk().find((n) => n.tagName === 'BUTTON' && n.textContent === 'Link');
+  linkOpt.listeners.click();
+  const linkArea = s.chatPane
+    .walk()
+    .find((n) => n.tagName === 'TEXTAREA' && n.attributes['aria-label'] === 'Link URL');
+  assert.ok(linkArea, 'the link URL field opens');
+  linkArea.listeners.input({ target: { value: 'https://example.com' } });
+  const addBtn = s.chatPane.walk().find((n) => n.tagName === 'BUTTON' && n.textContent === 'Add');
+  addBtn.listeners.click();
+  const composer = s.chatPane
+    .walk()
+    .find((n) => n.tagName === 'TEXTAREA' && n.attributes['aria-label'] === 'Message');
+  assert.match(composer.textContent, /https:\/\/example\.com/, 'the URL lands in the draft');
+}
+
 console.log('agentsconsolepanel tests: passed');
