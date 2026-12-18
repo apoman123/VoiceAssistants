@@ -13,6 +13,7 @@ window.AgentsConsole = (() => {
   const SPEAK_LIMIT = 4000; // the longest reply handed to the speaker in one read-aloud
   const VOICE_TIMEOUT_MS = 30_000; // how long the mic waits for a transcript before giving up
   const REQUEST_TIMEOUT_MS = 25_000; // how long a console view waits for its answer before a typed timeout
+  const LOGS_POLL_MS = 5_000; // the logs card's auto-refresh cadence (the dashboard's poll rate)
   // The permission-mode vocabulary, mirrored from the sidecar's permission.mjs (same contract):
   // the picker offers them in this order and every git write rides along with the pick.
   const PERM_MODES = [
@@ -124,6 +125,24 @@ window.AgentsConsole = (() => {
     execNote: '',
     speakNote: '',
   };
+  // The logs card: the gateway log tail's filters, the last answer and the auto-refresh timer.
+  // data is the last {file, lines} result; timer is the 5 s poll's interval id; stickBottom is
+  // the scroll-follow flag (the reader sits at the bottom, so new lines should scroll into view).
+  let logs = {
+    file: 'agent',
+    level: 'ALL',
+    component: 'all',
+    lines: 100,
+    auto: false,
+    data: null,
+    error: null,
+    loading: false,
+    timer: null,
+    stickBottom: true,
+  };
+  // The logs scroll container captured on render (the streamNode pattern) so the pane can stick
+  // it back to the bottom after a redraw without a layout pass.
+  let logsNode = null;
 
   /** The cache entry for a view key, created on first use. */
   const entry = (key) => {
@@ -250,6 +269,9 @@ window.AgentsConsole = (() => {
     const pane = document.getElementById('pane-sessions');
     if (!pane || pane.hidden) return;
     pane.replaceChildren(...page());
+    // Stick the logs box to its newest line when the reader is at the bottom (the container was
+    // captured during this pass's build, the streamNode pattern).
+    if (logs.stickBottom && logsNode) logsNode.scrollTop = logsNode.scrollHeight;
   };
 
   // ----- small pieces -----
@@ -1891,6 +1913,211 @@ window.AgentsConsole = (() => {
     );
   };
 
+  // ----- the logs card -----
+  // The gateway log tail in the Sessions pane: file/level/component/line-count filters, an
+  // optional 5-second auto-refresh, and a bottom-sticking scroll box. Wire contract: a
+  // hermes_gateway request with action 'logs' and echo 'logs' — 'ALL' level and 'all'
+  // component ride as null — answered by a gatewayRpc reply carrying {file, lines}.
+
+  /** Is the Sessions pane (home of the logs card) actually on screen? */
+  const logsPaneVisible = () => {
+    const pane = document.getElementById('pane-sessions');
+    return !!pane && !pane.hidden && !document.hidden;
+  };
+
+  /** Clear the auto-refresh interval; callers keep (or drop) the auto pick as their case needs. */
+  const clearLogsTimer = () => {
+    if (logs.timer !== null) {
+      clearInterval(logs.timer);
+      logs.timer = null;
+    }
+  };
+
+  /** The logs request for the current filters, normalized to the gateway contract. */
+  const logsRequest = () => ({
+    type: 'hermes_gateway',
+    action: 'logs',
+    file: logs.file,
+    level: logs.level === 'ALL' ? null : logs.level,
+    component: logs.component === 'all' ? null : logs.component,
+    lines: logs.lines,
+    echo: 'logs',
+  });
+
+  /** Ask for the tail now; the answer lands in onMessage (echo 'logs'). Callers redraw. */
+  const sendLogsRequest = () => {
+    logs.loading = true;
+    logs.error = null;
+    send(logsRequest(), (error) => {
+      logs.loading = false;
+      logs.error = error;
+      logs.auto = false; // a bridge that refuses will not start answering: stop the poll too
+      clearLogsTimer();
+      renderPane();
+    });
+  };
+
+  /** Refresh / Retry / a filter change: re-ask with the current picks and redraw. */
+  const refreshLogs = () => {
+    sendLogsRequest();
+    renderPane();
+  };
+
+  /** One auto-refresh tick: poll only while the card's pane is on screen. */
+  const logsTick = () => {
+    if (!logsPaneVisible()) {
+      clearLogsTimer(); // tab switch or hidden window: stop until a render re-arms it
+      return;
+    }
+    sendLogsRequest(); // no redraw here — the answer redraws when it lands
+  };
+
+  /** Arm the poll when auto-refresh is on and the pane is visible; idempotent. */
+  const ensureLogsTimer = () => {
+    if (logs.auto && logs.timer === null && logsPaneVisible()) {
+      logs.timer = setInterval(logsTick, LOGS_POLL_MS);
+    }
+  };
+
+  /**
+   * The tail as a scroll box: one .hz-log-line per entry — the line rides through textContent,
+   * never markup — with the level word picked up by data-level for the tint. The node is
+   * captured on render (the streamNode pattern) so renderPane can stick it back to the bottom,
+   * and its scroll listener releases the stick once the reader is more than 24px off the end.
+   */
+  const logsBox = (lines) => {
+    const levelOf = (text) =>
+      /\bERROR\b/.test(text) ? 'ERROR' : /\bWARNING\b/.test(text) ? 'WARNING' : null;
+    const box = el(
+      'div',
+      { class: 'hz-logs' },
+      ...lines.map((line) => {
+        const text = String(line ?? '');
+        const level = levelOf(text);
+        return el('div', {
+          class: 'hz-log-line',
+          ...(level ? { 'data-level': level } : {}),
+          text,
+        });
+      }),
+    );
+    logsNode = box;
+    box.addEventListener('scroll', () => {
+      const away = box.scrollHeight - box.scrollTop - box.clientHeight;
+      logs.stickBottom = away <= 24;
+    });
+    return box;
+  };
+
+  /** One labelled filter select for the card's control row; picking it re-asks immediately. */
+  const logsPicker = (label, value, options, onpick) =>
+    el(
+      'label',
+      { class: 'hz-picker' },
+      el('span', { class: 'hz-picker-label', text: label }),
+      el(
+        'select',
+        {
+          'aria-label': label,
+          onchange: (ev) => {
+            onpick(ev.target.value);
+            refreshLogs();
+          },
+        },
+        ...options.map((o) =>
+          el('option', { value: String(o), selected: String(o) === String(value) }, String(o)),
+        ),
+      ),
+    );
+
+  /**
+   * The Logs card: the gateway log tail behind its filters. Collapsed by default, like the
+   * other details-column cards; nothing is asked for until the user pulls Refresh, changes a
+   * filter or arms the auto-refresh.
+   */
+  const logsCard = () => {
+    ensureLogsTimer(); // re-arm after a pane-hidden stop or a tab switch back
+    logsNode = null; // recaptured by logsBox only when the tail actually renders
+    const lines = Array.isArray(logs.data?.lines) ? logs.data.lines : [];
+    let body;
+    if (logs.error) {
+      body = el(
+        'div',
+        { class: 'hz-frame-error' },
+        el('p', {
+          class: 'hz-note hz-note-error',
+          text: logs.error.message ?? 'The logs could not be read.',
+        }),
+        el('button', {
+          type: 'button',
+          class: 'px btn ghost mini',
+          text: 'Retry',
+          onclick: () => refreshLogs(),
+        }),
+      );
+    } else if (logs.loading && !logs.data) {
+      body = el('p', { class: 'hz-note', text: 'Loading…' });
+    } else if (!logs.data) {
+      body = el('p', { class: 'hz-note', text: 'Press Refresh to load the log tail.' });
+    } else if (lines.length === 0) {
+      // A missing log file answers with an empty tail — that is the empty state, not an error.
+      body = el('p', { class: 'hz-note', text: 'No log lines yet.' });
+    } else {
+      body = logsBox(lines);
+    }
+    return el(
+      'details',
+      { class: 'hz-card' },
+      el('summary', { text: 'Logs' }),
+      el(
+        'div',
+        { class: 'hz-token-row' },
+        logsPicker('Log file', logs.file, ['agent', 'errors', 'gateway'], (v) => {
+          logs.file = v;
+        }),
+        logsPicker('Min level', logs.level, ['ALL', 'DEBUG', 'INFO', 'WARNING', 'ERROR'], (v) => {
+          logs.level = v;
+        }),
+        logsPicker(
+          'Component',
+          logs.component,
+          ['all', 'gateway', 'agent', 'tools', 'cli', 'cron'],
+          (v) => {
+            logs.component = v;
+          },
+        ),
+        logsPicker('Lines', logs.lines, [50, 100, 200, 500], (v) => {
+          logs.lines = Number(v);
+        }),
+        el('button', {
+          type: 'button',
+          class: `hz-mode-btn${logs.auto ? ' hz-mode-btn-on' : ''}`,
+          'aria-pressed': logs.auto ? 'true' : 'false',
+          title: 'Refetch the tail every 5 seconds',
+          text: logs.auto ? 'Auto on' : 'Auto 5s',
+          onclick: () => {
+            if (logs.auto) {
+              logs.auto = false;
+              clearLogsTimer();
+              renderPane();
+            } else {
+              logs.auto = true;
+              ensureLogsTimer();
+              refreshLogs(); // first tail now, not 5 seconds from now
+            }
+          },
+        }),
+        el('button', {
+          type: 'button',
+          class: 'px btn ghost mini',
+          text: 'Refresh',
+          onclick: () => refreshLogs(),
+        }),
+      ),
+      body,
+    );
+  };
+
   /** The right-hand column: provider status, app connection, workspace, per-provider sections. */
   const detailsColumn = () =>
     el(
@@ -1901,6 +2128,7 @@ window.AgentsConsole = (() => {
       gitCard(),
       artifactsCard(),
       profilesCard(),
+      logsCard(),
     );
 
   /**
@@ -2037,6 +2265,22 @@ window.AgentsConsole = (() => {
     if (m.view === 'gatewayRpc' && m.echo === 'gwact') {
       // The status panel's activity query came back: processes + subagents for the open session.
       gwActivity = m.error ? null : (m.result ?? null);
+      renderPane();
+      return;
+    }
+    if (m.view === 'gatewayRpc' && m.echo === 'logs') {
+      // The logs card's answer: fold the tail in, or the typed error. An error stops the
+      // auto-refresh too — a failing file is not polled every 5 seconds.
+      logs.loading = false;
+      if (m.error) {
+        logs.error = m.error;
+        logs.data = null;
+        logs.auto = false;
+        clearLogsTimer();
+      } else {
+        logs.error = null;
+        logs.data = m.result ?? null;
+      }
       renderPane();
       return;
     }

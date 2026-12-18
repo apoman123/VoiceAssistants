@@ -19,6 +19,17 @@ const fakeNode = (tag) => {
     hidden: false,
     value: '',
     style: {},
+    // Scroll geometry for the logs box: the content height derives from the children (16px a
+    // line, the .hz-log-line line box) unless a test pins an explicit value.
+    scrollTop: 0,
+    clientHeight: 0,
+    _scrollHeight: null,
+    get scrollHeight() {
+      return node._scrollHeight ?? node.children.length * 16;
+    },
+    set scrollHeight(v) {
+      node._scrollHeight = v;
+    },
     _text: '',
     set className(v) {
       node.attributes.class = v;
@@ -83,6 +94,12 @@ const setup = ({ tauri = true } = {}) => {
       return id;
     },
     clearTimeout: (id) => timers.delete(id),
+    setInterval: (fn, ms) => {
+      const id = nextTimer++;
+      timers.set(id, { fn, ms, interval: true });
+      return id;
+    },
+    clearInterval: (id) => timers.delete(id),
     document: {
       createElement: (tag) => fakeNode(tag),
       getElementById: (id) =>
@@ -977,6 +994,225 @@ const PROVIDERS_ANSWER = {
     0,
     'removing the chip empties the tray',
   );
+}
+
+// --- the logs card: four filter selects and the auto-refresh toggle -----------------------------
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  const card = () =>
+    s.pane.walk().find((n) => n.tagName === 'DETAILS' && n.children[0]?.textContent === 'Logs');
+  const logsCard = card();
+  assert.ok(logsCard, 'the details column carries a Logs card');
+  const labels = logsCard
+    .walk()
+    .filter((n) => n.tagName === 'SELECT')
+    .map((n) => n.attributes['aria-label']);
+  assert.deepEqual(labels, ['Log file', 'Min level', 'Component', 'Lines'], 'four filter selects');
+  const auto = logsCard
+    .walk()
+    .find((n) => n.tagName === 'BUTTON' && n.className.startsWith('hz-mode-btn'));
+  assert.ok(auto, 'the card carries the auto-refresh toggle');
+  assert.equal(auto.attributes['aria-pressed'], 'false', 'auto-refresh starts off');
+  assert.ok(
+    logsCard.walk().some((n) => n.tagName === 'BUTTON' && n.textContent === 'Refresh'),
+    'a manual Refresh rides along',
+  );
+  assert.ok(
+    !s.sent.some((m) => m.action === 'logs'),
+    'nothing goes out until the user asks for it',
+  );
+}
+
+// --- the logs filters: picking one re-sends with the contract's normalized values ---------------
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  const card = () =>
+    s.pane.walk().find((n) => n.tagName === 'DETAILS' && n.children[0]?.textContent === 'Logs');
+  const sel = (label) =>
+    card()
+      .walk()
+      .find((n) => n.tagName === 'SELECT' && n.attributes['aria-label'] === label);
+  card()
+    .walk()
+    .find((n) => n.tagName === 'BUTTON' && n.textContent === 'Refresh')
+    .listeners.click();
+  let req = s.sent.at(-1);
+  assert.equal(req.type, 'hermes_gateway');
+  assert.equal(req.action, 'logs');
+  assert.equal(req.file, 'agent');
+  assert.equal(req.level, null, 'the ALL level rides as null');
+  assert.equal(req.component, null, "the 'all' component rides as null");
+  assert.equal(req.lines, 100);
+  assert.equal(req.echo, 'logs');
+  sel('Min level').listeners.change({ target: { value: 'ERROR' } });
+  assert.equal(s.sent.at(-1).level, 'ERROR', 'the level pick rides on the wire');
+  sel('Component').listeners.change({ target: { value: 'tools' } });
+  assert.equal(s.sent.at(-1).component, 'tools');
+  sel('Lines').listeners.change({ target: { value: '500' } });
+  assert.equal(s.sent.at(-1).lines, 500, 'the line count rides as a number');
+  sel('Log file').listeners.change({ target: { value: 'errors' } });
+  assert.equal(s.sent.at(-1).file, 'errors');
+}
+
+// --- the logs answer: one text node per line, never markup, level carried for the tint ----------
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'gatewayRpc',
+    echo: 'logs',
+    method: 'logs',
+    result: { file: 'agent', lines: ['10:00:00 ERROR <b>boom</b>', '10:00:01 plain line'] },
+  });
+  const card = s.pane
+    .walk()
+    .find((n) => n.tagName === 'DETAILS' && n.children[0]?.textContent === 'Logs');
+  const box = card.walk().find((n) => n.className === 'hz-logs');
+  assert.ok(box, 'the tail renders in a scroll box');
+  assert.equal(box.children.length, 2, 'one line node per entry');
+  assert.ok(
+    box.children.every((n) => n.className === 'hz-log-line'),
+    'every entry is a log line',
+  );
+  assert.equal(
+    box.children[0].textContent,
+    '10:00:00 ERROR <b>boom</b>',
+    'the line is verbatim text, not parsed markup',
+  );
+  assert.equal(box.children[0].children.length, 0, 'no elements were made out of the line');
+  assert.equal(
+    box.children[0].attributes['data-level'],
+    'ERROR',
+    'the ERROR line carries its level',
+  );
+  assert.equal(box.children[1].attributes['data-level'], undefined, 'a plain line carries none');
+}
+
+// --- a failing logs read: the message shows, Retry re-sends, the poll stays dead ----------------
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'gatewayRpc',
+    echo: 'logs',
+    method: 'logs',
+    error: { code: 'logs_unavailable', message: 'No gateway log found.' },
+  });
+  const card = () =>
+    s.pane.walk().find((n) => n.tagName === 'DETAILS' && n.children[0]?.textContent === 'Logs');
+  assert.ok(
+    card()
+      .walk()
+      .some((n) => /No gateway log found\./.test(n.textContent)),
+    'the error message renders',
+  );
+  const retry = card()
+    .walk()
+    .find((n) => n.tagName === 'BUTTON' && n.textContent === 'Retry');
+  assert.ok(retry, 'the error state offers Retry');
+  const before = s.sent.length;
+  retry.listeners.click();
+  assert.equal(s.sent.length, before + 1, 'Retry re-sent exactly one request');
+  assert.equal(s.sent.at(-1).action, 'logs');
+}
+
+// --- auto-refresh: the toggle arms a 5 s poll, an error answer clears it ------------------------
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  const autoBtn = () =>
+    s.pane
+      .walk()
+      .find(
+        (n) =>
+          n.tagName === 'BUTTON' &&
+          n.className.startsWith('hz-mode-btn') &&
+          /Auto/.test(n.textContent),
+      );
+  autoBtn().listeners.click();
+  assert.equal(autoBtn().attributes['aria-pressed'], 'true', 'the toggle reads pressed');
+  const poll = () => [...s.timers.values()].find((t) => t.ms === 5000);
+  assert.ok(poll(), 'auto-refresh armed a 5 s interval');
+  const before = s.sent.length;
+  poll().fn(); // the interval fires: a fresh tail request goes out
+  assert.equal(s.sent.length, before + 1, 'the tick refetched the tail');
+  assert.equal(s.sent.at(-1).action, 'logs');
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'gatewayRpc',
+    echo: 'logs',
+    method: 'logs',
+    error: { code: 'logs_unreachable', message: 'Sidecar unreachable.' },
+  });
+  assert.ok(!poll(), 'an error answer stopped the poll');
+  autoBtn().listeners.click();
+  assert.ok(poll(), 'toggling back on re-arms the interval');
+  autoBtn().listeners.click();
+  assert.ok(!poll(), 'toggling off clears the interval');
+}
+
+// --- an empty tail is the empty state, not an error ---------------------------------------------
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'gatewayRpc',
+    echo: 'logs',
+    method: 'logs',
+    result: { file: 'agent', lines: [] },
+  });
+  const card = s.pane
+    .walk()
+    .find((n) => n.tagName === 'DETAILS' && n.children[0]?.textContent === 'Logs');
+  assert.ok(card, 'the Logs card renders');
+  assert.ok(
+    card.walk().some((n) => n.textContent === 'No log lines yet.'),
+    'an empty tail says so',
+  );
+  assert.ok(!card.walk().some((n) => n.className === 'hz-logs'), 'no scroll box for an empty tail');
+}
+
+// --- stick-to-bottom: the first load sticks, a scrolled-up reader is left alone -----------------
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  const answer = (lines) =>
+    s.console2.onMessage({
+      kind: 'agents',
+      view: 'gatewayRpc',
+      echo: 'logs',
+      method: 'logs',
+      result: { file: 'agent', lines },
+    });
+  const box = () => s.pane.walk().find((n) => n.className === 'hz-logs');
+  answer(['one', 'two', 'three']);
+  let b = box();
+  assert.ok(b, 'the tail renders');
+  assert.equal(b.scrollTop, b.scrollHeight, 'the first load sticks to the bottom');
+  // 30 px off the bottom: the reader took the wheel — the next draw must not yank them down.
+  b.scrollTop = b.scrollHeight - 30;
+  b.listeners.scroll();
+  answer(['one', 'two', 'three', 'four']);
+  b = box();
+  assert.equal(b.scrollTop, 0, 'a scrolled-up reader is not yanked back down');
+  // Back within the 24 px grace: the stick re-engages.
+  b.scrollTop = b.scrollHeight - 20;
+  b.listeners.scroll();
+  answer(['one', 'two', 'three', 'four', 'five']);
+  b = box();
+  assert.equal(b.scrollTop, b.scrollHeight, 'returning to the bottom re-sticks');
 }
 
 console.log('agentsconsolepanel tests: passed');

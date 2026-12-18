@@ -6,6 +6,7 @@ import { EventEmitter } from 'node:events';
 import {
   HermesGateway,
   gatewayChatTurn,
+  gatewayLogs,
   gatewaySessionActivity,
   ensureHermesServer,
   stopHermesServer,
@@ -108,6 +109,7 @@ assert.equal(hermesServeUrl(9121), 'http://127.0.0.1:9121');
   const ready = await connectP;
   assert.equal(ready.skin.name, 'default');
   assert.equal(events.length, 0, 'gateway.ready must not surface as a plain event');
+  assert.equal(gw.token, 'tok456', 'connect() caches the session token for the REST logs endpoint');
 
   // A normal event surfaces both as ('event', type, payload, sessionId) and as a typed event.
   ws.receive({
@@ -439,6 +441,178 @@ const submitted = (gw) => gw.sends.find((s) => s.method === 'prompt.submit');
   });
   await assert.rejects(turnP, /unsupported image/);
   assert.equal(submitted(gw), undefined, 'no submit happens when an attach is refused');
+}
+
+// ── gatewayLogs: the REST logs endpoint ──────────────────────────────────────────────────────
+// A fetch stand-in that records every (url, init) pair and answers from a queue of scripted
+// responses; the last entry repeats once the queue is exhausted.
+const logsFetch = (responses) => {
+  const calls = [];
+  const fn = async (url, init) => {
+    calls.push({ url: String(url), init });
+    const r = responses.length > 1 ? responses.shift() : responses[0];
+    if (r instanceof Error) throw r;
+    return {
+      ok: r.status >= 200 && r.status < 300,
+      status: r.status,
+      json: async () => r.body,
+      text: async () => (typeof r.body === 'string' ? r.body : JSON.stringify(r.body)),
+    };
+  };
+  fn.calls = calls;
+  return fn;
+};
+// A gateway whose dashboard reads are counted, so token caching/re-reads are observable.
+const logsGateway = (o = {}) => {
+  let htmlReads = 0;
+  const gw = new HermesGateway({
+    baseUrl: 'http://127.0.0.1:9120',
+    profile: o.profile ?? null,
+    fetchImpl: async () => {
+      htmlReads += 1;
+      return { ok: true, text: async () => htmlWithToken(o.token ?? 'tok-html') };
+    },
+  });
+  gw.token = o.tokenCached ?? null;
+  gw.htmlReads = () => htmlReads;
+  return gw;
+};
+
+// URL + query: file defaults, lines clamp to 1-500, 'ALL'/null/'' filters are dropped, the
+// profile rides only when the gateway has one, and the request is time-boxed.
+{
+  const f = logsFetch([{ status: 200, body: { file: 'errors', lines: ['a'] } }]);
+  const gw = logsGateway({ profile: 'edith' });
+  gw.token = 'tok-q';
+  const r = await gatewayLogs(
+    gw,
+    { file: 'errors', lines: 99999, level: 'ALL', component: null, search: '' },
+    { fetchImpl: f },
+  );
+  assert.equal(r.ok, true);
+  assert.equal(f.calls.length, 1);
+  assert.equal(
+    f.calls[0].url,
+    'http://127.0.0.1:9120/api/logs?file=errors&lines=500&profile=edith',
+    "'ALL' level and empty search are dropped; lines clamp to the server cap",
+  );
+  assert.ok(f.calls[0].init.signal instanceof AbortSignal, 'the request carries a timeout signal');
+  assert.equal(f.calls[0].init.headers['X-Hermes-Session-Token'], 'tok-q');
+  assert.equal(gw.htmlReads(), 0, 'a cached token is never re-read');
+
+  // Defaults and the other clamp edges.
+  await gatewayLogs(gw, { lines: 0 }, { fetchImpl: f });
+  await gatewayLogs(gw, { lines: 'abc' }, { fetchImpl: f });
+  await gatewayLogs(gw, { lines: null, level: 'all', component: 'ALL' }, { fetchImpl: f });
+  assert.equal(f.calls[1].url, 'http://127.0.0.1:9120/api/logs?file=agent&lines=1&profile=edith');
+  assert.equal(f.calls[2].url, 'http://127.0.0.1:9120/api/logs?file=agent&lines=100&profile=edith');
+  assert.equal(f.calls[3].url, 'http://127.0.0.1:9120/api/logs?file=agent&lines=100&profile=edith');
+
+  // No profile on the gateway -> no profile param at all.
+  const bare = logsFetch([{ status: 200, body: { lines: [] } }]);
+  await gatewayLogs(logsGateway(), { search: 'boom' }, { fetchImpl: bare });
+  assert.equal(
+    bare.calls[0].url,
+    'http://127.0.0.1:9120/api/logs?file=agent&lines=100&search=boom',
+  );
+}
+
+// Token handling: the cached token rides the header; when absent it is read from the dashboard,
+// and a 401 re-reads it once and retries with the fresh value.
+{
+  const gw = logsGateway({ token: 'tok-html' }); // tokenCached null -> must fetchToken()
+  const f = logsFetch([{ status: 200, body: { lines: ['x'] } }]);
+  const r = await gatewayLogs(gw, {}, { fetchImpl: f });
+  assert.equal(r.ok, true);
+  assert.equal(f.calls[0].init.headers['X-Hermes-Session-Token'], 'tok-html');
+  assert.equal(gw.htmlReads(), 1, 'the absent token was read from the dashboard HTML');
+}
+{
+  // 401 then 200: exactly one re-read of the token, one retry, and the cache is refreshed.
+  const gw = logsGateway({ tokenCached: 'stale' });
+  const f = logsFetch([
+    { status: 401, body: { error: 'expired' } },
+    { status: 200, body: { file: 'agent', lines: ['ok'] } },
+  ]);
+  const r = await gatewayLogs(gw, {}, { fetchImpl: f });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.lines, ['ok']);
+  assert.equal(f.calls.length, 2, 'one retry after the 401');
+  assert.equal(f.calls[0].init.headers['X-Hermes-Session-Token'], 'stale');
+  assert.equal(
+    f.calls[1].init.headers['X-Hermes-Session-Token'],
+    'tok-html',
+    'retry uses the fresh token',
+  );
+  assert.equal(gw.htmlReads(), 1, 'the token was re-read exactly once');
+  assert.equal(gw.token, 'tok-html', 'the rotated token is cached for later calls');
+}
+{
+  // 401 twice: still one retry only, then the typed logs_unauthorized.
+  const gw = logsGateway({ tokenCached: 'stale' });
+  const f = logsFetch([{ status: 401, body: { error: 'expired' } }]);
+  const r = await gatewayLogs(gw, {}, { fetchImpl: f });
+  assert.equal(r.ok, false);
+  assert.equal(r.error.code, 'logs_unauthorized');
+  assert.equal(f.calls.length, 2, 'the retry happens exactly once');
+  assert.equal(gw.htmlReads(), 1);
+}
+
+// Success shapes: 200 returns the backend's file/lines; a missing or null lines key is [].
+{
+  const gw = logsGateway({ tokenCached: 't' });
+  const f = logsFetch([
+    { status: 200, body: { file: 'gateway', lines: ['l1', 'l2'] } },
+    { status: 200, body: { file: 'gateway' } },
+    { status: 200, body: { lines: null } },
+  ]);
+  const r1 = await gatewayLogs(gw, { file: 'gateway' }, { fetchImpl: f });
+  assert.deepEqual(JSON.parse(JSON.stringify(r1)), {
+    ok: true,
+    file: 'gateway',
+    lines: ['l1', 'l2'],
+  });
+  const r2 = await gatewayLogs(gw, { file: 'gateway' }, { fetchImpl: f });
+  assert.deepEqual(r2.lines, [], 'a missing lines key reads as an empty page');
+  const r3 = await gatewayLogs(gw, {}, { fetchImpl: f });
+  assert.deepEqual(r3.lines, [], 'a null lines key reads as an empty page');
+  assert.equal(r3.file, 'agent', 'the file falls back to the requested one');
+}
+
+// Typed failures: 404 -> logs_unavailable, 400 -> bad_request with the backend detail,
+// a throwing fetch -> logs_unreachable, and unknown file/component -> bad_request with no
+// round-trip at all.
+{
+  const gw = logsGateway({ tokenCached: 't' });
+  const nf = logsFetch([{ status: 404, body: { error: 'no route' } }]);
+  const r = await gatewayLogs(gw, {}, { fetchImpl: nf });
+  assert.equal(r.ok, false);
+  assert.equal(r.error.code, 'logs_unavailable');
+  assert.equal(r.error.message, "This Hermes version doesn't expose the logs API.");
+
+  const ok400 = logsFetch([{ status: 400, body: { error: 'unknown level "TRACE"' } }]);
+  const r400 = await gatewayLogs(gw, { level: 'TRACE' }, { fetchImpl: ok400 });
+  assert.equal(r400.error.code, 'bad_request');
+  assert.equal(r400.error.message, 'unknown level "TRACE"', 'the backend detail passes through');
+
+  const text400 = logsFetch([{ status: 400, body: 'lines out of range' }]);
+  const rText = await gatewayLogs(gw, {}, { fetchImpl: text400 });
+  assert.equal(rText.error.code, 'bad_request');
+  assert.equal(rText.error.message, 'lines out of range', 'a plain-text detail passes through too');
+
+  const boom = logsFetch([new Error('ECONNREFUSED')]);
+  const rNet = await gatewayLogs(gw, {}, { fetchImpl: boom });
+  assert.equal(rNet.ok, false);
+  assert.equal(rNet.error.code, 'logs_unreachable');
+  assert.match(rNet.error.message, /ECONNREFUSED/);
+
+  const never = logsFetch([{ status: 200, body: { lines: [] } }]);
+  const badFile = await gatewayLogs(gw, { file: 'nope' }, { fetchImpl: never });
+  assert.equal(badFile.ok, false);
+  assert.equal(badFile.error.code, 'bad_request');
+  const badComp = await gatewayLogs(gw, { component: 'nope' }, { fetchImpl: never });
+  assert.equal(badComp.error.code, 'bad_request');
+  assert.equal(never.calls.length, 0, 'whitelist rejections never hit the network');
 }
 
 console.log('hermes gateway tests: passed');

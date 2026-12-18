@@ -43,6 +43,7 @@ export class HermesGateway extends EventEmitter {
       profile,
     });
     this.ws = null;
+    this.token = null; // session token read at connect(); reused for the REST logs endpoint
     this.seq = 0;
     this.pending = new Map(); // request id -> { resolve, reject }
     this._readyResolve = null;
@@ -75,6 +76,7 @@ export class HermesGateway extends EventEmitter {
    */
   async connect({ readyTimeout = 20000 } = {}) {
     const token = await this.fetchToken();
+    this.token = token; // cached: the REST logs endpoint reuses it (it rotates on server restart)
     const url = this.baseUrl.replace(/^http/, 'ws') + '/api/ws?token=' + encodeURIComponent(token);
     this.readyPromise = new Promise((resolve, reject) => {
       this._readyResolve = resolve;
@@ -489,4 +491,124 @@ export async function gatewaySessionActivity(gateway, sessionId) {
     processes: (procs && procs.processes) || [],
     subagents: (subs && subs.subagents) || [],
   };
+}
+
+// ── Log viewer (REST) ────────────────────────────────────────────────────────────────────────
+// `hermes serve` also exposes the dashboard's log files over plain REST: GET /api/logs on the
+// same origin as the WS gateway. It is not public — every call carries the session token read
+// from the dashboard HTML — and older Hermes versions answer 404 there.
+
+/** Log files the backend accepts; anything else is a local bad_request, never sent. */
+const LOG_FILES = new Set([
+  'agent',
+  'errors',
+  'gateway',
+  'gui',
+  'desktop',
+  'update',
+  'handoff',
+  'mcp',
+]);
+/** Log components the backend accepts; anything else is a local bad_request, never sent. */
+const LOG_COMPONENTS = new Set(['gateway', 'agent', 'tools', 'cli', 'cron', 'gui']);
+
+/** Pulls a human-readable detail out of an error response: JSON error/detail/message, else raw text. */
+async function logErrorDetail(res) {
+  let text = '';
+  try {
+    text = await res.text();
+  } catch {
+    return '';
+  }
+  try {
+    const j = JSON.parse(text);
+    const d = j && typeof j === 'object' ? (j.error ?? j.detail ?? j.message) : j;
+    if (typeof d === 'string' && d.trim()) return d.trim();
+    if (d != null) return JSON.stringify(d);
+  } catch {
+    /* not JSON: the raw body is the detail */
+  }
+  return text.trim();
+}
+
+/**
+ * Reads a page of Hermes logs over the backend's REST endpoint (GET /api/logs, same origin as
+ * the WS gateway — never a hardcoded port). Never throws: every outcome, including an older
+ * backend without the route, comes back as a typed result the panel can render.
+ *
+ * Args:
+ *   gateway — a HermesGateway (or anything exposing baseUrl, fetchToken and optionally
+ *   token/profile); baseUrl anchors the request, the token authenticates it.
+ *   file — which log to read (default 'agent'); must be one of LOG_FILES.
+ *   lines — tail size, clamped to an integer 1-500 (the server's cap; default 100).
+ *   level/component/search — optional filters; null/'ALL'/'all' are left out of the query.
+ *   fetchImpl — injectable fetch for the request itself (default: the gateway's, else global).
+ *
+ * Returns:
+ *   {ok:true, file, lines} — or {ok:false, error:{code, message}} with code one of
+ *   bad_request (400 detail or a local whitelist rejection), logs_unauthorized (401 that
+ *   survives one fresh-token retry), logs_unavailable (404: no logs API) or logs_unreachable
+ *   (network failure, timeout or abort).
+ */
+export async function gatewayLogs(
+  gateway,
+  { file = 'agent', lines = 100, level = null, component = null, search = null } = {},
+  { fetchImpl } = {},
+) {
+  const fail = (code, message) => ({ ok: false, error: { code, message } });
+  const f = file == null ? 'agent' : String(file);
+  if (!LOG_FILES.has(f))
+    return fail('bad_request', `unknown log file "${f}" (valid: ${[...LOG_FILES].join(', ')})`);
+  const keep = (v) => v != null && v !== '' && v !== 'ALL' && v !== 'all';
+  if (keep(component) && !LOG_COMPONENTS.has(String(component)))
+    return fail(
+      'bad_request',
+      `unknown log component "${component}" (valid: ${[...LOG_COMPONENTS].join(', ')})`,
+    );
+  let n = lines == null ? 100 : Math.trunc(Number(lines));
+  if (!Number.isFinite(n)) n = 100;
+  const params = new URLSearchParams();
+  params.set('file', f);
+  params.set('lines', String(Math.min(500, Math.max(1, n))));
+  if (keep(level)) params.set('level', String(level));
+  if (keep(component)) params.set('component', String(component));
+  if (keep(search)) params.set('search', String(search));
+  if (gateway.profile) params.set('profile', gateway.profile);
+  const url = gateway.baseUrl.replace(/\/+$/, '') + '/api/logs?' + params.toString();
+  const doFetch = fetchImpl || gateway.fetchImpl || fetch;
+  const call = (token) =>
+    doFetch(url, {
+      headers: { 'X-Hermes-Session-Token': token },
+      signal: AbortSignal.timeout(5000),
+    });
+  try {
+    const token = gateway.token ?? (await gateway.fetchToken());
+    let res = await call(token);
+    if (res.status === 401) {
+      // The token rotates when the gateway restarts: re-read it once, retry, then give up.
+      const fresh = await gateway.fetchToken();
+      gateway.token = fresh;
+      res = await call(fresh);
+      if (res.status === 401)
+        return fail(
+          'logs_unauthorized',
+          'the Hermes session token was rejected twice — is the dashboard from another server run?',
+        );
+    }
+    if (res.status === 404)
+      return fail('logs_unavailable', "This Hermes version doesn't expose the logs API.");
+    if (res.status === 400) {
+      const detail = await logErrorDetail(res);
+      return fail('bad_request', detail || 'the Hermes backend rejected the logs request');
+    }
+    if (!res.ok) return fail('logs_unreachable', `the logs endpoint answered HTTP ${res.status}`);
+    const data = await res.json();
+    return {
+      ok: true,
+      file: data?.file ?? f,
+      lines: Array.isArray(data?.lines) ? data.lines : [],
+    };
+  } catch (e) {
+    return fail('logs_unreachable', e?.message || String(e));
+  }
 }

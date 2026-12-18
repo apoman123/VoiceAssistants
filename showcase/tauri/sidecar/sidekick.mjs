@@ -200,6 +200,7 @@ import {
   ensureHermesServer,
   stopHermesServer,
   gatewaySessionActivity,
+  gatewayLogs,
 } from './hermes-gateway.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
 import { handoffNote } from './quote.mjs';
@@ -883,6 +884,21 @@ async function handleHermesGateway(m) {
   if (m.action === 'respond') {
     hermesGateway.respond(m.id, m.result);
     return null;
+  }
+  // The logs viewer reads the backend's REST /api/logs endpoint (same origin, token-authed),
+  // not a WS RPC — gatewayLogs never throws, so its typed result/error rides straight back.
+  if (m.action === 'logs') {
+    const r = await gatewayLogs(hermesGateway, m, {});
+    return {
+      type: 'panel',
+      msg: {
+        kind: 'agents',
+        view: 'gatewayRpc',
+        echo: m.echo ?? null,
+        method: 'logs',
+        ...(r.ok ? { result: { file: r.file, lines: r.lines } } : { error: r.error }),
+      },
+    };
   }
   // The status panel asks for one session's live activity. This is not a gateway RPC but a
   // sidecar composite (resume the listed id to its runtime id, then query process.list /

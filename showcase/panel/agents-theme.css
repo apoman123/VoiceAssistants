@@ -1297,6 +1297,33 @@
   max-height: 16rem;
   overflow: auto;
 }
+/* Logs card tail box: a fixed-height scroll well (surface fill, hairline stroke, small radius)
+   of monospace body-xs lines. The level word tints the line via data-level — ERROR red,
+   WARNING yellow — always paired with the text itself, never color-only. */
+:is(#pane-sessions, #pane-chat) .hz-logs {
+  background: var(--hz-surface);
+  border: 1px solid color-mix(in srgb, var(--hz-stroke-nous) 60%, transparent);
+  border-radius: var(--hz-radius-sm);
+  max-height: 16rem;
+  overflow-y: auto;
+  padding: var(--hz-space-sm);
+}
+:is(#pane-sessions, #pane-chat) .hz-log-line {
+  margin: 0;
+  font-family: var(--hz-font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  line-height: 16px;
+  letter-spacing: var(--hz-track-body-xs);
+  color: var(--hz-secondary-text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+:is(#pane-sessions, #pane-chat) .hz-log-line[data-level='ERROR'] {
+  color: var(--hz-red);
+}
+:is(#pane-sessions, #pane-chat) .hz-log-line[data-level='WARNING'] {
+  color: var(--hz-yellow);
+}
 
 /* The provider rail: one pill per agent provider, presence dot inside, the picked one filled.
    Filter/choice chips NEVER wrap into multiple rows — the bar scrolls horizontally instead. */
