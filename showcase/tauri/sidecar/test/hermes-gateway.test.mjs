@@ -29,6 +29,10 @@ import {
   listCronBlueprintsRest,
   instantiateCronBlueprintRest,
   cronDeliveryTargetsRest,
+  mcpServersRest,
+  mcpSetEnabledRest,
+  mcpTestRest,
+  mcpRemoveRest,
   gatewaySessionActivity,
   ensureHermesServer,
   stopHermesServer,
@@ -1894,6 +1898,259 @@ class RpcGateway {
   assert.equal(r4.ok, true);
   assert.equal(n, 2);
   assert.equal(gw2.token, 'tok-html', 'the rotated token is cached for later writes');
+}
+
+// ── mcpServersRest: list normalization ───────────────────────────────────────────────────────────
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  const f = routeFetch([
+    [
+      '/api/mcp/servers',
+      {
+        status: 200,
+        body: {
+          servers: [
+            {
+              name: 'playwright',
+              transport: 'stdio',
+              url: null,
+              command: 'npx',
+              args: ['@playwright/mcp'],
+              env: { API_KEY: '***' },
+              auth: null,
+              enabled: 1, // truthy junk — coerced to Boolean
+              tools: null, // null = all tools
+              source: 'config',
+              plugin: null,
+            },
+            { name: 'brave', transport: 'http', enabled: true, tools: ['search'] },
+            { transport: 'stdio' }, // nameless — dropped
+            { name: '   ', enabled: true }, // blank name — dropped
+            'junk', // non-object — dropped
+          ],
+        },
+      },
+    ],
+  ]);
+  const r = await mcpServersRest(gw, {}, { fetchImpl: f });
+  assert.equal(r.ok, true);
+  assert.deepEqual(
+    r.data.servers.map((s) => s.name),
+    ['playwright', 'brave'],
+  );
+  assert.equal(r.data.servers[0].enabled, true, 'enabled is coerced to Boolean');
+  assert.equal(r.data.servers[0].tools, null, 'tools stays null (all tools)');
+  assert.deepEqual(r.data.servers[0].env, { API_KEY: '***' }, 'summary keys pass through');
+  assert.equal(r.data.servers[0].command, 'npx');
+  assert.deepEqual(r.data.servers[1].tools, ['search']);
+  assert.equal(
+    f.calls[0].url,
+    'http://127.0.0.1:9120/api/mcp/servers?profile=edith',
+    'the gateway profile scopes the list',
+  );
+  assert.equal(f.calls[0].init.method, undefined, 'the list is a plain GET');
+  // The caller's pick beats the gateway's; no profile anywhere -> no param.
+  const f2 = routeFetch([['/api/mcp/servers', { status: 200, body: { servers: [] } }]]);
+  await mcpServersRest(gw, { profile: 'joseph' }, { fetchImpl: f2 });
+  assert.ok(f2.calls[0].url.endsWith('?profile=joseph'));
+  const bare = logsGateway({ tokenCached: 't' });
+  const f3 = routeFetch([['/api/mcp/servers', { status: 200, body: [] }]]);
+  const r3 = await mcpServersRest(bare, {}, { fetchImpl: f3 });
+  assert.equal(f3.calls[0].url, 'http://127.0.0.1:9120/api/mcp/servers');
+  // A bare-array body is tolerated too; a non-array body reads as no servers.
+  assert.deepEqual(r3.data, { servers: [] });
+  const f4 = routeFetch([['/api/mcp/servers', { status: 200, body: null }]]);
+  const r4 = await mcpServersRest(gw, {}, { fetchImpl: f4 });
+  assert.deepEqual(r4.data, { servers: [] });
+}
+
+// ── mcpSetEnabledRest: PUT + {enabled} body, local rejection, 404/409 mapping ───────────────────
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  const f = routeFetch([
+    ['/api/mcp/servers/', { status: 200, body: { ok: true, name: 'playwright', enabled: false } }],
+  ]);
+  const r = await mcpSetEnabledRest(
+    gw,
+    'playwright',
+    false,
+    { profile: 'edith' },
+    { fetchImpl: f },
+  );
+  assert.deepEqual(r, { ok: true, data: { name: 'playwright', enabled: false } });
+  assert.equal(f.calls[0].init.method, 'PUT');
+  assert.equal(f.calls[0].init.headers['content-type'], 'application/json');
+  assert.deepEqual(JSON.parse(f.calls[0].init.body), { enabled: false });
+  assert.equal(
+    f.calls[0].url,
+    'http://127.0.0.1:9120/api/mcp/servers/playwright/enabled?profile=edith',
+  );
+  // The name is URL-encoded on the path.
+  const f2 = routeFetch([
+    ['/api/mcp/servers/', { status: 200, body: { ok: true, name: 'a b', enabled: true } }],
+  ]);
+  await mcpSetEnabledRest(gw, 'a b', true, {}, { fetchImpl: f2 });
+  assert.ok(f2.calls[0].url.includes('/api/mcp/servers/a%20b/enabled'));
+  // An empty/blank/non-string name is a local bad_request — zero fetches.
+  const f3 = routeFetch([]);
+  for (const bad of ['   ', '', null, undefined, 42]) {
+    const rr = await mcpSetEnabledRest(gw, bad, true, {}, { fetchImpl: f3 });
+    assert.equal(rr.error.code, 'bad_request', String(bad));
+  }
+  assert.equal(f3.calls.length, 0, 'the rejection never hits the network');
+  // A stale name is the panel's not_found signal.
+  const f404 = routeFetch([
+    ['/api/mcp/servers/', { status: 404, body: { detail: "Server 'ghost' not found" } }],
+  ]);
+  const nf = await mcpSetEnabledRest(gw, 'ghost', true, {}, { fetchImpl: f404 });
+  assert.equal(nf.error.code, 'not_found');
+  assert.match(nf.error.message, /ghost/);
+  // A plugin-provided server stays rest_conflict with the route's detail text.
+  const f409 = routeFetch([
+    [
+      '/api/mcp/servers/',
+      {
+        status: 409,
+        body: {
+          detail: "Server 'gh' is provided by plugin 'github' and cannot be modified",
+        },
+      },
+    ],
+  ]);
+  const clash = await mcpSetEnabledRest(gw, 'gh', true, {}, { fetchImpl: f409 });
+  assert.equal(clash.ok, false);
+  assert.equal(clash.error.code, 'rest_conflict');
+  assert.equal(clash.error.status, 409);
+  assert.match(clash.error.message, /provided by plugin 'github'/);
+}
+
+// ── mcpTestRest: probe budget, probe failure as DATA, 404 mapping ───────────────────────────────
+{
+  const gw = logsGateway({ tokenCached: 't' });
+  const f = routeFetch([
+    [
+      '/api/mcp/servers/playwright/test',
+      {
+        status: 200,
+        body: { ok: true, tools: [{ name: 'click', description: 'd' }], prompts: 2, resources: 3 },
+      },
+    ],
+  ]);
+  const r = await mcpTestRest(gw, 'playwright', { profile: 'edith' }, { fetchImpl: f });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.data, {
+    probe: { ok: true, tools: [{ name: 'click', description: 'd' }], prompts: 2, resources: 3 },
+  });
+  assert.equal(f.calls[0].init.method, 'POST');
+  assert.equal(
+    f.calls[0].url,
+    'http://127.0.0.1:9120/api/mcp/servers/playwright/test?profile=edith',
+  );
+  // An HTTP-200 {ok:false, error} probe failure is DATA, not a transport error.
+  const f2 = routeFetch([
+    [
+      '/api/mcp/servers/brave/test',
+      { status: 200, body: { ok: false, error: 'connect ECONNREFUSED 127.0.0.1:9', tools: [] } },
+    ],
+  ]);
+  const bad = await mcpTestRest(gw, 'brave', {}, { fetchImpl: f2 });
+  assert.equal(bad.ok, true, 'the probe answered — the composite succeeded');
+  assert.equal(bad.data.probe.ok, false);
+  assert.equal(bad.data.probe.error, 'connect ECONNREFUSED 127.0.0.1:9');
+  assert.deepEqual(bad.data.probe.tools, []);
+  assert.ok(!('prompts' in bad.data.probe), 'prompts/resources ride only when the probe answered');
+  // A stale name is not_found.
+  const f404 = routeFetch([
+    ['/api/mcp/servers/', { status: 404, body: { detail: "Server 'ghost' not found" } }],
+  ]);
+  const nf = await mcpTestRest(gw, 'ghost', {}, { fetchImpl: f404 });
+  assert.equal(nf.error.code, 'not_found');
+  // An empty name is a local bad_request — zero fetches.
+  const f3 = routeFetch([]);
+  const noName = await mcpTestRest(gw, '  ', {}, { fetchImpl: f3 });
+  assert.equal(noName.error.code, 'bad_request');
+  assert.equal(f3.calls.length, 0);
+}
+{
+  // timeoutMs is honored: the default budget is 60s (the server probe alone takes 30s+), an
+  // explicit budget rides through, junk falls back to the default. Recorded via AbortSignal.
+  const gw = logsGateway({ tokenCached: 't' });
+  const f = routeFetch([
+    ['/api/mcp/servers/slow/test', { status: 200, body: { ok: true, tools: [] } }],
+  ]);
+  const realTimeout = AbortSignal.timeout;
+  const budgets = [];
+  AbortSignal.timeout = (ms) => {
+    budgets.push(ms);
+    return realTimeout(ms);
+  };
+  try {
+    await mcpTestRest(gw, 'slow', {}, { fetchImpl: f });
+    assert.equal(budgets.at(-1), 60_000, 'the default probe budget is 60s');
+    await mcpTestRest(gw, 'slow', { timeoutMs: 90_000 }, { fetchImpl: f });
+    assert.equal(budgets.at(-1), 90_000, 'an explicit budget rides through');
+    await mcpTestRest(gw, 'slow', { timeoutMs: 'abc' }, { fetchImpl: f });
+    assert.equal(budgets.at(-1), 60_000, 'junk falls back to the default');
+  } finally {
+    AbortSignal.timeout = realTimeout;
+  }
+}
+
+// ── mcpRemoveRest: DELETE, {name} echo, 404/409 mapping ─────────────────────────────────────────
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  const f = routeFetch([['/api/mcp/servers/', { status: 200, body: { ok: true } }]]);
+  const r = await mcpRemoveRest(gw, 'stale', { profile: 'edith' }, { fetchImpl: f });
+  assert.deepEqual(r, { ok: true, data: { name: 'stale' } });
+  assert.equal(f.calls[0].init.method, 'DELETE');
+  assert.equal(f.calls[0].init.body, undefined, 'the delete route takes no body');
+  assert.equal(f.calls[0].url, 'http://127.0.0.1:9120/api/mcp/servers/stale?profile=edith');
+  // A stale name is not_found; a plugin-provided server stays rest_conflict with its detail.
+  const f404 = routeFetch([
+    ['/api/mcp/servers/', { status: 404, body: { detail: "Server 'ghost' not found" } }],
+  ]);
+  const nf = await mcpRemoveRest(gw, 'ghost', {}, { fetchImpl: f404 });
+  assert.equal(nf.error.code, 'not_found');
+  const f409 = routeFetch([
+    [
+      '/api/mcp/servers/',
+      {
+        status: 409,
+        body: { detail: "Server 'gh' is provided by plugin 'github' and cannot be modified" },
+      },
+    ],
+  ]);
+  const clash = await mcpRemoveRest(gw, 'gh', {}, { fetchImpl: f409 });
+  assert.equal(clash.error.code, 'rest_conflict');
+  assert.equal(clash.error.status, 409);
+  assert.match(clash.error.message, /provided by plugin 'github'/);
+  // An empty name is a local bad_request — zero fetches.
+  const f3 = routeFetch([]);
+  const noName = await mcpRemoveRest(gw, '', {}, { fetchImpl: f3 });
+  assert.equal(noName.error.code, 'bad_request');
+  assert.equal(f3.calls.length, 0);
+}
+
+// ── token-rotation retry on a write (cron precedent) ────────────────────────────────────────────
+{
+  const gw = logsGateway({ tokenCached: 'stale' });
+  let n = 0;
+  const f = async (url, init) => {
+    n += 1;
+    const first = n === 1;
+    const body = first ? { detail: 'expired' } : { ok: true, name: 'playwright', enabled: true };
+    return {
+      ok: !first,
+      status: first ? 401 : 200,
+      json: async () => body,
+      text: async () => JSON.stringify(body),
+    };
+  };
+  const r = await mcpSetEnabledRest(gw, 'playwright', true, {}, { fetchImpl: f });
+  assert.equal(r.ok, true, 'the retry with the rotated token succeeds');
+  assert.deepEqual(r.data, { name: 'playwright', enabled: true });
+  assert.equal(n, 2, 'one 401 + one retry');
+  assert.equal(gw.token, 'tok-html', 'the rotated token is re-cached');
 }
 
 console.log('hermes gateway tests: passed');

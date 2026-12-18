@@ -216,6 +216,10 @@ import {
   listCronBlueprintsRest,
   instantiateCronBlueprintRest,
   cronDeliveryTargetsRest,
+  mcpServersRest,
+  mcpSetEnabledRest,
+  mcpTestRest,
+  mcpRemoveRest,
 } from './hermes-gateway.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
 import { handoffNote } from './quote.mjs';
@@ -1029,6 +1033,37 @@ async function handleHermesGateway(m) {
   }
   if (m.method === 'cron.targets') {
     const r = await cronDeliveryTargetsRest(hermesGateway, m.params ?? {});
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  // MCP server management: the same REST-first family over the backend's /api/mcp/servers* routes
+  // (same origin, token-authed, served by `hermes serve`). The panel's contract wraps the raw
+  // shapes — mcp.list {servers}, mcp.setEnabled {name, enabled}, mcp.test {probe}, mcp.remove
+  // {name}. Unlike cron there is NO gateway broadcast event for MCP changes, so the panel
+  // refetches through mcp.list after a successful write. Each helper never throws, so its typed
+  // result/error rides back in the gatewayRpc envelope; the not-connected guard above gates them.
+  // The read-only CLI abilities path (onHermesAbilities) stays for the connectors half.
+  if (m.method === 'mcp.list') {
+    const r = await mcpServersRest(hermesGateway, m.params ?? {});
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'mcp.setEnabled') {
+    const p = m.params ?? {};
+    const r = await mcpSetEnabledRest(hermesGateway, p.name, Boolean(p.enabled), {
+      profile: p.profile,
+    });
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'mcp.test') {
+    const p = m.params ?? {};
+    const r = await mcpTestRest(hermesGateway, p.name, {
+      profile: p.profile,
+      timeoutMs: p.timeout_ms,
+    });
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'mcp.remove') {
+    const p = m.params ?? {};
+    const r = await mcpRemoveRest(hermesGateway, p.name, { profile: p.profile });
     return gatewayRpcReply(m, r, r.ok ? r.data : null);
   }
   const result = await hermesGateway.send(String(m.method ?? ''), m.params ?? {});

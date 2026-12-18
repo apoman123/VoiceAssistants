@@ -1263,6 +1263,7 @@
     const t = pageTab('abilities', ABILITY_TABS);
     ensureHermesAbilities(t); // the profile section reads on demand; a no-op when it is fresh
     if (t === 'routines') ensureCron(); // the gateway's cron reads, likewise only when fresh
+    if (t === 'connections') ensureMcp(); // the gateway's MCP reads, likewise only when fresh
     const head = el(
       'div',
       { className: 'mhead' },
@@ -1332,13 +1333,13 @@
       ...kids,
     );
   }
-  /** The Connections tab's Hermes section: the profile's connected apps and MCP servers. */
+  /** The Connections tab's Hermes section: the profile's connected apps (CLI read) and its MCP
+   *  servers (the gateway's own list, managed in place — the mcp bridge below). */
   function hermesConnectionsGroup() {
     const ab = ui.ab.connections;
     const name = hermesProfileName();
     const apps = ab?.connectors ?? [];
     const connected = apps.filter((c) => c.connected);
-    const servers = ab?.mcps ?? [];
     const kids = [];
     if (!ab || ab.fetching)
       kids.push(el('p', { className: 'empty', textContent: 'Reading the connections…' }));
@@ -1355,19 +1356,8 @@
           ? el('ul', { className: 'list' }, ...connected.map((c) => hermesRow(c.name, 'connected')))
           : el('p', { className: 'empty', textContent: 'No apps connected yet.' }),
       );
-      kids.push(el('p', { className: 'sub', textContent: `MCP servers — ${servers.length}` }));
-      kids.push(
-        servers.length
-          ? el(
-              'ul',
-              { className: 'list' },
-              ...servers.map((s) =>
-                hermesRow(s.name, [s.transport, s.tools, s.status].filter(Boolean).join(' · ')),
-              ),
-            )
-          : el('p', { className: 'empty', textContent: 'No MCP servers configured.' }),
-      );
     }
+    kids.push(...mcpSection());
     return group(
       'Hermes connections',
       name
@@ -2207,6 +2197,342 @@
       B?.fetched && !B.error ? bps.length : null,
       ...kids,
     );
+  };
+  // ------------------------------------------------------------ Connections: the gateway's MCP servers
+  // The interactive half of the Connections tab: the gateway's own server list over the sidecar's
+  // hermes_gateway bridge (mcp.list/setEnabled/test/remove). Every ask carries its echo key, waits
+  // at most MCP_TIMEOUT_MS (a test waits the sidecar's 60 s probe budget plus slack), and answers
+  // with a typed error and a Retry — a lost, late or refused message never hangs the tab. A toggle
+  // flips its row at once and rolls back on a typed error; there is no gateway event for MCP
+  // changes, so every successful write re-reads the list. Plugin-provided servers get a badge and
+  // no controls — the gateway would refuse to change them. The read-only CLI connectors half in
+  // hermesConnectionsGroup stays as it is.
+  const MCP_ECHOES = new Set(['gwmcp.list', 'gwmcp.enabled', 'gwmcp.test', 'gwmcp.del']);
+  const MCP_TIMEOUT_MS = 20_000;
+  // A test connects to the server for real (the sidecar waits up to 60 s for the probe), so it gets
+  // its own, longer budget before a typed timeout.
+  const MCP_TEST_TIMEOUT_MS = 70_000;
+  const mcpUI = {
+    list: null, // {servers, profile, fetched?, fetching?, error?, timer} — the held server list
+    toggle: null, // {name, enabled, prev, kind, error?, timer} — a flip in flight, or its failure
+    probe: null, // {name, result?, error?, fetching?, timer} — the one open test
+    del: null, // the server name waiting for its two-step remove confirm
+    delAsk: null, // {name, error?, fetching?, timer} — a remove in flight, or its failure
+  };
+  let mcpDelTimer = 0;
+  /** Sends one MCP ask through the gateway bridge, with a give-up timer on its slot. */
+  const mcpSend = (slot, method, params, echo, ms = MCP_TIMEOUT_MS) => {
+    clearTimeout(slot.timer);
+    slot.fetching = true;
+    slot.error = null;
+    slot.timer = setTimeout(() => {
+      slot.fetching = false;
+      if (slot.kind === 'enabled') mcpRevertToggle(slot);
+      slot.error = {
+        code: 'mcp_timeout',
+        message: `The gateway did not answer "${method}" within ${Math.round(ms / 1000)} s.`,
+      };
+      render();
+    }, ms);
+    send({ type: 'hermes_gateway', method, params, echo });
+  };
+  /** Puts a row back the way it was after a failed or lapsed enable/disable. */
+  const mcpRevertToggle = (slot) => {
+    const held = (mcpUI.list?.servers ?? []).find((s) => s?.name === slot.name);
+    if (held) held.enabled = slot.prev;
+  };
+  /** The server-list ask; `force` re-reads a held list (a write, a profile switch, Retry). */
+  const mcpAskList = (force = false) => {
+    const L = mcpUI.list ?? (mcpUI.list = { servers: [] });
+    if (L.fetching) return;
+    if (!force && (L.error || L.fetched)) return;
+    L.profile = hermesProfileName();
+    mcpSend(L, 'mcp.list', { profile: L.profile }, 'gwmcp.list');
+  };
+  /** The Connections tab's MCP read that isn't held yet — called while the tab draws. */
+  const ensureMcp = () => {
+    const L = mcpUI.list;
+    if (!L) return mcpAskList();
+    if (L.profile !== hermesProfileName()) return mcpAskList(true); // the pick moved: re-read
+    if (!L.fetching && !L.fetched && !L.error) mcpAskList();
+  };
+  /** True when this message belongs to the Connections tab: one of the MCP echoes. */
+  const mcpHandles = (m) =>
+    m.kind === 'agents' && m.view === 'gatewayRpc' && MCP_ECHOES.has(m.echo);
+  /** Folds one MCP answer into the tab's state, then redraws. */
+  function mcpOnMessage(m) {
+    const err = m.error ?? null;
+    if (m.echo === 'gwmcp.list') {
+      const L = mcpUI.list;
+      clearTimeout(L?.timer);
+      if (L) {
+        L.fetching = false;
+        if (err) L.error = err;
+        else {
+          L.servers = Array.isArray(m.result?.servers) ? m.result.servers : [];
+          L.fetched = true;
+          L.error = null;
+        }
+      }
+    } else if (m.echo === 'gwmcp.enabled') {
+      const T = mcpUI.toggle;
+      clearTimeout(T?.timer);
+      if (T && T.fetching) {
+        T.fetching = false;
+        if (err) {
+          mcpRevertToggle(T); // the write did not land: the row goes back, the error says why
+          T.error = err;
+        } else {
+          mcpUI.toggle = null;
+          // No broadcast event exists for MCP changes, so the list is re-read instead.
+          note('Takes effect on the next session.');
+          mcpAskList(true);
+        }
+      }
+    } else if (m.echo === 'gwmcp.test') {
+      const P = mcpUI.probe;
+      clearTimeout(P?.timer);
+      if (P && P.fetching) {
+        P.fetching = false;
+        // A probe that failed (ok:false + error) is a RESULT, not a transport error — it rides here.
+        if (err) P.error = err;
+        else P.result = m.result?.probe ?? null;
+      }
+    } else if (m.echo === 'gwmcp.del') {
+      const D = mcpUI.delAsk;
+      clearTimeout(D?.timer);
+      if (D && D.fetching) {
+        D.fetching = false;
+        if (err && (err.code === 'not_found' || err.code === 'rest_not_found')) {
+          mcpUI.delAsk = null; // a stale row: the re-read says what is left
+          mcpAskList(true);
+        } else if (err) D.error = err;
+        else {
+          const name = D.name;
+          mcpUI.delAsk = null;
+          const L = mcpUI.list;
+          if (L) L.servers = (L.servers ?? []).filter((s) => s?.name !== name);
+          if (mcpUI.probe?.name === name) mcpUI.probe = null;
+          note('MCP server removed.');
+          mcpAskList(true);
+        }
+      }
+    }
+    render();
+  }
+  /** Flips one server's enabled flag: the row moves at once; a typed error rolls it back. */
+  const mcpToggleAsk = (srv) => {
+    const name = String(srv?.name ?? '');
+    if (!name || mcpUI.toggle?.fetching) return; // one write at a time: a late answer can't hit the next
+    const prev = !!srv.enabled;
+    const held = (mcpUI.list?.servers ?? []).find((s) => s?.name === name);
+    if (held) held.enabled = !prev; // the optimistic flip; the re-read after a success confirms it
+    mcpUI.toggle = { name, enabled: !prev, prev, kind: 'enabled', error: null, timer: 0 };
+    mcpSend(
+      mcpUI.toggle,
+      'mcp.setEnabled',
+      { name, enabled: !prev, profile: hermesProfileName() },
+      'gwmcp.enabled',
+    );
+    render();
+  };
+  /** Runs one server's connection test; a second tap re-runs it, another row's replaces it. */
+  const mcpProbeAsk = (name) => {
+    name = String(name ?? '');
+    // One probe at a time: the answer carries no name, so a late one could not be told apart.
+    if (!name || mcpUI.probe?.fetching) return;
+    clearTimeout(mcpUI.probe?.timer);
+    mcpUI.probe = { name, result: null, error: null, timer: 0 };
+    mcpSend(
+      mcpUI.probe,
+      'mcp.test',
+      { name, profile: hermesProfileName() },
+      'gwmcp.test',
+      MCP_TEST_TIMEOUT_MS,
+    );
+    render();
+  };
+  /** Removes one server — the second press of its armed Remove. */
+  const mcpRemoveAsk = (name) => {
+    name = String(name ?? '');
+    if (!name || mcpUI.delAsk?.fetching) return;
+    mcpUI.del = null;
+    clearTimeout(mcpDelTimer);
+    mcpUI.delAsk = { name, error: null, timer: 0 };
+    mcpSend(mcpUI.delAsk, 'mcp.remove', { name, profile: hermesProfileName() }, 'gwmcp.del');
+    render();
+  };
+  /** A row's Remove button, armed in place: the first press turns it into Confirm for 4 s. */
+  const mcpRemoveBtn = (srv, busy) => {
+    const name = String(srv?.name ?? '');
+    const on = mcpUI.del === name;
+    const b = el(
+      'button',
+      {
+        className: 'link danger arm',
+        type: 'button',
+        'data-k': `mcp-del:${name}`,
+        'aria-pressed': String(on),
+        'aria-label': on ? `Confirm: remove MCP server ${name}` : `Remove MCP server ${name}`,
+        disabled: busy,
+      },
+      el('span', { className: 'no', textContent: 'Remove', 'aria-hidden': 'true' }),
+      el('span', { className: 'yes', textContent: 'Confirm', 'aria-hidden': 'true' }),
+    );
+    b.addEventListener('click', () => {
+      if (mcpUI.del === name) return mcpRemoveAsk(name);
+      clearTimeout(mcpDelTimer);
+      mcpUI.del = name;
+      render();
+      mcpDelTimer = setTimeout(() => {
+        if (mcpUI.del === name) {
+          mcpUI.del = null;
+          render();
+        }
+      }, 4000);
+    });
+    return b;
+  };
+  /** The one open test's card under its row: a spinner, the typed error with a Retry, the probe's
+   *  failure in the danger tone, or the tool list it found. */
+  const mcpProbeCard = (name) => {
+    const P = mcpUI.probe;
+    if (!P || P.name !== name) return null;
+    if (P.fetching)
+      return el(
+        'div',
+        { className: 'mcp-probe mcp-probe-run', role: 'status' },
+        el('span', { className: 'mcp-spin', 'aria-hidden': 'true' }),
+        el('span', { textContent: 'Testing…' }),
+      );
+    if (P.error)
+      return el(
+        'div',
+        { className: 'mcp-probe' },
+        cronErrLine(P.error, () => mcpProbeAsk(name), `mcp-probe-retry:${name}`),
+      );
+    const r = P.result;
+    if (!r) return null;
+    if (r.ok === false)
+      return el('div', {
+        className: 'mcp-probe mcp-probe-bad',
+        role: 'alert',
+        dir: 'auto',
+        textContent: String(r.error ?? 'The server refused the connection.'),
+      });
+    const tools = (Array.isArray(r.tools) ? r.tools : [])
+      .map((t) => (typeof t === 'string' ? t : String(t?.name ?? '')))
+      .filter(Boolean);
+    return el(
+      'div',
+      { className: 'mcp-probe' },
+      el('span', { textContent: `${tools.length} tool${tools.length === 1 ? '' : 's'}` }),
+      tools.length
+        ? el('span', { className: 'mcp-tools', dir: 'auto', textContent: tools.join(', ') })
+        : null,
+    );
+  };
+  /** One server row: its name, the meta words (with the plugin badge), its controls — none for a
+   *  plugin-provided server, which the gateway would refuse to change — and the open test's card. */
+  const mcpRow = (srv) => {
+    const name = String(srv?.name ?? '');
+    const plugin = srv?.source === 'plugin';
+    const tools = Array.isArray(srv?.tools) ? srv.tools : null;
+    const on = !!srv?.enabled;
+    const busy =
+      (mcpUI.toggle?.fetching && mcpUI.toggle.name === name) ||
+      (mcpUI.delAsk?.fetching && mcpUI.delAsk.name === name);
+    const probing = mcpUI.probe?.fetching && mcpUI.probe.name === name;
+    const words = [
+      srv?.transport ? el('span', { textContent: String(srv.transport) }) : null,
+      plugin ? el('span', { className: 'mcp-badge', textContent: 'plugin' }) : null,
+      el('span', {
+        textContent: tools ? `${tools.length} tool${tools.length === 1 ? '' : 's'}` : 'all tools',
+      }),
+      el('span', { textContent: on ? 'on' : 'off' }),
+    ].filter(Boolean);
+    return el(
+      'li',
+      { className: 'mcp-item', 'data-plugin': plugin ? 'true' : null },
+      el(
+        'div',
+        { className: 'mcp-item-line' },
+        el('span', { className: 'mcp-name', dir: 'auto', textContent: name, title: name }),
+      ),
+      el(
+        'div',
+        { className: 'mcp-meta' },
+        ...words.flatMap((w, i) =>
+          i
+            ? [el('span', { className: 'mcp-dot', textContent: '·', 'aria-hidden': 'true' }), w]
+            : [w],
+        ),
+      ),
+      plugin
+        ? null
+        : el(
+            'div',
+            { className: 'mcp-acts' },
+            link(on ? 'Disable' : 'Enable', () => mcpToggleAsk(srv), {
+              k: `mcp-toggle:${name}`,
+              disabled: busy,
+            }),
+            link(probing ? 'Testing…' : 'Test', () => mcpProbeAsk(name), {
+              k: `mcp-test:${name}`,
+              disabled: probing,
+            }),
+            mcpRemoveBtn(srv, busy),
+          ),
+      mcpProbeCard(name),
+    );
+  };
+  /** The Connections tab's MCP section: the gateway's server list with its row controls, the typed
+   *  failures of its writes, and the loading / empty / error states — never a dead tab. */
+  const mcpSection = () => {
+    const L = mcpUI.list;
+    const servers = Array.isArray(L?.servers) ? L.servers : [];
+    const retryList = () => {
+      mcpAskList(true);
+      render();
+    };
+    const kids = [
+      el('p', {
+        className: 'sub',
+        textContent: L?.fetched && !L.error ? `MCP servers — ${servers.length}` : 'MCP servers',
+      }),
+    ];
+    if (!L || (L.fetching && !servers.length))
+      kids.push(el('p', { className: 'empty', textContent: 'Reading the MCP servers…' }));
+    else if (L.error && !servers.length)
+      kids.push(cronErrLine(L.error, retryList, 'mcp-list-retry'));
+    else {
+      if (L?.error && servers.length) kids.push(cronErrLine(L.error, retryList, 'mcp-list-retry'));
+      kids.push(
+        servers.length
+          ? el('ul', { className: 'mcp-list' }, ...servers.map(mcpRow))
+          : el('p', {
+              className: 'empty',
+              textContent: 'No MCP servers configured. You can ask the agent to add one.',
+            }),
+      );
+    }
+    const T = mcpUI.toggle;
+    if (T?.error)
+      kids.push(
+        cronErrLine(
+          T.error,
+          () => {
+            const srv = (mcpUI.list?.servers ?? []).find((s) => s?.name === T.name);
+            mcpUI.toggle = null;
+            if (srv) mcpToggleAsk(srv);
+            else retryList();
+          },
+          'mcp-toggle-retry',
+        ),
+      );
+    const D = mcpUI.delAsk;
+    if (D?.error) kids.push(cronErrLine(D.error, () => mcpRemoveAsk(D.name), 'mcp-del-retry'));
+    return kids;
   };
   /** The What I remember tab: searchable, paged facts with Forget. */
   function factList() {
@@ -4456,6 +4782,8 @@
       }
     } else if (cronHandles(m))
       cronOnMessage(m); // the Routines tab's own gateway traffic
+    else if (mcpHandles(m))
+      mcpOnMessage(m); // the Connections tab's MCP traffic
     else if (m.kind === 'agents' || m.kind === 'hermes' || m.kind === 'lan')
       window.AgentsConsole?.onMessage(m);
     else if (m.kind === 'copied' && m.which === 'problem')

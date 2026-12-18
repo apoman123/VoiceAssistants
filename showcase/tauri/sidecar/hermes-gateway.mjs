@@ -1685,3 +1685,148 @@ export async function cronDeliveryTargetsRest(gateway, { profile } = {}, { fetch
   const data = r.data && typeof r.data === 'object' ? r.data : {};
   return { ok: true, data: { targets: Array.isArray(data.targets) ? data.targets : [] } };
 }
+
+// ── MCP servers (REST-first) ─────────────────────────────────────────────────────────────────────
+// `hermes serve` also serves the MCP dashboard's REST family on the same origin as the WS gateway
+// (hermes_cli/web_routers/mcp.py): the server list (rich summaries), the enable toggle, the
+// connection test (probe) and delete. Every wrapper rides gatewayRest (same token header,
+// rotate-once retry, time-box, typed errors, never throws) and normalizes to the panel's contract
+// shapes. Writes ride the same core with a method + JSON body.
+//
+// Unlike cron there is NO gateway broadcast event for MCP changes — the panel refetches through
+// mcp.list after a successful write, so no sidecar plumbing is needed for the event itself.
+
+/**
+ * Request budget for mcp.test: the server-side probe connects with a 30 s timeout
+ * (hermes_cli/mcp_config.py), so the 5 s REST default would kill healthy-but-slow probes. Same
+ * precedent as cron.fire's synchronous budget — an abort stops the WAIT, not the probe.
+ */
+const MCP_TEST_TIMEOUT_MS = 60_000;
+
+/** The server name a write path targets: trimmed string, or '' when absent (local bad_request). */
+function mcpServerName(name) {
+  return typeof name === 'string' ? name.trim() : '';
+}
+
+/**
+ * Normalizes one list summary (web_server_mcp.py _mcp_server_summary): the name is kept as-is
+ * (nameless rows are dropped), `enabled` is coerced to Boolean, `tools` stays array|null (null =
+ * all tools), and every other key passes through. Env values arrive redacted server-side — never
+ * re-fetch raw env.
+ */
+function mcpServerRow(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+  const name = typeof row.name === 'string' ? row.name : '';
+  if (!name.trim()) return null;
+  return {
+    ...row,
+    enabled: Boolean(row.enabled),
+    tools: Array.isArray(row.tools) ? row.tools : null,
+  };
+}
+
+/**
+ * List the MCP servers: GET /api/mcp/servers — rich summaries (transport, url, command, args,
+ * redacted env, auth, enabled, tool selection, config/plugin source) sorted by name.
+ *
+ * Returns: {ok:true, data:{servers}} or the typed failure.
+ */
+export async function mcpServersRest(gateway, { profile } = {}, { fetchImpl } = {}) {
+  const r = await gatewayRest(gateway, '/api/mcp/servers', {
+    query: { profile: restProfile(gateway, profile) },
+    fetchImpl,
+  });
+  if (!r.ok) return r;
+  // The live route answers {servers:[...]}; tolerate a bare-array body too.
+  const rows = Array.isArray(r.data)
+    ? r.data
+    : Array.isArray(r.data?.servers)
+      ? r.data.servers
+      : [];
+  return { ok: true, data: { servers: rows.map(mcpServerRow).filter(Boolean) } };
+}
+
+/**
+ * Enable/disable one server: PUT /api/mcp/servers/{name}/enabled with the {enabled} body
+ * (web_models.py MCPEnabledToggle; the profile rides the query — the route reads
+ * `body.profile or profile`). The write lands in config.yaml and takes effect on the next
+ * session/gateway.
+ *
+ * Returns: {ok:true, data:{name, enabled}} — the route's own echo — or the typed failure
+ * (not_found for a stale name so the panel can treat it as a removed row, rest_conflict for a
+ * plugin-provided server, carrying the route's detail text).
+ */
+export async function mcpSetEnabledRest(
+  gateway,
+  name,
+  enabled,
+  { profile } = {},
+  { fetchImpl } = {},
+) {
+  const nm = mcpServerName(name);
+  if (!nm)
+    return { ok: false, error: { code: 'bad_request', message: 'a server name is required' } };
+  const r = await gatewayRest(gateway, `/api/mcp/servers/${encodeURIComponent(nm)}/enabled`, {
+    method: 'PUT',
+    body: { enabled: Boolean(enabled) },
+    query: { profile: restProfile(gateway, profile) },
+    fetchImpl,
+  });
+  if (!r.ok) return sessionScoped(r);
+  const data = r.data && typeof r.data === 'object' ? r.data : {};
+  return {
+    ok: true,
+    data: { name: data.name ?? nm, enabled: Boolean(data.enabled ?? enabled) },
+  };
+}
+
+/**
+ * Test one server's connection: POST /api/mcp/servers/{name}/test — connect, list tools,
+ * disconnect. An HTTP-200 {ok:false, error, tools:[]} body is a probe RESULT, not a transport
+ * failure, and rides through as data: the panel renders the server's error text itself.
+ *
+ * Returns: {ok:true, data:{probe:{ok, error?, tools, prompts?, resources?}}} or the typed
+ * failure (not_found for a stale name — plugin-provided servers 404 here too, they are not in
+ * the config map the probe reads).
+ */
+export async function mcpTestRest(gateway, name, { profile, timeoutMs } = {}, { fetchImpl } = {}) {
+  const nm = mcpServerName(name);
+  if (!nm)
+    return { ok: false, error: { code: 'bad_request', message: 'a server name is required' } };
+  const r = await gatewayRest(gateway, `/api/mcp/servers/${encodeURIComponent(nm)}/test`, {
+    method: 'POST',
+    query: { profile: restProfile(gateway, profile) },
+    timeoutMs: clampInt(timeoutMs, 1, 600_000, MCP_TEST_TIMEOUT_MS),
+    fetchImpl,
+  });
+  if (!r.ok) return sessionScoped(r);
+  const data = r.data && typeof r.data === 'object' ? r.data : {};
+  const probe = { ok: Boolean(data.ok) };
+  if (!probe.ok) {
+    const err = typeof data.error === 'string' ? data.error.trim() : '';
+    if (err) probe.error = err;
+  }
+  probe.tools = Array.isArray(data.tools) ? data.tools : [];
+  if (typeof data.prompts === 'number') probe.prompts = data.prompts;
+  if (typeof data.resources === 'number') probe.resources = data.resources;
+  return { ok: true, data: { probe } };
+}
+
+/**
+ * Delete one server: DELETE /api/mcp/servers/{name} — removes the config entry.
+ *
+ * Returns: {ok:true, data:{name}} or the typed failure (not_found for a stale name, rest_conflict
+ * for a plugin-provided server, carrying the route's detail text).
+ */
+export async function mcpRemoveRest(gateway, name, { profile } = {}, { fetchImpl } = {}) {
+  const nm = mcpServerName(name);
+  if (!nm)
+    return { ok: false, error: { code: 'bad_request', message: 'a server name is required' } };
+  const r = await gatewayRest(gateway, `/api/mcp/servers/${encodeURIComponent(nm)}`, {
+    method: 'DELETE',
+    query: { profile: restProfile(gateway, profile) },
+    fetchImpl,
+  });
+  if (!r.ok) return sessionScoped(r);
+  return { ok: true, data: { name: nm } };
+}
