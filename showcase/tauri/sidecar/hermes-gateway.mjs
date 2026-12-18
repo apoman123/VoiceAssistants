@@ -320,9 +320,13 @@ export function stopHermesServer() {
  *   { sessionId, reply } — the session the turn ran in and its full final text.
  *
  * Raises:
- *   Error — when the gateway reports an `error` event or the submit fails.
+ *   Error — when the gateway reports an `error` event, the submit fails, or the turn goes silent for
+ *   idleTimeoutMs (a stuck model surfaces as an error instead of hanging the chat forever).
  */
-export async function gatewayChatTurn(gateway, { text, sessionId = null, onDelta = null } = {}) {
+export async function gatewayChatTurn(
+  gateway,
+  { text, sessionId = null, onDelta = null, idleTimeoutMs = 120_000 } = {},
+) {
   // sid is the runtime id prompt.submit targets and events carry; persistent is the listed/stored
   // id handed back so the caller's thread stays resumable — runtime ids are ephemeral (they change
   // on every resume) and session.resume only accepts the listed id.
@@ -342,15 +346,46 @@ export async function gatewayChatTurn(gateway, { text, sessionId = null, onDelta
   return new Promise((resolve, reject) => {
     let full = '';
     let settled = false;
+    let idle = null;
     const done = (err, result) => {
       if (settled) return;
       settled = true;
+      clearTimeout(idle);
       gateway.off('event', onEvent);
       if (err) reject(err);
       else resolve(result);
     };
+    // A turn that goes quiet for idleTimeoutMs — no text, no thinking, no tool activity — is treated
+    // as stuck: a reasoning model hanging mid-thought or a dead provider would otherwise leave the
+    // chat waiting forever. Any sign of life re-arms the timer, so a slow-but-streaming turn is safe.
+    const keepsTurnAlive = new Set([
+      'message.start',
+      'message.delta',
+      'message.token',
+      'thinking.delta',
+      'thinking.token',
+      'tool.start',
+      'tool.started',
+      'tool.complete',
+      'tool.completed',
+      'tool.progress',
+    ]);
+    const armIdle = () => {
+      clearTimeout(idle);
+      if (!idleTimeoutMs) return;
+      idle = setTimeout(() => {
+        done(
+          new Error(
+            'The agent went silent for ' +
+              Math.round(idleTimeoutMs / 1000) +
+              's, so the turn was cancelled. The model may be stuck — send the message again.',
+          ),
+        );
+      }, idleTimeoutMs);
+    };
     const onEvent = (type, payload, evSid) => {
       if (evSid && sid && evSid !== sid) return; // another session's stream
+      if (keepsTurnAlive.has(type)) armIdle();
       if (type === 'message.delta' || type === 'message.token') {
         const chunk = payload?.text || '';
         if (chunk) {
@@ -364,6 +399,7 @@ export async function gatewayChatTurn(gateway, { text, sessionId = null, onDelta
       }
     };
     gateway.on('event', onEvent);
+    armIdle();
     gateway.send('prompt.submit', { session_id: sid, text }).catch(done);
   });
 }

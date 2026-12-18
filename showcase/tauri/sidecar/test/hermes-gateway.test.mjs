@@ -357,4 +357,26 @@ const submitted = (gw) => gw.sends.find((s) => s.method === 'prompt.submit');
   assert.equal(gw.sends.length, 0, 'no RPCs without a session id');
 }
 
+// ── gatewayChatTurn idle timeout ──────────────────────────────────────────────────────────────
+// A turn that emits nothing is cancelled after idleTimeoutMs instead of hanging the chat forever.
+{
+  const gw = new MockGateway({ 'session.create': { session_id: 'rt1', stored_session_id: 'st1' } });
+  const turnP = gatewayChatTurn(gw, { text: 'hi', idleTimeoutMs: 30 });
+  const err = await turnP.catch((e) => e);
+  assert.ok(err instanceof Error, 'the silent turn rejects');
+  assert.match(err.message, /silent|cancelled/i);
+}
+
+// A delta re-arms the idle timer: a turn still streaming after the first window is not cut off.
+{
+  const gw = new MockGateway({ 'session.create': { session_id: 'rt1', stored_session_id: 'st1' } });
+  const turnP = gatewayChatTurn(gw, { text: 'hi', idleTimeoutMs: 200 });
+  await new Promise((r) => setTimeout(r, 120));
+  gw.emit('event', 'message.delta', { text: 'w' }, 'rt1'); // re-arms the deadline to ~320ms
+  await new Promise((r) => setTimeout(r, 120)); // ~240ms: past the original 200ms deadline
+  gw.emit('event', 'message.complete', { text: 'w' }, 'rt1');
+  const result = await turnP;
+  assert.equal(result.reply, 'w', 'the streamed delta kept the turn alive past its idle window');
+}
+
 console.log('hermes gateway tests: passed');
