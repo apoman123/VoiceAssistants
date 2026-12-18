@@ -3346,6 +3346,805 @@
       ...kids,
     );
   };
+  // ---------------------------------------------------------------- profiles: the gateway's roster
+  // The Model page's roster half: every Hermes profile on the gateway computer, straight from the
+  // gateway's own list (global — no profile param, and no re-read when the pick moves). One card
+  // per profile: the title, the badges (default, answers the chat, auto), the meta words, the
+  // description line, and the inline editors — Description, Soul, Rename — plus the two-step
+  // Delete. The roster rides the same gateway bridge as the env keys; the hermesGroup select
+  // stays the single switch surface, so the switch flow is untouched.
+  const PROFILES_ECHOES = new Set([
+    'gwprof.list',
+    'gwprof.soul',
+    'gwprof.soulset',
+    'gwprof.desc',
+    'gwprof.rename',
+    'gwprof.del',
+  ]);
+  const PROFILES_TIMEOUT_MS = 20_000; // list/getSoul/setSoul/setDescription (sidecar 5 s + slack; the skills precedent)
+  // Rename and delete run the server's slowest routes (the sidecar waits up to 20 s for them), so
+  // they get the env cluster's longer give-up tier — and an op that lapses there has an UNKNOWN
+  // outcome (the server may still be finishing), so it forces a roster re-read either way: a
+  // delete that landed after the abort disappears from the roster instead of lingering.
+  const PROFILE_OP_TIMEOUT_MS = 25_000;
+  const profilesUI = {
+    list: null, // {profiles, scheduled?, fetched?, fetching?, error?, timer, stale?} — the held roster
+    delAsk: null, // the profile name waiting for its two-step delete confirm
+    desc: null, // {name, value?, error?, fetching?, timer} — the open description editor
+    // {name, content?, exists?, draft?, dirty?, arm?, error?, fetching?, timer} — the one open soul editor
+    soul: null,
+    rename: null, // {name, prefill?, value?, error?, fetching?, timer} — the open rename editor
+    del: null, // {name, error?, fetching?, timer} — a remove in flight, or its failure
+  };
+  let profDelTimer = 0;
+  let profSoulArmTimer = 0;
+  /** Sends one profiles ask through the gateway bridge, with a give-up timer on its slot. The
+   *  typed code says which tier lapsed: profiles_timeout for the 20 s reads and writes,
+   *  profiles_op_timeout for the 25 s ops — the latter also re-reads the roster (unknown outcome). */
+  const profilesSend = (
+    slot,
+    method,
+    params,
+    echo,
+    ms = PROFILES_TIMEOUT_MS,
+    code = 'profiles_timeout',
+  ) => {
+    clearTimeout(slot.timer);
+    slot.fetching = true;
+    slot.error = null;
+    slot.timer = setTimeout(() => {
+      slot.fetching = false;
+      slot.error = {
+        code,
+        message: `The gateway did not answer "${method}" within ${Math.round(ms / 1000)} s.`,
+      };
+      if (code === 'profiles_op_timeout') profilesRefetch();
+      render();
+    }, ms);
+    send({ type: 'hermes_gateway', method, params, echo });
+  };
+  /** The roster ask; `force` re-reads a held roster (a write, Retry). The roster is global — no
+   *  profile param ever rides it. */
+  const profilesListSend = (force = false) => {
+    const L = profilesUI.list ?? (profilesUI.list = { profiles: [] });
+    if (L.fetching || L.scheduled) return;
+    if (!force && (L.error || L.fetched)) return;
+    profilesSend(L, 'profiles.list', {}, 'gwprof.list');
+  };
+  /** The Model page's roster read that isn't held yet — called while the page draws. The opening
+   *  pass carries the provider-keys ask alone (the wire contract the env tests pin: one ask per
+   *  synchronous draw); the roster follows as soon as that draw completes. */
+  const ensureProfiles = () => {
+    const L = profilesUI.list;
+    if (!L) {
+      profilesUI.list = { profiles: [], scheduled: true };
+      setTimeout(() => {
+        const C = profilesUI.list;
+        if (!C?.scheduled) return;
+        C.scheduled = false;
+        profilesListSend(true);
+      }, 0);
+      return;
+    }
+    if (L.fetching || L.scheduled) return;
+    if (!L.error && (!L.fetched || L.stale)) profilesListSend();
+  };
+  /** Re-read the held roster after a write. A read already in flight predates the write, so it is
+   *  marked stale and the re-read goes out when that answer lands (the env precedent) — the
+   *  write's truth is never overwritten by an older read. */
+  const profilesRefetch = () => {
+    const L = profilesUI.list;
+    if (L?.fetching) L.stale = true;
+    profilesListSend(true);
+  };
+  /** True when this message belongs to the Model page: one of the profiles echoes. */
+  const profilesHandles = (m) =>
+    m.kind === 'agents' && m.view === 'gatewayRpc' && PROFILES_ECHOES.has(m.echo);
+  /** A row the gateway no longer knows (404): the roster re-read says what is left. */
+  const profIsStale = (err) => err.code === 'not_found' || err.code === 'rest_not_found';
+  /** Folds one profiles answer into the Model page's state, then redraws. */
+  function profilesOnMessage(m) {
+    const err = m.error ?? null;
+    if (m.echo === 'gwprof.list') {
+      const L = profilesUI.list;
+      clearTimeout(L?.timer);
+      if (L) {
+        L.fetching = false;
+        if (err) L.error = err;
+        else {
+          L.profiles = Array.isArray(m.result?.profiles) ? m.result.profiles : [];
+          L.fetched = true;
+          L.error = null;
+          // A write landed while this read was in flight: this answer predates it, so the
+          // re-read it triggered goes out now.
+          if (L.stale) {
+            L.stale = false;
+            profilesListSend(true);
+          }
+        }
+      }
+    } else if (m.echo === 'gwprof.soul') {
+      const S = profilesUI.soul;
+      clearTimeout(S?.timer);
+      if (S && S.fetching) {
+        S.fetching = false;
+        if (err) {
+          S.error = err;
+          if (profIsStale(err)) profilesRefetch(); // a stale row: the re-read says what is left
+        } else {
+          S.content = typeof m.result?.content === 'string' ? m.result.content : '';
+          S.exists = !!m.result?.exists;
+          S.draft = S.content;
+          S.dirty = false;
+          S.arm = false;
+          S.error = null;
+        }
+      }
+    } else if (m.echo === 'gwprof.soulset') {
+      const S = profilesUI.soul;
+      clearTimeout(S?.timer);
+      if (S && S.fetching) {
+        S.fetching = false;
+        if (err) {
+          S.error = err; // the write did not land: the editor keeps the typed text
+          if (profIsStale(err)) profilesRefetch();
+        } else {
+          // No re-read: the roster carries no soul.
+          profilesUI.soul = null;
+          note('Soul saved.');
+        }
+      }
+    } else if (m.echo === 'gwprof.desc') {
+      const D = profilesUI.desc;
+      clearTimeout(D?.timer);
+      if (D && D.fetching) {
+        D.fetching = false;
+        if (err) {
+          D.error = err; // the write did not land: the editor keeps the typed text
+          if (profIsStale(err)) profilesRefetch();
+        } else {
+          profilesUI.desc = null;
+          note('Description saved.');
+          profilesRefetch(); // the row updates — and the auto chip goes with the user's save
+        }
+      }
+    } else if (m.echo === 'gwprof.rename') {
+      const R = profilesUI.rename;
+      clearTimeout(R?.timer);
+      if (R && R.fetching) {
+        R.fetching = false;
+        if (err) {
+          R.error = err; // the write did not land: the editor keeps the typed text
+          if (profIsStale(err)) profilesRefetch();
+        } else {
+          const to =
+            String(m.result?.displayName ?? m.result?.name ?? '').trim() ||
+            String(R.value ?? '').trim();
+          profilesUI.rename = null;
+          note(`Profile renamed to ${to}.`);
+          // When the target was the chat's pick, the sidekick's retarget has already moved
+          // config.hermesProfile — the selects converge via dropBackends; nothing to do here.
+          profilesRefetch();
+        }
+      }
+    } else if (m.echo === 'gwprof.del') {
+      const D = profilesUI.del;
+      clearTimeout(D?.timer);
+      if (D && D.fetching) {
+        D.fetching = false;
+        const name = D.name;
+        if (err && profIsStale(err)) {
+          profilesUI.del = null; // a stale row: a silent re-read, never an error line
+          profilesUI.delAsk = null;
+          clearTimeout(profDelTimer);
+          profilesRefetch();
+        } else if (err) D.error = err;
+        else {
+          profilesUI.del = null;
+          profilesUI.delAsk = null; // the profile is gone: its arm state goes with it
+          clearTimeout(profDelTimer);
+          // The row goes at once (the mcp precedent) — the re-read confirms it.
+          const L = profilesUI.list;
+          if (L && Array.isArray(L.profiles))
+            L.profiles = L.profiles.filter((p) => p?.name !== name);
+          if (profilesUI.desc?.name === name) profilesUI.desc = null;
+          if (profilesUI.soul?.name === name) profilesUI.soul = null;
+          if (profilesUI.rename?.name === name) profilesUI.rename = null;
+          if (m.result?.settlementPending) {
+            // ok:true with a caveat — a note, never an error line.
+            const retry = String(m.result?.retryCommand ?? '').trim();
+            note(
+              'Profile deleted — its identity cleanup is still pending.' +
+                (retry ? ` Run: ${retry}` : ''),
+            );
+          } else note('Profile deleted.');
+          profilesRefetch();
+        }
+      }
+    }
+    render();
+  }
+  /** True while one of the profile's asks is in flight — its card's controls are held. */
+  const profBusy = (name) =>
+    (profilesUI.desc?.fetching && profilesUI.desc.name === name) ||
+    (profilesUI.soul?.fetching && profilesUI.soul.name === name) ||
+    (profilesUI.rename?.fetching && profilesUI.rename.name === name) ||
+    (profilesUI.del?.fetching && profilesUI.del.name === name);
+  /** The held roster's row for a name, if it is there. */
+  const profRow = (name) => (profilesUI.list?.profiles ?? []).find((p) => p?.name === name) ?? null;
+  /** Opens (or closes) one profile's description editor. The input is prefilled from the held
+   *  row — the roster carries the description, so there is no read route. */
+  const profDescToggle = (name) => {
+    name = String(name ?? '');
+    if (!name || profilesUI.desc?.fetching) return; // the write in flight holds the editor
+    if (profilesUI.desc?.name === name) {
+      profilesUI.desc = null;
+      return render();
+    }
+    profilesUI.desc = {
+      name,
+      value: String(profRow(name)?.description ?? ''),
+      error: null,
+      timer: 0,
+    };
+    render();
+  };
+  /** Saves one profile's typed description. Empty is legal — it clears the description. */
+  const profDescSave = (name) => {
+    name = String(name ?? '');
+    const D = profilesUI.desc;
+    if (!name || !D || D.name !== name || D.fetching) return; // one write at a time
+    profilesSend(
+      D,
+      'profiles.setDescription',
+      { name, description: String(D.value ?? '') },
+      'gwprof.desc',
+    );
+    render();
+  };
+  /** (Re)reads the open soul editor's file — every open is a fresh read; the roster carries no soul. */
+  const profSoulRead = (name) => {
+    const S = profilesUI.soul;
+    if (!S || S.name !== name || S.fetching) return;
+    S.content = null;
+    S.exists = null;
+    S.draft = '';
+    S.dirty = false;
+    S.arm = false;
+    S.error = null;
+    profilesSend(S, 'profiles.getSoul', { name }, 'gwprof.soul');
+    render();
+  };
+  /** Opens (or closes) one profile's soul editor — one card at a time. Opening always refetches. */
+  const profSoulToggle = (name) => {
+    name = String(name ?? '');
+    if (!name || profilesUI.soul?.fetching) return; // the read/write in flight holds the editor
+    if (profilesUI.soul?.name === name) {
+      profilesUI.soul = null;
+      clearTimeout(profSoulArmTimer);
+      return render();
+    }
+    profilesUI.soul = {
+      name,
+      content: null,
+      exists: null,
+      draft: '',
+      dirty: false,
+      arm: false,
+      error: null,
+      timer: 0,
+    };
+    profSoulRead(name);
+  };
+  /** Saves the open soul editor's draft — held while the draft is clean (it equals what was
+   *  loaded). '' is legal: it clears the soul file. */
+  const profSoulSave = (name) => {
+    name = String(name ?? '');
+    const S = profilesUI.soul;
+    if (!name || !S || S.name !== name || S.fetching || !S.dirty) return; // clean: nothing to send
+    S.arm = false;
+    clearTimeout(profSoulArmTimer);
+    profilesSend(S, 'profiles.setSoul', { name, content: String(S.draft ?? '') }, 'gwprof.soulset');
+    render();
+  };
+  /** The soul editor's Cancel: a clean draft closes at once; a dirty draft arms first — the arm
+   *  IS the unsaved-changes guard (never a browser dialog). */
+  const profSoulDiscard = (name) => {
+    name = String(name ?? '');
+    const S = profilesUI.soul;
+    if (!name || !S || S.name !== name || S.fetching) return;
+    if (!S.dirty || S.arm) {
+      profilesUI.soul = null;
+      clearTimeout(profSoulArmTimer);
+      return render();
+    }
+    S.arm = true;
+    render();
+    clearTimeout(profSoulArmTimer);
+    profSoulArmTimer = setTimeout(() => {
+      if (profilesUI.soul?.name === name && profilesUI.soul?.arm) {
+        profilesUI.soul.arm = false;
+        render();
+      }
+    }, 4000);
+  };
+  /** The rename input's Save gate: empty, or equal to the prefill, sends nothing (the server
+   *  400s a same-name rename; the sidekick pre-checks zero-fetch too). */
+  const profRenameUnchanged = (R) => {
+    const v = String(R?.value ?? '').trim();
+    return !v || v === String(R?.prefill ?? '').trim();
+  };
+  /** Opens (or closes) one profile's rename editor. The input is prefilled with the CANONICAL
+   *  name; the default row offers a display name instead — its id never changes. */
+  const profRenameToggle = (name) => {
+    name = String(name ?? '');
+    if (!name || profilesUI.rename?.fetching) return; // the write in flight holds the editor
+    if (profilesUI.rename?.name === name) {
+      profilesUI.rename = null;
+      return render();
+    }
+    const row = profRow(name);
+    const prefill = row?.is_default ? String(row?.display_name ?? '') : name;
+    profilesUI.rename = { name, prefill, value: prefill, error: null, timer: 0 };
+    render();
+  };
+  /** Saves one profile's typed name. New names are lowercased server-side — the panel sends what
+   *  was typed (trimmed), never rewritten. */
+  const profRenameSave = (name) => {
+    name = String(name ?? '');
+    const R = profilesUI.rename;
+    if (!name || !R || R.name !== name || R.fetching || profRenameUnchanged(R)) return;
+    profilesSend(
+      R,
+      'profiles.rename',
+      { name, new_name: String(R.value ?? '').trim() },
+      'gwprof.rename',
+      PROFILE_OP_TIMEOUT_MS,
+      'profiles_op_timeout',
+    );
+    render();
+  };
+  /** A profile's Delete — the second press of its armed confirm, or the confirm block's button.
+   *  The default row never offers it (the server 400s it). */
+  const profDelAsk = (name) => {
+    name = String(name ?? '');
+    if (!name || profilesUI.del?.fetching) return;
+    profilesUI.delAsk = null;
+    clearTimeout(profDelTimer);
+    profilesUI.del = { name, error: null, timer: 0 };
+    profilesSend(
+      profilesUI.del,
+      'profiles.remove',
+      { name },
+      'gwprof.del',
+      PROFILE_OP_TIMEOUT_MS,
+      'profiles_op_timeout',
+    );
+    render();
+  };
+  /** A profile's Delete button, armed in place: the first press turns it into Confirm? for 4 s. */
+  const profDelBtn = (row, busy) => {
+    const name = String(row?.name ?? '');
+    const on = profilesUI.delAsk === name;
+    const b = el(
+      'button',
+      {
+        className: 'link danger arm',
+        type: 'button',
+        'data-k': `prof-del-${name}`,
+        'aria-pressed': String(on),
+        'aria-label': on ? `Confirm: delete profile ${name}` : `Delete profile ${name}`,
+        disabled: busy,
+      },
+      el('span', { className: 'no', textContent: 'Delete', 'aria-hidden': 'true' }),
+      el('span', { className: 'yes', textContent: 'Confirm?', 'aria-hidden': 'true' }),
+    );
+    b.addEventListener('click', () => {
+      if (profilesUI.delAsk === name) return profDelAsk(name);
+      clearTimeout(profDelTimer);
+      profilesUI.delAsk = name;
+      render();
+      profDelTimer = setTimeout(() => {
+        if (profilesUI.delAsk === name) {
+          profilesUI.delAsk = null;
+          render();
+        }
+      }, 4000);
+    });
+    return b;
+  };
+  /** The armed delete's block: what deleting really does (the server's own summary), the chat
+   *  warning when the target IS the chat's profile, and the way out. */
+  const profDelConfirm = (row) => {
+    const name = String(row?.name ?? '');
+    return el(
+      'div',
+      { className: 'prof-del-confirm' },
+      el('p', {
+        className: 'prof-del-warn',
+        textContent:
+          "This permanently deletes the profile's config, API keys, memories, sessions, skills and cron jobs, removes its command alias, and stops its gateway if it is running. There is no undo.",
+      }),
+      name === hermesProfileName()
+        ? el('p', {
+            className: 'prof-del-warn prof-del-warn-chat',
+            textContent:
+              "The chat answers as this profile — deleting it sends the chat back to the CLI's active profile.",
+          })
+        : null,
+      el(
+        'div',
+        { className: 'prof-del-acts' },
+        el('button', {
+          type: 'button',
+          className: 'cron-yes',
+          textContent: 'Delete',
+          'data-k': `prof-del-yes-${name}`,
+          disabled: profBusy(name),
+          on: { click: () => profDelAsk(name) },
+        }),
+        el('button', {
+          type: 'button',
+          className: 'cron-no',
+          textContent: 'Cancel',
+          'data-k': `prof-del-no-${name}`,
+          on: {
+            click: () => {
+              profilesUI.delAsk = null;
+              clearTimeout(profDelTimer);
+              render();
+            },
+          },
+        }),
+      ),
+    );
+  };
+  /** The open description editor under its card: the prefilled input, the cap hint, Save,
+   *  Cancel, and the typed error with its Retry. */
+  const profDescEditor = (row) => {
+    const name = String(row?.name ?? '');
+    const D = profilesUI.desc;
+    if (!D || D.name !== name) return null;
+    return el(
+      'div',
+      { className: 'prof-editor' },
+      el(
+        'div',
+        { className: 'prof-input-row' },
+        el(
+          'span',
+          { className: 'px field' },
+          el('input', {
+            type: 'text',
+            className: 'prof-input',
+            value: String(D.value ?? ''),
+            dir: 'auto',
+            placeholder: 'What is this profile for?',
+            'aria-label': `Description of ${name}`,
+            'data-k': `prof-desc-input-${name}`,
+            autocomplete: 'off',
+            spellcheck: false,
+            maxLength: 500,
+            disabled: D.fetching,
+            on: {
+              input: (e) => {
+                if (profilesUI.desc === D) D.value = String(e.target.value ?? '');
+              },
+              keydown: (e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  profDescSave(name);
+                } else if (e.key === 'Escape') {
+                  e.stopPropagation();
+                  if (!profilesUI.desc?.fetching) {
+                    profilesUI.desc = null;
+                    render();
+                  }
+                }
+              },
+            },
+          }),
+        ),
+        btn(D.fetching ? 'Saving…' : 'Save', () => profDescSave(name), {
+          k: `prof-desc-save-${name}`,
+          disabled: D.fetching,
+        }),
+        link(
+          'Cancel',
+          () => {
+            if (!profilesUI.desc?.fetching) {
+              profilesUI.desc = null;
+              render();
+            }
+          },
+          { k: `prof-desc-cancel-${name}`, disabled: D.fetching },
+        ),
+      ),
+      el('p', {
+        className: 'prof-hint',
+        textContent: 'Up to 500 characters. Saving an empty description clears it.',
+      }),
+      D.error ? cronErrLine(D.error, () => profDescSave(name), 'prof-desc-save-retry') : null,
+    );
+  };
+  /** The soul editor's Cancel, armed in place: pressed with a dirty draft it turns into
+   *  "Discard changes?" for 4 s — the arm is the unsaved-changes guard. */
+  const profSoulCancelBtn = (S) => {
+    const on = !!S.arm;
+    const b = el(
+      'button',
+      {
+        className: 'link arm',
+        type: 'button',
+        'data-k': `prof-soul-discard-${S.name}`,
+        'aria-pressed': String(on),
+        'aria-label': on ? 'Confirm: discard the unsaved soul changes' : 'Cancel the soul edit',
+        disabled: S.fetching,
+      },
+      el('span', { className: 'no', textContent: 'Cancel', 'aria-hidden': 'true' }),
+      el('span', { className: 'yes', textContent: 'Discard changes?', 'aria-hidden': 'true' }),
+    );
+    b.addEventListener('click', () => profSoulDiscard(String(S.name ?? '')));
+    return b;
+  };
+  /** The open soul editor under its card: the fresh read's loading line, then the textarea with
+   *  its hint, Save (held while clean) and the guarded Cancel — or the read's typed error. */
+  const profSoulEditor = (row) => {
+    const name = String(row?.name ?? '');
+    const S = profilesUI.soul;
+    if (!S || S.name !== name) return null;
+    if (S.fetching && S.content == null)
+      return el(
+        'div',
+        { className: 'prof-editor prof-soul-run', role: 'status' },
+        el('span', { className: 'prof-spin', 'aria-hidden': 'true' }),
+        el('span', { textContent: 'Reading the soul file…' }),
+      );
+    if (S.content == null)
+      return el(
+        'div',
+        { className: 'prof-editor' },
+        cronErrLine(S.error, () => profSoulRead(name), 'prof-soul-retry'),
+      );
+    return el(
+      'div',
+      { className: 'prof-editor' },
+      el(
+        'span',
+        { className: 'px field' },
+        el('textarea', {
+          className: 'prof-soul-input',
+          value: String(S.draft ?? ''),
+          dir: 'auto',
+          rows: 6,
+          'aria-label': `Soul file of ${name}`,
+          'data-k': `prof-soul-input-${name}`,
+          spellcheck: false,
+          disabled: S.fetching,
+          on: {
+            input: (e) => {
+              if (profilesUI.soul !== S) return;
+              S.draft = String(e.target.value ?? '');
+              S.dirty = S.draft !== String(S.content ?? '');
+              S.arm = false;
+              clearTimeout(profSoulArmTimer);
+              // Keep Save in step without rebuilding the pane under the caret.
+              const b = document.querySelector(
+                `.pane [data-k="prof-soul-save-${CSS.escape(name)}"]`,
+              );
+              if (b) b.disabled = S.fetching || !S.dirty;
+            },
+          },
+        }),
+      ),
+      el('p', {
+        className: 'prof-hint',
+        textContent:
+          S.exists === false
+            ? 'No SOUL.md yet — saving creates it.'
+            : 'Saving an empty soul clears the file.',
+      }),
+      el(
+        'div',
+        { className: 'prof-acts' },
+        btn(S.fetching ? 'Saving…' : 'Save', () => profSoulSave(name), {
+          k: `prof-soul-save-${name}`,
+          disabled: S.fetching || !S.dirty,
+        }),
+        profSoulCancelBtn(S),
+      ),
+      S.error ? cronErrLine(S.error, () => profSoulSave(name), 'prof-soul-save-retry') : null,
+    );
+  };
+  /** The open rename editor under its card: the prefilled input, the rule hint, Save (held
+   *  unchanged), Cancel, and the typed error with its Retry. */
+  const profRenameEditor = (row) => {
+    const name = String(row?.name ?? '');
+    const R = profilesUI.rename;
+    if (!R || R.name !== name) return null;
+    const isDefault = !!row?.is_default;
+    return el(
+      'div',
+      { className: 'prof-editor' },
+      el(
+        'div',
+        { className: 'prof-input-row' },
+        el(
+          'span',
+          { className: 'px field' },
+          el('input', {
+            type: 'text',
+            className: 'prof-input',
+            value: String(R.value ?? ''),
+            dir: 'auto',
+            placeholder: isDefault ? 'Display name' : 'Profile name',
+            'aria-label': isDefault ? `Display name of ${name}` : `Rename ${name}`,
+            'data-k': `prof-rename-input-${name}`,
+            autocomplete: 'off',
+            spellcheck: false,
+            maxLength: 64,
+            disabled: R.fetching,
+            on: {
+              input: (e) => {
+                if (profilesUI.rename !== R) return;
+                R.value = String(e.target.value ?? '');
+                // Keep Save in step without rebuilding the pane under the caret.
+                const b = document.querySelector(
+                  `.pane [data-k="prof-rename-save-${CSS.escape(name)}"]`,
+                );
+                if (b) b.disabled = R.fetching || profRenameUnchanged(R);
+              },
+              keydown: (e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  profRenameSave(name);
+                } else if (e.key === 'Escape') {
+                  e.stopPropagation();
+                  if (!profilesUI.rename?.fetching) {
+                    profilesUI.rename = null;
+                    render();
+                  }
+                }
+              },
+            },
+          }),
+        ),
+        btn(R.fetching ? 'Saving…' : 'Save', () => profRenameSave(name), {
+          k: `prof-rename-save-${name}`,
+          disabled: R.fetching || profRenameUnchanged(R),
+        }),
+        link(
+          'Cancel',
+          () => {
+            if (!profilesUI.rename?.fetching) {
+              profilesUI.rename = null;
+              render();
+            }
+          },
+          { k: `prof-rename-cancel-${name}`, disabled: R.fetching },
+        ),
+      ),
+      el('p', {
+        className: 'prof-hint',
+        textContent: isDefault
+          ? 'Renaming the default profile sets a display name only — its id stays default. Up to 64 characters.'
+          : 'Lowercase letters, numbers, hyphens and underscores, up to 64 — names are lowercased automatically.',
+      }),
+      R.error ? cronErrLine(R.error, () => profRenameSave(name), 'prof-rename-save-retry') : null,
+    );
+  };
+  /** One roster card: the title, the badges and meta words, the description line, the actions —
+   *  plus the armed delete's confirm, the open editor and a delete's failure under it. */
+  const profCard = (row) => {
+    const name = String(row?.name ?? '');
+    const isDefault = !!row?.is_default;
+    const answering = name !== '' && name === hermesProfileName();
+    const busy = profBusy(name);
+    const title = String(row?.display_name ?? '').trim() || name;
+    const desc = String(row?.description ?? '');
+    const words = [
+      isDefault ? el('span', { className: 'prof-badge', textContent: 'default' }) : null,
+      answering ? el('span', { className: 'prof-badge', textContent: 'answers the chat' }) : null,
+      row?.description_auto ? el('span', { className: 'prof-badge', textContent: 'auto' }) : null,
+      row?.gateway_running ? el('span', { textContent: 'gateway running' }) : null,
+      row?.has_env ? el('span', { textContent: '.env' }) : null,
+      row?.has_alias ? el('span', { textContent: 'alias' }) : null,
+      row?.model ? el('span', { dir: 'auto', textContent: String(row.model) }) : null,
+      row?.provider ? el('span', { dir: 'auto', textContent: String(row.provider) }) : null,
+      Number.isFinite(row?.skill_count)
+        ? el('span', {
+            textContent: `${row.skill_count} skill${row.skill_count === 1 ? '' : 's'}`,
+          })
+        : null,
+      row?.distribution_name
+        ? el('span', {
+            dir: 'auto',
+            textContent: row?.distribution_version
+              ? `${row.distribution_name}@${row.distribution_version}`
+              : String(row.distribution_name),
+          })
+        : null,
+    ].filter(Boolean);
+    return el(
+      'li',
+      { className: 'prof-item', 'data-k': `prof-${name}` },
+      el(
+        'div',
+        { className: 'prof-item-line' },
+        el('span', { className: 'prof-name', dir: 'auto', textContent: title, title: name }),
+      ),
+      words.length
+        ? el(
+            'div',
+            { className: 'prof-meta' },
+            ...words.flatMap((w, i) =>
+              i
+                ? [
+                    el('span', { className: 'prof-dot', textContent: '·', 'aria-hidden': 'true' }),
+                    w,
+                  ]
+                : [w],
+            ),
+          )
+        : null,
+      desc.trim()
+        ? el('p', { className: 'prof-desc', dir: 'auto', textContent: desc })
+        : el('p', {
+            className: 'prof-desc prof-desc-none',
+            textContent: 'No description yet',
+          }),
+      el(
+        'div',
+        { className: 'prof-acts' },
+        link('Description', () => profDescToggle(name), {
+          k: `prof-desc-${name}`,
+          disabled: busy,
+        }),
+        link('Soul', () => profSoulToggle(name), { k: `prof-soul-${name}`, disabled: busy }),
+        link(isDefault ? 'Display name' : 'Rename', () => profRenameToggle(name), {
+          k: `prof-rename-${name}`,
+          disabled: busy,
+        }),
+        isDefault ? null : profDelBtn(row, busy),
+      ),
+      profilesUI.delAsk === name ? profDelConfirm(row) : null,
+      profDescEditor(row),
+      profSoulEditor(row),
+      profRenameEditor(row),
+      profilesUI.del?.name === name && profilesUI.del.error
+        ? cronErrLine(profilesUI.del.error, () => profDelAsk(name), 'prof-del-retry')
+        : null,
+    );
+  };
+  /** The Model page's Profiles group: the gateway's roster — one card per profile with its
+   *  badges, description and inline editors — plus the loading / empty / error states; never a
+   *  dead group. */
+  const profilesGroup = () => {
+    const L = profilesUI.list;
+    const rows = (Array.isArray(L?.profiles) ? L.profiles : []).filter(
+      (p) => p && typeof p.name === 'string' && p.name,
+    );
+    const retryList = () => {
+      profilesListSend(true);
+      render();
+    };
+    const kids = [];
+    if (!L || L.scheduled || (L.fetching && !rows.length))
+      kids.push(el('p', { className: 'empty', textContent: 'Reading the profiles…' }));
+    else if (L.error && !rows.length) kids.push(cronErrLine(L.error, retryList, 'prof-list-retry'));
+    else {
+      if (L?.error && rows.length) kids.push(cronErrLine(L.error, retryList, 'prof-list-retry'));
+      if (rows.length) kids.push(el('ul', { className: 'prof-list' }, ...rows.map(profCard)));
+      else
+        kids.push(el('div', {}, el('p', { className: 'empty', textContent: 'No profiles yet.' })));
+    }
+    return group(
+      'Profiles',
+      "Every Hermes profile on this computer, as the gateway sees it. The pick above chooses which one answers the chat; a card here manages one profile's description, soul file, name, or its removal.",
+      L?.fetched && !L?.error ? rows.length || null : null,
+      ...kids,
+    );
+  };
   /** The What I remember tab: searchable, paged facts with Forget. */
   function factList() {
     const f = state.facts,
@@ -3711,14 +4510,16 @@
       hintEl,
     );
   }
-  /** The Model page: the Hermes pick and the provider keys its gateway reads. */
+  /** The Model page: the Hermes pick, the gateway's profile roster and the provider keys its gateway reads. */
   function modelPage() {
-    // The Model page is the Hermes pick and the keys behind it: which profile answers the chat,
-    // which model it runs on inside that profile, and the provider API keys that profile's
-    // gateway stores. No tabs — this app is the Hermes agent's interface, so there is one agent
-    // to configure, its models come from the catalog, and its keys live in the profile's .env.
+    // The Model page is the Hermes pick, the roster behind it and the keys: which profile answers
+    // the chat, which model it runs on inside that profile, every profile on the gateway computer,
+    // and the provider API keys that profile's gateway stores. No tabs — this app is the Hermes
+    // agent's interface, so there is one agent to configure, its models come from the catalog, and
+    // its keys live in the profile's .env.
     ensureEnvKeys(); // read the provider keys only when the held list is not fresh for this profile
-    return [hermesGroup(), envKeysGroup()];
+    ensureProfiles(); // read the roster only when the held list is not fresh (the roster is global)
+    return [hermesGroup(), profilesGroup(), envKeysGroup()];
   }
   // The Hermes tab on the Model page: this app is the Hermes agent's interface — the profile it
   // answers as and the model it runs on, with the way back to the app's own models. Both lists
@@ -5602,6 +6403,8 @@
       skillsOnMessage(m); // the Skills tab's gateway traffic
     else if (envHandles(m))
       envOnMessage(m); // the Model page's provider-key traffic — never the console's
+    else if (profilesHandles(m))
+      profilesOnMessage(m); // the Model page's profiles traffic — never the console's
     else if (m.kind === 'agents' || m.kind === 'hermes' || m.kind === 'lan')
       window.AgentsConsole?.onMessage(m);
     else if (m.kind === 'copied' && m.which === 'problem')

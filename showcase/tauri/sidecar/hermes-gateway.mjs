@@ -2274,3 +2274,284 @@ export async function envRemoveKeyRest(gateway, key, { profile } = {}, { fetchIm
   const data = r.data && typeof r.data === 'object' ? r.data : {};
   return { ok: true, data: { key: data.key ?? nm } };
 }
+
+// ── Profiles (REST-first) ─────────────────────────────────────────────────────────────────────
+// `hermes serve` also serves the profiles REST family on the same origin as the WS gateway
+// (hermes_cli/web_routers/profiles.py): the machine-global roster (GET /api/profiles, 16-key
+// rows), the per-profile SOUL.md (GET/PUT .../soul), the description write (PUT
+// .../description — the read half rides the roster row; there is NO GET description route),
+// the rename (PATCH .../{name}, which MOVES the profile directory) and the delete
+// (DELETE .../{name}) with its settlement_pending special case. Every wrapper rides
+// gatewayRest (same token header, rotate-once retry, time-box, typed errors, never throws)
+// and normalizes to the panel's contract shapes.
+//
+// Unlike skills/mcp/env NONE of these routes take a ?profile= query param — the profile name
+// is path-scoped, and the roster itself is machine-global (the route takes no params at all,
+// profiles.py:809-811). There is NO gateway broadcast event for profile mutations (no
+// profiles entry in tui_gateway/change_watcher.py's _CHANGE_WATCHES) — the panel refetches
+// through profiles.list after a successful write, exactly the env family's rule.
+//
+// rename/delete are the family's long ops: the server polls a running gateway's stop for up
+// to 10 s inside both handlers (profiles.py:970-971, :996-997 via _wait_then_force_kill
+// wait=10.0, :1592-1605), so they ride PROFILE_OP_TIMEOUT_MS instead of the 5 s read default
+// — same budget as ENV_VALIDATE_TIMEOUT_MS and cron.fire: an abort stops the WAIT, not the
+// run. On timeout the outcome is UNKNOWN (the server may still complete), so the panel
+// force-refetches after an op timeout rather than trusting the error alone.
+
+/**
+ * Request budget for profile rename/delete: the server-side handler stops a running gateway
+ * with a 10 s poll before the directory move/removal, so the 5 s REST default would kill
+ * healthy-but-slow ops. An abort stops the WAIT, not the run — a late server-side 500
+ * ("retry the rename/delete once it settles") arrives as rest_unreachable on the next attempt.
+ */
+const PROFILE_OP_TIMEOUT_MS = 20_000;
+
+/** The profile name a route targets: trimmed string, or '' when absent (local bad_request). */
+function profileName(name) {
+  return typeof name === 'string' ? name.trim() : '';
+}
+
+/**
+ * Normalizes one roster row (_profile_to_dict, profiles.py:84-100 — 16 keys): nameless rows
+ * are dropped, the five flags are coerced to Boolean, skill_count becomes an int >= 0 (junk →
+ * 0; the count is lazy and may read stale until the background refresh lands), and
+ * description/display_name/bot_title become strings ('' default — display_name is ABSENT on
+ * the fallback directory-scan shape, web_server_profiles.py:145-158). model/provider/
+ * distribution_* and every other key pass through. The server's order is PRESERVED (default
+ * first is meaningful — no sort, unlike skills/env).
+ */
+function profileRow(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+  const name = typeof row.name === 'string' ? row.name : '';
+  if (!name.trim()) return null;
+  let skillCount = Number(row.skill_count);
+  if (!Number.isFinite(skillCount)) skillCount = 0;
+  return {
+    ...row,
+    is_default: Boolean(row.is_default),
+    gateway_running: Boolean(row.gateway_running),
+    has_env: Boolean(row.has_env),
+    description_auto: Boolean(row.description_auto),
+    has_alias: Boolean(row.has_alias),
+    skill_count: Math.max(0, Math.trunc(skillCount)),
+    description: typeof row.description === 'string' ? row.description : '',
+    display_name: typeof row.display_name === 'string' ? row.display_name : '',
+    bot_title: typeof row.bot_title === 'string' ? row.bot_title : '',
+  };
+}
+
+/**
+ * A profiles WRITE's error mapping: 422 detail NEVER rides through (a pydantic
+ * RequestValidationError can echo the submitted body — long soul text among it) → the fixed
+ * house message; everything else rides sessionScoped (404 → not_found, the stale-row signal).
+ */
+function profileWriteError(r) {
+  if (r.error?.status === 422)
+    return {
+      ok: false,
+      error: { ...r.error, message: 'the Hermes backend rejected the request' },
+    };
+  return sessionScoped(r);
+}
+
+/**
+ * The machine-global roster: GET /api/profiles — NO query params at all (the route is
+ * machine-global; unlike skills/mcp/env it never takes ?profile=). Rows keep the SERVER's
+ * order (default first, then named profiles sorted by directory name — profiles.py:983-1001);
+ * the wrapper never re-sorts. On a server-side listing failure the route falls back to a
+ * directory scan whose rows lack display_name (web_server_profiles.py:161-187) — profileRow
+ * defaults it to ''. The route never 404s (it lists everything); a backend without the route
+ * degrades to not_found like every other family.
+ *
+ * Returns: {ok:true, data:{profiles:[row,…]}} or the typed failure.
+ */
+export async function profilesListRest(gateway, _params = {}, { fetchImpl } = {}) {
+  const r = await gatewayRest(gateway, '/api/profiles', { fetchImpl });
+  if (!r.ok) return sessionScoped(r);
+  // The live route answers {profiles:[…]}; tolerate a bare-array body too.
+  const rows = Array.isArray(r.data)
+    ? r.data
+    : Array.isArray(r.data?.profiles)
+      ? r.data.profiles
+      : [];
+  return { ok: true, data: { profiles: rows.map(profileRow).filter(Boolean) } };
+}
+
+/**
+ * One profile's soul file: GET /api/profiles/{name}/soul — {content, exists} (the server
+ * reads SOUL.md utf-8-sig, BOM-tolerant; a missing file is {content:'', exists:false}, NOT
+ * an error). An invalid name shape 400s with the naming-rule text (detail passthrough) and
+ * an unknown profile 404s → not_found via sessionScoped (the stale-row signal). A read
+ * OSError 500s ("Could not read SOUL.md: …") → rest_unreachable carrying the detail.
+ *
+ * Returns: {ok:true, data:{content, exists}} or the typed failure.
+ */
+export async function profileGetSoulRest(gateway, name, { fetchImpl } = {}) {
+  const nm = profileName(name);
+  if (!nm)
+    return { ok: false, error: { code: 'bad_request', message: 'a profile name is required' } };
+  const r = await gatewayRest(gateway, `/api/profiles/${encodeURIComponent(nm)}/soul`, {
+    fetchImpl,
+  });
+  if (!r.ok) return sessionScoped(r);
+  const data = r.data && typeof r.data === 'object' ? r.data : {};
+  return {
+    ok: true,
+    data: {
+      content: typeof data.content === 'string' ? data.content : '',
+      exists: Boolean(data.exists),
+    },
+  };
+}
+
+/**
+ * Save one profile's soul: PUT /api/profiles/{name}/soul with the {content} body
+ * (web_models.py ProfileSoulUpdate). '' is LEGAL — it clears the soul (the server writes the
+ * file atomically, 0644: SOUL.md is not a secret). Local refusals with ZERO fetches: empty
+ * name; non-string content. 422 detail NEVER rides through (pydantic can echo the submitted
+ * content) → the fixed house message. 400 (name rule) passes its server-authored detail
+ * through; 404 → not_found; a write OSError 500s ("Could not write SOUL.md: …") →
+ * rest_unreachable carrying the detail.
+ *
+ * Returns: {ok:true, data:{name}} or the typed failure.
+ */
+export async function profileSetSoulRest(gateway, name, content, { fetchImpl } = {}) {
+  const nm = profileName(name);
+  if (!nm)
+    return { ok: false, error: { code: 'bad_request', message: 'a profile name is required' } };
+  if (typeof content !== 'string')
+    return {
+      ok: false,
+      error: { code: 'bad_request', message: 'the soul content must be text' },
+    };
+  const r = await gatewayRest(gateway, `/api/profiles/${encodeURIComponent(nm)}/soul`, {
+    method: 'PUT',
+    body: { content },
+    fetchImpl,
+  });
+  if (!r.ok) return profileWriteError(r);
+  return { ok: true, data: { name: nm } };
+}
+
+/**
+ * Set one profile's description: PUT /api/profiles/{name}/description with the
+ * {description} body (web_models.py ProfileDescriptionUpdate). There is NO GET description
+ * route — the read half rides the roster row. The text is trimmed locally so the echo
+ * matches what the server stores (it strips anyway, profiles.py:1048) and is saved as
+ * user-authored (description_auto forced false, :1044-1045); '' clears. Empty name /
+ * non-string → local bad_request, zero fetches. 400 detail passes through; 404 → not_found.
+ *
+ * Returns: {ok:true, data:{name, description}} or the typed failure.
+ */
+export async function profileSetDescriptionRest(gateway, name, description, { fetchImpl } = {}) {
+  const nm = profileName(name);
+  if (!nm)
+    return { ok: false, error: { code: 'bad_request', message: 'a profile name is required' } };
+  if (typeof description !== 'string')
+    return {
+      ok: false,
+      error: { code: 'bad_request', message: 'the description must be text' },
+    };
+  const text = description.trim();
+  const r = await gatewayRest(gateway, `/api/profiles/${encodeURIComponent(nm)}/description`, {
+    method: 'PUT',
+    body: { description: text },
+    fetchImpl,
+  });
+  if (!r.ok) return profileWriteError(r);
+  return { ok: true, data: { name: nm, description: text } };
+}
+
+/**
+ * Rename one profile: PATCH /api/profiles/{name} with the {new_name} body (web_models.py
+ * ProfileRename). This MOVES the profile directory (profiles.py:2310) and migrates its
+ * identity/session state — it is not an alias. `default` is the special case: its id never
+ * changes, the write sets the display name only (≤64 chars) and the reply carries
+ * display_name (:979-980); the echo surfaces it as displayName. New names are normalized
+ * (lowercased) server-side. Local refusals with ZERO fetches: empty name; empty newName;
+ * trimmed newName equal to the current name ("that is already the profile's name" — the
+ * server 400s the same shape via FileExistsError). 400 (collision, reserved, naming rule,
+ * display-name rules) passes its server-authored detail through; 404 → not_found; the
+ * owner-wait RuntimeError 500s ("a running gateway still owns this profile; retry the
+ * rename once it settles") → rest_unreachable carrying the actionable detail.
+ *
+ * timeoutMs rides PROFILE_OP_TIMEOUT_MS (the server's 10 s gateway-stop poll), clamped
+ * [1, 600_000]. An abort stops the WAIT, not the run.
+ *
+ * Returns: {ok:true, data:{name, displayName?}} or the typed failure.
+ */
+export async function profileRenameRest(
+  gateway,
+  name,
+  newName,
+  { timeoutMs } = {},
+  { fetchImpl } = {},
+) {
+  const nm = profileName(name);
+  if (!nm)
+    return { ok: false, error: { code: 'bad_request', message: 'a profile name is required' } };
+  const nn = profileName(newName);
+  if (!nn)
+    return {
+      ok: false,
+      error: { code: 'bad_request', message: 'a new profile name is required' },
+    };
+  if (nn === nm)
+    return {
+      ok: false,
+      error: { code: 'bad_request', message: "that is already the profile's name" },
+    };
+  const r = await gatewayRest(gateway, `/api/profiles/${encodeURIComponent(nm)}`, {
+    method: 'PATCH',
+    body: { new_name: nn },
+    timeoutMs: clampInt(timeoutMs, 1, 600_000, PROFILE_OP_TIMEOUT_MS),
+    fetchImpl,
+  });
+  if (!r.ok) return profileWriteError(r);
+  const data = r.data && typeof r.data === 'object' ? r.data : {};
+  const out = { name: typeof data.name === 'string' && data.name.trim() ? data.name : nn };
+  // The default-profile rename answers display_name (:979-980); named renames carry none.
+  if (typeof data.display_name === 'string' && data.display_name)
+    out.displayName = data.display_name;
+  return { ok: true, data: out };
+}
+
+/**
+ * Delete one profile: DELETE /api/profiles/{name} — no body. The server refuses `default`
+ * (400, "Cannot delete the default profile …") and unknown names 404; there is no
+ * last-profile guard (default is undeletable and always exists) and no attached-profile
+ * guard — the panel warns in its own UI. SETTLEMENT PENDING is ok DATA, never an error
+ * (:999-1001): the directory is already gone but the identity purge stayed pending, and
+ * the route answers HTTP 200 {ok, identity_settled:false, settlement_pending:true,
+ * retry_command} — reading that as a failure made clients retry into a 404. The echo
+ * surfaces it as {name, settlementPending, retryCommand}.
+ *
+ * timeoutMs rides PROFILE_OP_TIMEOUT_MS (the server's 10 s gateway-stop poll plus the
+ * rmtree), clamped [1, 600_000]. An abort stops the WAIT, not the run — the outcome is
+ * unknown, so the panel force-refetches after an op timeout.
+ *
+ * Returns: {ok:true, data:{name}} or {ok:true, data:{name, settlementPending:true,
+ * retryCommand}} — or the typed failure.
+ */
+export async function profileRemoveRest(gateway, name, { timeoutMs } = {}, { fetchImpl } = {}) {
+  const nm = profileName(name);
+  if (!nm)
+    return { ok: false, error: { code: 'bad_request', message: 'a profile name is required' } };
+  const r = await gatewayRest(gateway, `/api/profiles/${encodeURIComponent(nm)}`, {
+    method: 'DELETE',
+    timeoutMs: clampInt(timeoutMs, 1, 600_000, PROFILE_OP_TIMEOUT_MS),
+    fetchImpl,
+  });
+  if (!r.ok) return profileWriteError(r);
+  const data = r.data && typeof r.data === 'object' ? r.data : {};
+  if (data.settlement_pending)
+    return {
+      ok: true,
+      data: {
+        name: nm,
+        settlementPending: true,
+        retryCommand: typeof data.retry_command === 'string' ? data.retry_command : '',
+      },
+    };
+  return { ok: true, data: { name: nm } };
+}

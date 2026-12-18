@@ -40,6 +40,12 @@ import {
   envSetKeyRest,
   envValidateKeyRest,
   envRemoveKeyRest,
+  profilesListRest,
+  profileGetSoulRest,
+  profileSetSoulRest,
+  profileSetDescriptionRest,
+  profileRenameRest,
+  profileRemoveRest,
   gatewaySessionActivity,
   ensureHermesServer,
   stopHermesServer,
@@ -2966,6 +2972,509 @@ class RpcGateway {
     false,
     'the fixture never rides a log line',
   );
+}
+
+// ── profilesListRest: machine-global roster, no ?profile=, order preserved, row normalization ────
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  // The 16-key live row shape (_profile_to_dict, profiles.py:84-100). Deliberately NOT in
+  // name order: the wrapper must preserve the server's default-first order, never sort.
+  const prow = (o) => ({
+    name: '',
+    path: '/home/x',
+    is_default: false,
+    model: null,
+    provider: null,
+    has_env: false,
+    skill_count: 0,
+    gateway_running: false,
+    description: '',
+    description_auto: false,
+    display_name: '',
+    bot_title: '',
+    distribution_name: null,
+    distribution_version: null,
+    distribution_source: null,
+    has_alias: false,
+    ...o,
+  });
+  const f = routeFetch([
+    [
+      '/api/profiles',
+      {
+        status: 200,
+        body: {
+          profiles: [
+            prow({
+              name: 'default',
+              is_default: 1,
+              gateway_running: 1,
+              has_env: 1,
+              skill_count: 204,
+            }),
+            prow({
+              name: 'zeta',
+              description: 'zzz',
+              display_name: 'Zeta',
+              has_alias: 1,
+              model: 'm',
+              provider: 'p',
+              distribution_name: 'd',
+              distribution_version: '1.0',
+              distribution_source: 'hub',
+            }),
+            // The fallback directory-scan shape (web_server_profiles.py:145-158): 15 keys,
+            // NO display_name, and junk/negative skill_count values.
+            {
+              name: 'alpha',
+              path: '/home/alpha',
+              is_default: false,
+              model: null,
+              provider: null,
+              has_env: false,
+              skill_count: 'junk',
+              gateway_running: false,
+              description: '',
+              description_auto: false,
+              bot_title: '',
+              distribution_name: null,
+              distribution_version: null,
+              distribution_source: null,
+              has_alias: false,
+            },
+            prow({ name: 'neg', skill_count: -4 }),
+            prow({ name: '   ' }), // blank name — dropped
+            { description: 'nameless' }, // nameless — dropped
+            'junk', // non-object — dropped
+            null, // null — dropped
+          ],
+        },
+      },
+    ],
+  ]);
+  const r = await profilesListRest(gw, {}, { fetchImpl: f });
+  assert.equal(r.ok, true);
+  assert.deepEqual(
+    r.data.profiles.map((p) => p.name),
+    ['default', 'zeta', 'alpha', 'neg'],
+    'the server order is preserved (default first, no sort)',
+  );
+  // MACHINE-GLOBAL: the URL is exactly /api/profiles — no ?profile= even though the
+  // gateway carries a profile pick (unlike skills/mcp/env).
+  assert.equal(f.calls[0].url, 'http://127.0.0.1:9120/api/profiles');
+  assert.equal(f.calls[0].url.includes('?'), false, 'the roster takes no query params at all');
+  assert.equal(f.calls[0].init.method, undefined, 'the list is a plain GET');
+  const byName = Object.fromEntries(r.data.profiles.map((p) => [p.name, p]));
+  assert.equal(byName.default.is_default, true, 'flags are coerced to Boolean');
+  assert.equal(byName.default.gateway_running, true);
+  assert.equal(byName.default.has_env, true);
+  assert.equal(byName.default.skill_count, 204);
+  assert.equal(byName.zeta.display_name, 'Zeta');
+  assert.equal(byName.zeta.has_alias, true);
+  assert.equal(byName.zeta.model, 'm', 'pass-through keys ride');
+  assert.equal(byName.zeta.distribution_name, 'd');
+  assert.equal(byName.zeta.distribution_version, '1.0');
+  assert.equal(byName.zeta.distribution_source, 'hub');
+  // The fallback row: display_name defaults to '' (and the key is present), junk → 0.
+  assert.equal(byName.alpha.display_name, '');
+  assert.equal('display_name' in byName.alpha, true);
+  assert.equal(byName.alpha.skill_count, 0, 'junk skill_count falls back to 0');
+  assert.equal(byName.neg.skill_count, 0, 'negative skill_count clamps to 0');
+  // A bare-array body is tolerated; a non-array body reads as no rows.
+  const f2 = routeFetch([['/api/profiles', { status: 200, body: [prow({ name: 'solo' })] }]]);
+  const r2 = await profilesListRest(gw, {}, { fetchImpl: f2 });
+  assert.deepEqual(
+    r2.data.profiles.map((p) => p.name),
+    ['solo'],
+  );
+  const f3 = routeFetch([['/api/profiles', { status: 200, body: null }]]);
+  const r3 = await profilesListRest(gw, {}, { fetchImpl: f3 });
+  assert.deepEqual(r3.data, { profiles: [] });
+  // 401 surviving the retry is rest_unauthorized; a 500 is rest_unreachable with detail.
+  const gw2 = logsGateway({ tokenCached: 'stale' });
+  const f401 = async () => ({
+    ok: false,
+    status: 401,
+    json: async () => ({}),
+    text: async () => '{}',
+  });
+  const e401 = await profilesListRest(gw2, {}, { fetchImpl: f401 });
+  assert.equal(e401.error.code, 'rest_unauthorized');
+  const f500 = routeFetch([['/api/profiles', { status: 500, body: { detail: 'roster boom' } }]]);
+  const down = await profilesListRest(gw, {}, { fetchImpl: f500 });
+  assert.equal(down.error.code, 'rest_unreachable');
+  assert.match(down.error.message, /roster boom/);
+}
+
+// ── profileGetSoulRest: GET {name}/soul, {content, exists} passthrough, 400/404/500 mapping ──────
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  const f = routeFetch([
+    ['/api/profiles/edith/soul', { status: 200, body: { content: 'a soul', exists: true } }],
+  ]);
+  const r = await profileGetSoulRest(gw, 'edith', { fetchImpl: f });
+  assert.deepEqual(r, { ok: true, data: { content: 'a soul', exists: true } });
+  assert.equal(
+    f.calls[0].url,
+    'http://127.0.0.1:9120/api/profiles/edith/soul',
+    'no ?profile= on a profiles route',
+  );
+  assert.equal(f.calls[0].init.method, undefined, 'the read is a plain GET');
+  // A missing SOUL.md is {content:'', exists:false} — data, not an error.
+  const f2 = routeFetch([
+    ['/api/profiles/karen/soul', { status: 200, body: { content: '', exists: false } }],
+  ]);
+  const r2 = await profileGetSoulRest(gw, 'karen', { fetchImpl: f2 });
+  assert.deepEqual(r2.data, { content: '', exists: false });
+  // Empty name -> local bad_request, ZERO fetches.
+  const f3 = routeFetch([]);
+  for (const bad of ['  ', '', null, 42]) {
+    const rr = await profileGetSoulRest(gw, bad, { fetchImpl: f3 });
+    assert.equal(rr.error.code, 'bad_request', String(bad));
+  }
+  assert.equal(f3.calls.length, 0, 'the refusal never hits the network');
+  // Unknown profile 404s -> not_found; an invalid name 400s with the naming-rule text.
+  const f404 = routeFetch([
+    ['/api/profiles/', { status: 404, body: { detail: "Profile 'ghost' does not exist." } }],
+  ]);
+  const nf = await profileGetSoulRest(gw, 'ghost', { fetchImpl: f404 });
+  assert.equal(nf.error.code, 'not_found');
+  assert.match(nf.error.message, /ghost/);
+  const f400 = routeFetch([
+    [
+      '/api/profiles/',
+      {
+        status: 400,
+        body: {
+          detail:
+            "'Bad Name!' is not a valid profile name. Use lowercase letters, numbers, '-' or '_'.",
+        },
+      },
+    ],
+  ]);
+  const bad = await profileGetSoulRest(gw, 'Bad Name!', { fetchImpl: f400 });
+  assert.equal(bad.error.code, 'bad_request');
+  assert.match(bad.error.message, /not a valid profile name/);
+  // A read OSError 500s -> rest_unreachable CARRYING the route's detail.
+  const f500 = routeFetch([
+    [
+      '/api/profiles/',
+      { status: 500, body: { detail: 'Could not read SOUL.md: permission denied' } },
+    ],
+  ]);
+  const down = await profileGetSoulRest(gw, 'edith', { fetchImpl: f500 });
+  assert.equal(down.error.code, 'rest_unreachable');
+  assert.match(down.error.message, /Could not read SOUL\.md/);
+}
+
+// ── profileSetSoulRest: PUT {content}, '' clears, local refusals, 422 echo-absent ────────────────
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  const f = routeFetch([['/api/profiles/edith/soul', { status: 200, body: { ok: true } }]]);
+  const r = await profileSetSoulRest(gw, 'edith', 'a new soul', { fetchImpl: f });
+  assert.deepEqual(r, { ok: true, data: { name: 'edith' } });
+  assert.equal(f.calls[0].init.method, 'PUT');
+  assert.equal(f.calls[0].url, 'http://127.0.0.1:9120/api/profiles/edith/soul');
+  assert.equal(f.calls[0].init.headers['content-type'], 'application/json');
+  assert.deepEqual(JSON.parse(f.calls[0].init.body), { content: 'a new soul' });
+  // '' is LEGAL — it clears the soul and is SENT (web_models.py ProfileSoulUpdate).
+  const f2 = routeFetch([['/api/profiles/edith/soul', { status: 200, body: { ok: true } }]]);
+  const cleared = await profileSetSoulRest(gw, 'edith', '', { fetchImpl: f2 });
+  assert.equal(cleared.ok, true);
+  assert.deepEqual(JSON.parse(f2.calls[0].init.body), { content: '' }, "'' rides the wire");
+  // Local refusals with ZERO fetches: empty name; non-string content.
+  const f3 = routeFetch([]);
+  for (const bad of ['  ', '', null, 42]) {
+    const rr = await profileSetSoulRest(gw, bad, 'text', { fetchImpl: f3 });
+    assert.equal(rr.error.code, 'bad_request', String(bad));
+  }
+  for (const bad of [null, undefined, 42, {}, []]) {
+    const rr = await profileSetSoulRest(gw, 'edith', bad, { fetchImpl: f3 });
+    assert.equal(rr.error.code, 'bad_request', String(bad));
+  }
+  assert.equal(f3.calls.length, 0, 'the refusals never hit the network');
+  // 422 detail NEVER rides through: pydantic can echo the submitted soul content.
+  const LEAK = 'NEVER-RENDER-soul-content-9f3a';
+  const f422 = routeFetch([
+    [
+      '/api/profiles/edith/soul',
+      { status: 422, body: { detail: `Input error: content '${LEAK}' is not a valid string` } },
+    ],
+  ]);
+  const e422 = await profileSetSoulRest(gw, 'edith', LEAK, { fetchImpl: f422 });
+  assert.equal(e422.error.code, 'bad_request');
+  assert.equal(e422.error.status, 422);
+  assert.equal(e422.error.message, 'the Hermes backend rejected the request');
+  assert.equal(JSON.stringify(e422).includes(LEAK), false, 'the echoed content never surfaces');
+  // 404 -> not_found; a write OSError 500 -> rest_unreachable with the detail.
+  const f404 = routeFetch([
+    ['/api/profiles/', { status: 404, body: { detail: "Profile 'ghost' does not exist." } }],
+  ]);
+  const nf = await profileSetSoulRest(gw, 'ghost', 'text', { fetchImpl: f404 });
+  assert.equal(nf.error.code, 'not_found');
+  const f500 = routeFetch([
+    ['/api/profiles/', { status: 500, body: { detail: 'Could not write SOUL.md: disk full' } }],
+  ]);
+  const down = await profileSetSoulRest(gw, 'edith', 'text', { fetchImpl: f500 });
+  assert.equal(down.error.code, 'rest_unreachable');
+  assert.match(down.error.message, /Could not write SOUL\.md/);
+}
+
+// ── profileSetDescriptionRest: PUT {description}, trimmed echo, local refusals ───────────────────
+{
+  const gw = logsGateway({ tokenCached: 't' });
+  const f = routeFetch([
+    [
+      '/api/profiles/edith/description',
+      {
+        status: 200,
+        body: { ok: true, description: 'A routed work profile', description_auto: false },
+      },
+    ],
+  ]);
+  const r = await profileSetDescriptionRest(gw, 'edith', '  A routed work profile  ', {
+    fetchImpl: f,
+  });
+  // Trimmed locally for echo fidelity (the server strips anyway, profiles.py:1048).
+  assert.deepEqual(r, {
+    ok: true,
+    data: { name: 'edith', description: 'A routed work profile' },
+  });
+  assert.equal(f.calls[0].init.method, 'PUT');
+  assert.equal(f.calls[0].url, 'http://127.0.0.1:9120/api/profiles/edith/description');
+  assert.deepEqual(JSON.parse(f.calls[0].init.body), { description: 'A routed work profile' });
+  // '' clears (the server stores the empty text; description_auto is forced false there).
+  const f2 = routeFetch([
+    [
+      '/api/profiles/edith/description',
+      { status: 200, body: { ok: true, description: '', description_auto: false } },
+    ],
+  ]);
+  const cleared = await profileSetDescriptionRest(gw, 'edith', '', { fetchImpl: f2 });
+  assert.deepEqual(cleared.data, { name: 'edith', description: '' });
+  // Local refusals with ZERO fetches.
+  const f3 = routeFetch([]);
+  for (const bad of ['  ', '', null]) {
+    const rr = await profileSetDescriptionRest(gw, bad, 'text', { fetchImpl: f3 });
+    assert.equal(rr.error.code, 'bad_request', String(bad));
+  }
+  for (const bad of [null, undefined, 42, {}]) {
+    const rr = await profileSetDescriptionRest(gw, 'edith', bad, { fetchImpl: f3 });
+    assert.equal(rr.error.code, 'bad_request', String(bad));
+  }
+  assert.equal(f3.calls.length, 0, 'the refusals never hit the network');
+  // 404 -> not_found.
+  const f404 = routeFetch([
+    ['/api/profiles/', { status: 404, body: { detail: "Profile 'ghost' does not exist." } }],
+  ]);
+  const nf = await profileSetDescriptionRest(gw, 'ghost', 'text', { fetchImpl: f404 });
+  assert.equal(nf.error.code, 'not_found');
+}
+
+// ── profileRenameRest: PATCH {new_name}, same-name zero-fetch, default displayName echo ──────────
+{
+  const gw = logsGateway({ tokenCached: 't' });
+  const f = routeFetch([
+    ['/api/profiles/', { status: 200, body: { ok: true, name: 'edwin', path: '/home/edwin' } }],
+  ]);
+  const r = await profileRenameRest(gw, 'edith', 'edwin', {}, { fetchImpl: f });
+  assert.deepEqual(
+    r,
+    { ok: true, data: { name: 'edwin' } },
+    'a named rename carries no displayName',
+  );
+  assert.equal(f.calls[0].init.method, 'PATCH');
+  assert.equal(f.calls[0].url, 'http://127.0.0.1:9120/api/profiles/edith');
+  assert.equal(f.calls[0].url.includes('profile='), false, 'no ?profile= on a profiles route');
+  assert.deepEqual(JSON.parse(f.calls[0].init.body), { new_name: 'edwin' });
+  // The default profile's rename answers display_name (profiles.py:979-980).
+  const f2 = routeFetch([
+    [
+      '/api/profiles/',
+      {
+        status: 200,
+        body: { ok: true, name: 'default', display_name: 'Home profile', path: '/home/x' },
+      },
+    ],
+  ]);
+  const d = await profileRenameRest(gw, 'default', 'Home profile', {}, { fetchImpl: f2 });
+  assert.deepEqual(d, { ok: true, data: { name: 'default', displayName: 'Home profile' } });
+  // Local refusals with ZERO fetches: empty name/newName; trimmed same-name.
+  const f3 = routeFetch([]);
+  for (const bad of ['  ', '', null]) {
+    const rr = await profileRenameRest(gw, bad, 'x1', {}, { fetchImpl: f3 });
+    assert.equal(rr.error.code, 'bad_request', String(bad));
+    const rr2 = await profileRenameRest(gw, 'edith', bad, {}, { fetchImpl: f3 });
+    assert.equal(rr2.error.code, 'bad_request', String(bad));
+  }
+  const same = await profileRenameRest(gw, ' edith ', 'edith', {}, { fetchImpl: f3 });
+  assert.equal(same.error.code, 'bad_request');
+  assert.match(same.error.message, /already the profile's name/);
+  assert.equal(f3.calls.length, 0, 'the refusals never hit the network');
+  // 400 collision text passes through; 404 -> not_found; the owner-wait 500 rides its detail.
+  const f400 = routeFetch([
+    [
+      '/api/profiles/',
+      {
+        status: 400,
+        body: {
+          detail:
+            "A profile named 'edith' already exists. Choose a different name, or remove the existing profile first.",
+        },
+      },
+    ],
+  ]);
+  const clash = await profileRenameRest(gw, 'jarvis', 'edith', {}, { fetchImpl: f400 });
+  assert.equal(clash.error.code, 'bad_request');
+  assert.match(clash.error.message, /already exists/);
+  const f404 = routeFetch([
+    ['/api/profiles/', { status: 404, body: { detail: "Profile 'ghost' does not exist." } }],
+  ]);
+  const nf = await profileRenameRest(gw, 'ghost', 'x1', {}, { fetchImpl: f404 });
+  assert.equal(nf.error.code, 'not_found');
+  const f500 = routeFetch([
+    [
+      '/api/profiles/',
+      {
+        status: 500,
+        body: {
+          detail: 'a running gateway still owns this profile; retry the rename once it settles',
+        },
+      },
+    ],
+  ]);
+  const down = await profileRenameRest(gw, 'jarvis', 'x1', {}, { fetchImpl: f500 });
+  assert.equal(down.error.code, 'rest_unreachable');
+  assert.match(down.error.message, /retry the rename once it settles/);
+}
+
+// ── profileRemoveRest: DELETE no body, settlement 200 is ok DATA, 400/404 mapping ────────────────
+{
+  const gw = logsGateway({ tokenCached: 't' });
+  const f = routeFetch([
+    ['/api/profiles/', { status: 200, body: { ok: true, path: '/home/karen' } }],
+  ]);
+  const r = await profileRemoveRest(gw, 'karen', {}, { fetchImpl: f });
+  assert.deepEqual(r, { ok: true, data: { name: 'karen' } });
+  assert.equal(f.calls[0].init.method, 'DELETE');
+  assert.equal(f.calls[0].init.body, undefined, 'the delete route takes no body');
+  assert.equal(f.calls[0].url, 'http://127.0.0.1:9120/api/profiles/karen');
+  // SETTLEMENT PENDING is ok:true DATA, never an error (profiles.py:999-1001).
+  const f2 = routeFetch([
+    [
+      '/api/profiles/',
+      {
+        status: 200,
+        body: {
+          ok: true,
+          path: '/home/karen',
+          identity_settled: false,
+          settlement_pending: true,
+          retry_command: 'hermes profile purge-identity karen',
+        },
+      },
+    ],
+  ]);
+  const settle = await profileRemoveRest(gw, 'karen', {}, { fetchImpl: f2 });
+  assert.equal(settle.ok, true, 'settlement_pending rides as ok data, not an error');
+  assert.deepEqual(settle.data, {
+    name: 'karen',
+    settlementPending: true,
+    retryCommand: 'hermes profile purge-identity karen',
+  });
+  // Empty name -> local bad_request, ZERO fetches.
+  const f3 = routeFetch([]);
+  for (const bad of ['  ', '', null, 42]) {
+    const rr = await profileRemoveRest(gw, bad, {}, { fetchImpl: f3 });
+    assert.equal(rr.error.code, 'bad_request', String(bad));
+  }
+  assert.equal(f3.calls.length, 0, 'the refusal never hits the network');
+  // The default refusal 400s with the server's text; unknown 404s -> not_found.
+  const f400 = routeFetch([
+    [
+      '/api/profiles/',
+      {
+        status: 400,
+        body: {
+          detail:
+            'Cannot delete the default profile (~/.hermes).\nTo remove everything, use: hermes uninstall',
+        },
+      },
+    ],
+  ]);
+  const refused = await profileRemoveRest(gw, 'default', {}, { fetchImpl: f400 });
+  assert.equal(refused.error.code, 'bad_request');
+  assert.match(refused.error.message, /Cannot delete the default profile/);
+  const f404 = routeFetch([
+    ['/api/profiles/', { status: 404, body: { detail: "Profile 'ghost' does not exist." } }],
+  ]);
+  const nf = await profileRemoveRest(gw, 'ghost', {}, { fetchImpl: f404 });
+  assert.equal(nf.error.code, 'not_found');
+}
+
+// ── profiles op tier: rename/delete default 20s + clamp [1, 600_000]; reads ride the 5s tier ─────
+{
+  const gw = logsGateway({ tokenCached: 't' });
+  const f = routeFetch([['/api/profiles/', { status: 200, body: { ok: true, name: 'x2' } }]]);
+  const realTimeout = AbortSignal.timeout;
+  const budgets = [];
+  AbortSignal.timeout = (ms) => {
+    budgets.push(ms);
+    return realTimeout(ms);
+  };
+  try {
+    await profileRenameRest(gw, 'x', 'x2', {}, { fetchImpl: f });
+    assert.equal(budgets.at(-1), 20_000, 'the rename default budget is 20s');
+    await profileRenameRest(gw, 'x', 'x2', { timeoutMs: 45_000 }, { fetchImpl: f });
+    assert.equal(budgets.at(-1), 45_000, 'an explicit budget rides through');
+    await profileRenameRest(gw, 'x', 'x2', { timeoutMs: 'abc' }, { fetchImpl: f });
+    assert.equal(budgets.at(-1), 20_000, 'junk falls back to the default');
+    await profileRenameRest(gw, 'x', 'x2', { timeoutMs: 99_999_999 }, { fetchImpl: f });
+    assert.equal(budgets.at(-1), 600_000, 'the budget clamps at 10 minutes');
+    await profileRenameRest(gw, 'x', 'x2', { timeoutMs: 0 }, { fetchImpl: f });
+    assert.equal(budgets.at(-1), 1, 'the budget floors at 1ms');
+    await profileRemoveRest(gw, 'x', {}, { fetchImpl: f });
+    assert.equal(budgets.at(-1), 20_000, 'the delete default budget is 20s');
+    await profileRemoveRest(gw, 'x', { timeoutMs: 99_999_999 }, { fetchImpl: f });
+    assert.equal(budgets.at(-1), 600_000);
+    // The roster + soul/description reads and writes ride the default 5s REST tier.
+    const f5 = routeFetch([['/api/profiles', { status: 200, body: { profiles: [] } }]]);
+    await profilesListRest(gw, {}, { fetchImpl: f5 });
+    assert.equal(budgets.at(-1), 5_000, 'the roster rides the default 5s REST tier');
+    await profileGetSoulRest(gw, 'x', { fetchImpl: f });
+    assert.equal(budgets.at(-1), 5_000);
+    await profileSetSoulRest(gw, 'x', 'v', { fetchImpl: f });
+    assert.equal(budgets.at(-1), 5_000, 'the soul write rides the default tier');
+    await profileSetDescriptionRest(gw, 'x', 'v', { fetchImpl: f });
+    assert.equal(budgets.at(-1), 5_000);
+  } finally {
+    AbortSignal.timeout = realTimeout;
+  }
+}
+
+// ── token-rotation retry on a profiles WRITE (body preserved across the retry) ───────────────────
+{
+  const gw = logsGateway({ tokenCached: 'stale' });
+  let n = 0;
+  let retriedBody = null;
+  const f = async (url, init) => {
+    n += 1;
+    const first = n === 1;
+    if (!first) retriedBody = init.body;
+    const body = first ? { detail: 'expired' } : { ok: true };
+    return {
+      ok: !first,
+      status: first ? 401 : 200,
+      json: async () => body,
+      text: async () => JSON.stringify(body),
+    };
+  };
+  const r = await profileSetSoulRest(gw, 'edith', 'soul after rotation', { fetchImpl: f });
+  assert.equal(r.ok, true, 'the retry with the rotated token succeeds');
+  assert.deepEqual(r.data, { name: 'edith' });
+  assert.equal(n, 2, 'one 401 + one retry');
+  assert.equal(gw.token, 'tok-html', 'the rotated token is re-cached');
+  assert.deepEqual(JSON.parse(retriedBody), { content: 'soul after rotation' }, 'body preserved');
 }
 
 console.log('hermes gateway tests: passed');

@@ -227,6 +227,12 @@ import {
   envSetKeyRest,
   envValidateKeyRest,
   envRemoveKeyRest,
+  profilesListRest,
+  profileGetSoulRest,
+  profileSetSoulRest,
+  profileSetDescriptionRest,
+  profileRenameRest,
+  profileRemoveRest,
 } from './hermes-gateway.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
 import { handoffNote } from './quote.mjs';
@@ -1136,6 +1142,74 @@ async function handleHermesGateway(m) {
   if (m.method === 'env.removeKey') {
     const p = m.params ?? {};
     const r = await envRemoveKeyRest(hermesGateway, p.key, { profile: p.profile });
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  // Profiles: the same REST-first family over the backend's /api/profiles* routes (same
+  // origin, token-authed, served by `hermes serve`). The panel's contract wraps the raw
+  // shapes — profiles.list {profiles}, profiles.getSoul {content, exists},
+  // profiles.setSoul {name}, profiles.setDescription {name, description},
+  // profiles.rename {name, displayName?}, profiles.remove {name, settlementPending?}.
+  // These are the ONE routes in this cluster with NO ?profile= param anywhere — the name
+  // is path-scoped and the roster is machine-global. Unlike cron/skills/mcp/env there is
+  // NO gateway broadcast event for profile changes — the panel refetches through
+  // profiles.list after a successful write. The params are prose (soul text, description,
+  // names), not secrets, so the env family's hard logging rule does not carry over — the
+  // branches stay pure dispatch anyway. rename/remove are the long ops (the server polls a
+  // running gateway's stop up to 10 s) and retarget the chat's pick when it pointed at the
+  // affected profile — mirroring the server's own _retarget_active_profile — then drop the
+  // backend snapshot so the CLI-fed selects converge immediately. Each helper never throws,
+  // so its typed result/error rides back in the gatewayRpc envelope; the not-connected
+  // guard above gates them.
+  if (m.method === 'profiles.list') {
+    const r = await profilesListRest(hermesGateway, m.params ?? {});
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'profiles.getSoul') {
+    const p = m.params ?? {};
+    const r = await profileGetSoulRest(hermesGateway, p.name);
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'profiles.setSoul') {
+    const p = m.params ?? {};
+    const r = await profileSetSoulRest(hermesGateway, p.name, p.content);
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'profiles.setDescription') {
+    const p = m.params ?? {};
+    const r = await profileSetDescriptionRest(hermesGateway, p.name, p.description);
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'profiles.rename') {
+    const p = m.params ?? {};
+    const r = await profileRenameRest(hermesGateway, p.name, p.new_name, {
+      timeoutMs: p.timeout_ms,
+    });
+    if (r.ok && config.hermesProfile === p.name) {
+      // The chat answers as the renamed profile: retarget the pick at the new name (the
+      // server moves the directory and retargets its own sticky pick the same way),
+      // rebuild the agent next turn, and drop the backend snapshot so the CLI-fed selects
+      // converge immediately instead of up to 5 minutes stale.
+      config.hermesProfile = r.data.name;
+      agent = null;
+      saveConfig();
+      dropBackends();
+      panel();
+    }
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'profiles.remove') {
+    const p = m.params ?? {};
+    const r = await profileRemoveRest(hermesGateway, p.name, { timeoutMs: p.timeout_ms });
+    if (r.ok && config.hermesProfile === p.name) {
+      // The chat answers as the deleted profile: the pick goes back to the CLI's active
+      // one (null), same rebuild + snapshot drop as the rename branch. A settlement-
+      // pending delete (ok:true data) still counts as removed — the directory is gone.
+      config.hermesProfile = null;
+      agent = null;
+      saveConfig();
+      dropBackends();
+      panel();
+    }
     return gatewayRpcReply(m, r, r.ok ? r.data : null);
   }
   const result = await hermesGateway.send(String(m.method ?? ''), m.params ?? {});
