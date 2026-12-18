@@ -791,6 +791,28 @@ if (tts().id === 'neutts')
 // attaches to an existing one instead of spawning a second.
 let hermesGateway = null;
 
+// The Hermes gateway is single-instance per host and gets restarted (provider/config changes,
+// updates). When its connection drops the panel would otherwise stay disconnected until the whole
+// app restarts, so reconnect on close with backoff — unless the sidecar itself is quitting.
+let gatewayWantedDown = false;
+let gatewayReconnectTimer = null;
+let gatewayReconnectAttempt = 0;
+
+/** Schedules a delayed reconnect to the local Hermes gateway, backing off between attempts. */
+function scheduleGatewayReconnect() {
+  if (gatewayWantedDown || gatewayReconnectTimer) return;
+  const delay = Math.min(30_000, 2_000 * 2 ** gatewayReconnectAttempt);
+  gatewayReconnectAttempt += 1;
+  gatewayReconnectTimer = setTimeout(() => {
+    gatewayReconnectTimer = null;
+    if (gatewayWantedDown) return;
+    ensureHermesServer({ log: (kind, data) => logLine(kind, data) })
+      .then((baseUrl) => connectHermesGateway(baseUrl))
+      .catch(() => scheduleGatewayReconnect());
+  }, delay);
+  gatewayReconnectTimer.unref?.();
+}
+
 /**
  * Connects the gateway to a running `hermes serve`, tells it we can answer server requests
  * (clarify/approval), and forwards its events and server requests to the panel.
@@ -817,6 +839,7 @@ async function connectHermesGateway(baseUrl) {
   const onGatewayClose = () => {
     if (hermesGateway === gw) hermesGateway = null;
     send({ type: 'panel', msg: { kind: 'agents', view: 'gatewayState', connected: false } });
+    scheduleGatewayReconnect();
   };
   gw.on('close', onGatewayClose);
   try {
@@ -834,8 +857,11 @@ async function connectHermesGateway(baseUrl) {
       msg: { kind: 'agents', view: 'gatewayState', connected: true, baseUrl },
     });
     logLine('hermes_gateway_connected', { baseUrl });
+    gatewayReconnectAttempt = 0; // a healthy connection resets the reconnect backoff
   } catch (e) {
     logLine('hermes_gateway_connect_failed', { message: e?.message });
+    if (hermesGateway === gw) hermesGateway = null;
+    scheduleGatewayReconnect();
   }
 }
 
@@ -883,7 +909,7 @@ async function handleHermesGateway(m) {
 
 ensureHermesServer({ log: (kind, data) => logLine(kind, data) })
   .then((baseUrl) => connectHermesGateway(baseUrl))
-  .catch((e) => console.error('hermes gateway', e?.message));
+  .catch(() => scheduleGatewayReconnect());
 // Read once, and again later if the keychain couldn't be read yet (locked at login, or its prompt unanswered): before,
 // one failed read left spoken replies off until the app restarted.
 /** Loads every service's key once, retrying while the keychain can't be read. */
@@ -7136,6 +7162,7 @@ createInterface({ input: process.stdin })
     agents.stopAll();
     mcp.dispose();
     stopNeuttsServer();
+    gatewayWantedDown = true;
     hermesGateway?.close();
     stopHermesServer();
     closeSpare();
