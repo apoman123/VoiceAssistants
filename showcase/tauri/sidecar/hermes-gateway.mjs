@@ -307,6 +307,51 @@ export function stopHermesServer() {
 // and the session.*/title pushes are ignored here (the panel renders those separately).
 
 /**
+ * Stages a turn's attachments before the prompt is submitted, on the legacy `hermes serve` route
+ * (whose prompt.submit forbids an attachments key). Images and clipboard pastes are queued through
+ * their attach RPCs — the gateway binds queued images to the very next prompt.submit on the
+ * session — while a file is staged through file.attach and contributes its @file: reference line;
+ * a folder or URL contributes an @folder: / @url: line. The reference lines are prepended to the
+ * user's text; the queued images ride alongside it. Every RPC needs the session's runtime id, so
+ * this runs after the resume.
+ *
+ * Args:
+ *   gateway: a connected HermesGateway.
+ *   sid: the session's runtime id (after resume/create).
+ *   attachments: [{kind:'image'|'file'|'folder'|'url'|'paste', path?, url?, name?}], or null.
+ *
+ * Returns: Promise<string[]> — the @reference lines to prepend (possibly empty).
+ *
+ * Raises:
+ *   Error — when an image attach is refused; an empty clipboard is not an error.
+ */
+async function stageAttachments(gateway, sid, attachments) {
+  const refLines = [];
+  for (const a of attachments ?? []) {
+    if (!a || typeof a !== 'object') continue;
+    if (a.kind === 'paste') {
+      await gateway.send('clipboard.paste', { session_id: sid }).catch(() => null);
+    } else if (a.kind === 'image' && a.path) {
+      const r = await gateway.send('image.attach', { session_id: sid, path: a.path });
+      if (r && r.attached === false)
+        throw new Error(r.message || 'Could not attach the image ' + (a.name || a.path) + '.');
+    } else if (a.kind === 'file' && a.path) {
+      const r = await gateway.send('file.attach', {
+        session_id: sid,
+        path: a.path,
+        name: a.name || undefined,
+      });
+      if (r && r.ref_text) refLines.push(r.ref_text);
+    } else if (a.kind === 'folder' && a.path) {
+      refLines.push('@folder:' + a.path);
+    } else if (a.kind === 'url' && a.url) {
+      refLines.push('@url:' + a.url);
+    }
+  }
+  return refLines;
+}
+
+/**
  * Runs one chat turn: ensures a session, submits the prompt, relays each streamed chunk to
  * `onDelta`, and resolves with the final text when the turn completes.
  *
@@ -315,6 +360,8 @@ export function stopHermesServer() {
  *   text — the user's message.
  *   sessionId — resume an existing session; omit to create a fresh one.
  *   onDelta — (chunkText) called per streamed piece, for live rendering.
+ *   attachments — [{kind, path?, url?, name?}] staged with the message: images/paste queue through
+ *   their attach RPCs, files/folders/urls become @reference lines (see stageAttachments).
  *
  * Returns:
  *   { sessionId, reply } — the session the turn ran in and its full final text.
@@ -325,7 +372,7 @@ export function stopHermesServer() {
  */
 export async function gatewayChatTurn(
   gateway,
-  { text, sessionId = null, onDelta = null, idleTimeoutMs = 120_000 } = {},
+  { text, sessionId = null, onDelta = null, attachments = null, idleTimeoutMs = 120_000 } = {},
 ) {
   // sid is the runtime id prompt.submit targets and events carry; persistent is the listed/stored
   // id handed back so the caller's thread stays resumable — runtime ids are ephemeral (they change
@@ -343,6 +390,10 @@ export async function gatewayChatTurn(
     sid = resumed.session_id || sid;
     persistent = resumed.resumed || sessionId;
   }
+  // Stage attachments now that the runtime id exists: images/paste queue through their attach RPCs,
+  // files contribute an @file: ref, folders/urls an @folder:/@url: line, all prepended to the text.
+  const refLines = await stageAttachments(gateway, sid, attachments);
+  const finalText = refLines.length ? refLines.join('\n') + '\n\n' + text : text;
   return new Promise((resolve, reject) => {
     let full = '';
     let settled = false;
@@ -400,7 +451,7 @@ export async function gatewayChatTurn(
     };
     gateway.on('event', onEvent);
     armIdle();
-    gateway.send('prompt.submit', { session_id: sid, text }).catch(done);
+    gateway.send('prompt.submit', { session_id: sid, text: finalText }).catch(done);
   });
 }
 

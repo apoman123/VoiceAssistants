@@ -197,6 +197,7 @@ export async function chat(msg = {}, { env, run, profile: profileOpt, onDelta, g
       text,
       sessionId: msg.sessionId || undefined,
       onDelta,
+      attachments: msg.attachments,
     });
     return { reply, sessionId };
   }

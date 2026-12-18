@@ -379,4 +379,66 @@ const submitted = (gw) => gw.sends.find((s) => s.method === 'prompt.submit');
   assert.equal(result.reply, 'w', 'the streamed delta kept the turn alive past its idle window');
 }
 
+// ── gatewayChatTurn attachments ───────────────────────────────────────────────────────────────
+// Images/paste queue through their attach RPCs; files/folders/urls become @reference lines that are
+// prepended to the user's text. Every attach RPC uses the session's runtime id.
+{
+  const gw = new MockGateway({
+    'session.create': { session_id: 'rt1', stored_session_id: 'st1' },
+    'image.attach': { attached: true },
+    'file.attach': { attached: true, ref_text: '@file:staged/report.pdf' },
+    'clipboard.paste': { attached: true },
+  });
+  const turnP = gatewayChatTurn(gw, {
+    text: 'look at this',
+    attachments: [
+      { kind: 'image', path: '/tmp/a.png' },
+      { kind: 'file', path: '/tmp/report.pdf', name: 'report.pdf' },
+      { kind: 'folder', path: '/tmp/proj' },
+      { kind: 'url', url: 'https://example.com' },
+      { kind: 'paste' },
+    ],
+  });
+  await waitUntil(() => submitted(gw));
+  const submit = submitted(gw);
+  assert.equal(submit.params.session_id, 'rt1');
+  assert.match(submit.params.text, /@file:staged\/report\.pdf/, 'the file ref line is prepended');
+  assert.match(submit.params.text, /@folder:\/tmp\/proj/, 'the folder ref line is prepended');
+  assert.match(submit.params.text, /@url:https:\/\/example\.com/, 'the url ref line is prepended');
+  assert.ok(
+    submit.params.text.indexOf('@file:') < submit.params.text.indexOf('look at this'),
+    'reference lines precede the user text',
+  );
+  assert.equal(
+    gw.sends.find((s) => s.method === 'image.attach').params.session_id,
+    'rt1',
+    'image.attach uses the runtime id',
+  );
+  assert.ok(
+    gw.sends.some((s) => s.method === 'image.attach' && s.params.path === '/tmp/a.png'),
+    'the image is queued via image.attach',
+  );
+  assert.ok(
+    gw.sends.some((s) => s.method === 'clipboard.paste'),
+    'the paste is queued via clipboard.paste',
+  );
+  gw.emit('event', 'message.complete', { text: 'done' }, 'rt1');
+  const result = await turnP;
+  assert.equal(result.reply, 'done');
+}
+
+// A refused image attach fails the turn with the gateway's message, before any submit.
+{
+  const gw = new MockGateway({
+    'session.create': { session_id: 'rt1' },
+    'image.attach': { attached: false, message: 'unsupported image' },
+  });
+  const turnP = gatewayChatTurn(gw, {
+    text: 'hi',
+    attachments: [{ kind: 'image', path: '/tmp/bad.xyz' }],
+  });
+  await assert.rejects(turnP, /unsupported image/);
+  assert.equal(submitted(gw), undefined, 'no submit happens when an attach is refused');
+}
+
 console.log('hermes gateway tests: passed');
