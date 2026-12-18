@@ -821,4 +821,44 @@ const PROVIDERS_ANSWER = {
   );
 }
 
+// --- tool calls render as a live status strip while the turn runs -------------------------------
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  s.openChat();
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'gatewayEvent',
+    type: 'message.start',
+    payload: {},
+  });
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'gatewayEvent',
+    type: 'tool.start',
+    payload: { tool_id: 't1', name: 'bash', args: { command: 'ls' } },
+  });
+  let texts = s.chatPane.walk().map((n) => n.textContent);
+  assert.ok(
+    texts.some((t) => /Tool calls/.test(t)),
+    'the tool strip renders',
+  );
+  assert.ok(
+    texts.some((t) => /bash/.test(t)),
+    'the tool name shows',
+  );
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'gatewayEvent',
+    type: 'tool.complete',
+    payload: { tool_id: 't1', result: 'ok' },
+  });
+  texts = s.chatPane.walk().map((n) => n.textContent);
+  assert.ok(
+    texts.some((t) => /done/.test(t)),
+    'the tool flips to done',
+  );
+}
+
 console.log('agentsconsolepanel tests: passed');

@@ -955,6 +955,35 @@ window.AgentsConsole = (() => {
     );
   };
 
+  // Tool calls the current (or just-finished) turn made, in order. Cleared when a new turn starts.
+  let gwTools = []; // [{id, name, status: 'running'|'done'|'error'}]
+
+  /**
+   * The tool-activity strip: the tool calls the agent has made this turn, each with a status pill.
+   * Null until the turn actually calls a tool, so an ordinary chat stays uncluttered.
+   *
+   * Returns: a card element, or null.
+   */
+  const gatewayToolActivity = () => {
+    if (!gwTools.length) return null;
+    const tone = (s) =>
+      s === 'done' ? 'hz-pill-ok' : s === 'error' ? 'hz-pill-bad' : 'hz-pill-warn';
+    const label = (s) => (s === 'done' ? 'done' : s === 'error' ? 'error' : 'running');
+    return el(
+      'div',
+      { class: 'hz-card hz-gateway-tools' },
+      el('p', { class: 'hz-card-title', text: 'Tool calls' }),
+      ...gwTools.map((t) =>
+        el(
+          'div',
+          { class: 'hz-activity-row' },
+          el('span', { class: `hz-pill ${tone(t.status)}`, text: label(t.status) }),
+          el('span', { class: 'hz-activity-text', text: t.name }),
+        ),
+      ),
+    );
+  };
+
   /** The clarify questions in a request, normalized to [{qid, question, choices, multiSelect}]. */
   const clarifyQuestions = (p) => {
     const list = Array.isArray(p.questions) ? p.questions : p.question ? [p] : [];
@@ -1256,6 +1285,7 @@ window.AgentsConsole = (() => {
           gatewayPromptCard(),
           gatewayStatusLine(),
           gatewayActivityPanel(),
+          gatewayToolActivity(),
         ),
         composerDock({ msg: chatMsg }),
       );
@@ -1278,6 +1308,7 @@ window.AgentsConsole = (() => {
           gatewayPromptCard(),
           gatewayStatusLine(),
           gatewayActivityPanel(),
+          gatewayToolActivity(),
         ),
         composerDock({ msg: chatMsg }),
       );
@@ -1301,6 +1332,7 @@ window.AgentsConsole = (() => {
           gatewayPromptCard(),
           gatewayStatusLine(),
           gatewayActivityPanel(),
+          gatewayToolActivity(),
         ),
       ),
       composerDock({ msg: chatMsg }),
@@ -1830,6 +1862,36 @@ window.AgentsConsole = (() => {
     if (m.view === 'gatewayRequest' || m.view === 'gatewayEvent') {
       // A finished turn may have started or ended background work — refresh the activity panel.
       if (m.view === 'gatewayEvent' && m.type === 'message.complete') refreshGatewayActivity();
+      // Tool calls stream in per turn: track them by id so the strip shows live progress.
+      if (m.view === 'gatewayEvent' && (m.type === 'tool.start' || m.type === 'tool.started')) {
+        const p = m.payload ?? {};
+        const id = String(p.tool_id ?? p.id ?? '');
+        const name = String(p.name ?? p.tool_name ?? 'tool');
+        const at = gwTools.findIndex((t) => t.id === id);
+        const entry = { id, name, status: 'running' };
+        if (at >= 0) gwTools[at] = entry;
+        else gwTools.push(entry);
+        renderPane();
+        return;
+      }
+      if (
+        m.view === 'gatewayEvent' &&
+        (m.type === 'tool.complete' || m.type === 'tool.completed')
+      ) {
+        const p = m.payload ?? {};
+        const id = String(p.tool_id ?? p.id ?? '');
+        const t = gwTools.find((x) => x.id === id);
+        if (t) {
+          t.status = p.is_error || p.error ? 'error' : 'done';
+          renderPane();
+        }
+        return;
+      }
+      if (m.view === 'gatewayEvent' && m.type === 'message.start') {
+        gwTools = [];
+        renderPane();
+        return;
+      }
       if (m.view === 'gatewayEvent' && m.type === 'status.update') {
         gwStatus = m.payload ?? null;
         renderPane();
