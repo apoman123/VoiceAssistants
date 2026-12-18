@@ -120,6 +120,20 @@
 :is(#pane-sessions, #pane-chat) .hz-gateway-status-text {
   white-space: pre-wrap;
 }
+/* The live-activity status panel (background processes + subagents) at the foot of the transcript. */
+:is(#pane-sessions, #pane-chat) .hz-activity-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+  min-width: 0;
+}
+:is(#pane-sessions, #pane-chat) .hz-activity-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--hz-muted);
+}
 
 :is(#pane-sessions, #pane-chat) .hz-tabs {
   display: inline-flex;

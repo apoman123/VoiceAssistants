@@ -416,6 +416,7 @@ window.AgentsConsole = (() => {
               profile: profile || undefined,
             });
             renderPane();
+            refreshGatewayActivity();
             // Picking a thread means talking in it: hand over to the Chat tab.
             window.__jarvisTab?.('chat');
           },
@@ -895,6 +896,65 @@ window.AgentsConsole = (() => {
         )
       : null;
 
+  // Live activity for the open session: background processes and subagents, fetched through the
+  // sidecar's session.activity composite (it resumes the listed id to a runtime id first). Refreshed
+  // when a session opens and after each turn completes.
+  let gwActivity = null; // {processes: [], subagents: []} | null
+
+  /** Ask the sidecar for the open session's live activity; clears it when no session is open. */
+  const refreshGatewayActivity = () => {
+    if (!thread || thread === 'new' || thread === 'local') {
+      gwActivity = null;
+      return;
+    }
+    send({
+      type: 'hermes_gateway',
+      method: 'session.activity',
+      params: { session_id: thread },
+      echo: 'gwact',
+    });
+  };
+
+  /**
+   * The status panel for the open session: its background processes and subagents as compact rows,
+   * or null when there is no live activity to show (the common case — the panel stays out of the
+   * way until the agent actually has something running).
+   *
+   * Returns: a card element, or null.
+   */
+  const gatewayActivityPanel = () => {
+    if (!gwActivity) return null;
+    const processes = gwActivity.processes ?? [];
+    const subagents = gwActivity.subagents ?? [];
+    if (!processes.length && !subagents.length) return null;
+    const row = (status, text) =>
+      el(
+        'div',
+        { class: 'hz-activity-row' },
+        el('span', {
+          class: `hz-pill ${status === 'running' ? 'hz-pill-ok' : 'hz-pill-warn'}`,
+          text: status || 'active',
+        }),
+        el('span', { class: 'hz-activity-text', text }),
+      );
+    return el(
+      'div',
+      { class: 'hz-card hz-gateway-activity' },
+      el('p', { class: 'hz-card-title', text: 'Live activity' }),
+      ...processes.map((p) =>
+        row(
+          p.status,
+          String(p.command ?? '')
+            .split('\n')[0]
+            .slice(0, 90) || 'background process',
+        ),
+      ),
+      ...subagents.map((s) =>
+        row(s.status, String(s.goal ?? s.subagent_id ?? 'subagent').slice(0, 90)),
+      ),
+    );
+  };
+
   /** The clarify questions in a request, normalized to [{qid, question, choices, multiSelect}]. */
   const clarifyQuestions = (p) => {
     const list = Array.isArray(p.questions) ? p.questions : p.question ? [p] : [];
@@ -1195,6 +1255,7 @@ window.AgentsConsole = (() => {
           chatNotes(),
           gatewayPromptCard(),
           gatewayStatusLine(),
+          gatewayActivityPanel(),
         ),
         composerDock({ msg: chatMsg }),
       );
@@ -1216,6 +1277,7 @@ window.AgentsConsole = (() => {
           chatNotes(),
           gatewayPromptCard(),
           gatewayStatusLine(),
+          gatewayActivityPanel(),
         ),
         composerDock({ msg: chatMsg }),
       );
@@ -1238,6 +1300,7 @@ window.AgentsConsole = (() => {
           chatNotes(),
           gatewayPromptCard(),
           gatewayStatusLine(),
+          gatewayActivityPanel(),
         ),
       ),
       composerDock({ msg: chatMsg }),
@@ -1758,7 +1821,15 @@ window.AgentsConsole = (() => {
       renderPane();
       return;
     }
+    if (m.view === 'gatewayRpc' && m.echo === 'gwact') {
+      // The status panel's activity query came back: processes + subagents for the open session.
+      gwActivity = m.error ? null : (m.result ?? null);
+      renderPane();
+      return;
+    }
     if (m.view === 'gatewayRequest' || m.view === 'gatewayEvent') {
+      // A finished turn may have started or ended background work — refresh the activity panel.
+      if (m.view === 'gatewayEvent' && m.type === 'message.complete') refreshGatewayActivity();
       if (m.view === 'gatewayEvent' && m.type === 'status.update') {
         gwStatus = m.payload ?? null;
         renderPane();

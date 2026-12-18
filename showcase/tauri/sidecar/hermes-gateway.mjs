@@ -367,3 +367,39 @@ export async function gatewayChatTurn(gateway, { text, sessionId = null, onDelta
     gateway.send('prompt.submit', { session_id: sid, text }).catch(done);
   });
 }
+
+/**
+ * Live activity for one session: its background processes and subagents.
+ *
+ * process.list / subagent.list only accept a session's runtime id, while callers hold the listed
+ * (stored) id from the sidebar — so resume first to translate, then query. A session that cannot be
+ * resumed (expired, or never ran) simply has no live activity, reported as empty rather than an
+ * error.
+ *
+ * Args:
+ *   gateway: a connected HermesGateway.
+ *   sessionId: the listed/stored session id to inspect.
+ *
+ * Returns: Promise<{processes: object[], subagents: object[]}>.
+ */
+export async function gatewaySessionActivity(gateway, sessionId) {
+  if (!sessionId) return { processes: [], subagents: [] };
+  let runtimeId = sessionId;
+  try {
+    const resumed = await gateway.send('session.resume', {
+      session_id: sessionId,
+      omit_messages: true,
+    });
+    runtimeId = resumed?.session_id || sessionId;
+  } catch {
+    // Not resumable — keep the id we have; the queries below just come back empty.
+  }
+  const [procs, subs] = await Promise.all([
+    gateway.send('process.list', { session_id: runtimeId }).catch(() => null),
+    gateway.send('subagent.list', { session_id: runtimeId }).catch(() => null),
+  ]);
+  return {
+    processes: (procs && procs.processes) || [],
+    subagents: (subs && subs.subagents) || [],
+  };
+}

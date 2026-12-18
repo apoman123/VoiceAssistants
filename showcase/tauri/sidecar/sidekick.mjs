@@ -195,7 +195,12 @@ import {
 } from './speech.mjs';
 import { createSpeaker, scalePcm, voiceProblemText, voiceWhy } from './speaker.mjs';
 import { ensureNeuttsServer, stopNeuttsServer } from './neutts.mjs';
-import { HermesGateway, ensureHermesServer, stopHermesServer } from './hermes-gateway.mjs';
+import {
+  HermesGateway,
+  ensureHermesServer,
+  stopHermesServer,
+  gatewaySessionActivity,
+} from './hermes-gateway.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
 import { handoffNote } from './quote.mjs';
 import {
@@ -852,6 +857,22 @@ async function handleHermesGateway(m) {
   if (m.action === 'respond') {
     hermesGateway.respond(m.id, m.result);
     return null;
+  }
+  // The status panel asks for one session's live activity. This is not a gateway RPC but a
+  // sidecar composite (resume the listed id to its runtime id, then query process.list /
+  // subagent.list), so resolve it here instead of proxying the method straight through.
+  if (m.method === 'session.activity') {
+    const activity = await gatewaySessionActivity(hermesGateway, m.params?.session_id);
+    return {
+      type: 'panel',
+      msg: {
+        kind: 'agents',
+        view: 'gatewayRpc',
+        echo: m.echo ?? null,
+        method: m.method,
+        result: activity,
+      },
+    };
   }
   const result = await hermesGateway.send(String(m.method ?? ''), m.params ?? {});
   return {

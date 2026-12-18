@@ -6,6 +6,7 @@ import { EventEmitter } from 'node:events';
 import {
   HermesGateway,
   gatewayChatTurn,
+  gatewaySessionActivity,
   ensureHermesServer,
   stopHermesServer,
   parseServeStatus,
@@ -311,6 +312,49 @@ const submitted = (gw) => gw.sends.find((s) => s.method === 'prompt.submit');
   const result = await turnP;
   assert.deepEqual(deltas, ['MINE'], 'events from other sessions are ignored');
   assert.equal(result.reply, 'MINE');
+}
+
+// ── gatewaySessionActivity ─────────────────────────────────────────────────────────────────
+// Resume the listed id to a runtime id, then pull that session's processes + subagents with it.
+{
+  const gw = new MockGateway({
+    'session.resume': { session_id: 'rt1', resumed: 'listed-1' },
+    'process.list': { processes: [{ command: 'npm run build', status: 'running' }] },
+    'subagent.list': { subagents: [{ goal: 'investigate', status: 'running' }] },
+  });
+  const act = await gatewaySessionActivity(gw, 'listed-1');
+  assert.equal(
+    gw.sends.find((s) => s.method === 'session.resume').params.session_id,
+    'listed-1',
+    'resumes the listed id',
+  );
+  assert.equal(
+    gw.sends.find((s) => s.method === 'process.list').params.session_id,
+    'rt1',
+    'queries processes with the runtime id',
+  );
+  assert.equal(
+    gw.sends.find((s) => s.method === 'subagent.list').params.session_id,
+    'rt1',
+    'queries subagents with the runtime id',
+  );
+  assert.deepEqual(act.processes, [{ command: 'npm run build', status: 'running' }]);
+  assert.equal(act.subagents.length, 1);
+}
+
+// A session with no recorded activity yields empty lists, not an error.
+{
+  const gw = new MockGateway({});
+  const act = await gatewaySessionActivity(gw, 'listed-x');
+  assert.deepEqual(act, { processes: [], subagents: [] });
+}
+
+// No session id — nothing to query at all.
+{
+  const gw = new MockGateway({});
+  const act = await gatewaySessionActivity(gw, null);
+  assert.deepEqual(act, { processes: [], subagents: [] });
+  assert.equal(gw.sends.length, 0, 'no RPCs without a session id');
 }
 
 console.log('hermes gateway tests: passed');

@@ -790,4 +790,35 @@ const PROVIDERS_ANSWER = {
   );
 }
 
+// --- the status panel renders the open session's live activity from the gatewayRpc result -------
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  s.openChat();
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'gatewayRpc',
+    echo: 'gwact',
+    method: 'session.activity',
+    result: {
+      processes: [{ command: 'npm run build', status: 'running' }],
+      subagents: [{ goal: 'investigate the failure', status: 'running' }],
+    },
+  });
+  const texts = s.chatPane.walk().map((n) => n.textContent);
+  assert.ok(
+    texts.some((t) => /Live activity/.test(t)),
+    'the activity panel renders',
+  );
+  assert.ok(
+    texts.some((t) => /npm run build/.test(t)),
+    'the background process shows',
+  );
+  assert.ok(
+    texts.some((t) => /investigate the failure/.test(t)),
+    'the subagent goal shows',
+  );
+}
+
 console.log('agentsconsolepanel tests: passed');
