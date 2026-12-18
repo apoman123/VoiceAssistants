@@ -168,6 +168,21 @@ window.AgentsConsole = (() => {
   let usageDays = 30; // the usage card's window pick
   let usageChipNode = null; // the chip button, captured on render for in-place ticks
   let gwUsageRenderedAt = 0; // timestamp of the last usage-driven pane rebuild (throttle)
+  // ----- the session store's hygiene cluster (the sidebar's store group) -----
+  // The stats read rides the ordinary ensure() machinery under STORE_HYGIENE_KEY (the held
+  // pick-move rule lives on the entry); the three asks — delete empty, prune preview, prune run
+  // — are one-shot actions on their own slot with explicit give-up timers.
+  const STORE_HYGIENE_KEY = 'storeHygiene';
+  const GWSTORE_READ_TIMEOUT_MS = 25_000; // deleteEmpty + prunePreview give-up tier
+  const GWSTORE_PRUNE_TIMEOUT_MS = 30_000; // real prune (sidecar waits 15 s) + forced re-read on lapse
+  const GWSTORE_CONFIRM_DISARM_MS = 4_000; // the armed confirm goes back after 4 s alone (armed() precedent)
+  const GWSTORE_ECHO = { del: 'gwstore.del', pprev: 'gwstore.pprev', prune: 'gwstore.prune' };
+  let gwStoreAsk = null; // {kind:'del'|'pprev'|'prune', timer, profile} — one ask in flight
+  let storeConfirm = null; // 'delEmpty' | 'pruneRun' | null — the in-place two-step confirm
+  let storeConfirmTimer = null; // the armed confirm's 4 s disarm timer
+  let storeNote = null; // the last cleanup's success note ('Deleted…' / 'Pruned…')
+  let storeDelError = null; // typed error of the last delete-empty ask
+  let pruneUI = null; // {open, days, preview, previewLoading, previewError, runLoading, runError}
 
   // ----- REST row mapping (the gateway composites' shapes → the shapes this file renders) ----
   /** Token count in the sidebar's compact words (the panel.js tokens() formatter, localized). */
@@ -359,6 +374,15 @@ window.AgentsConsole = (() => {
     }
     gwUsageBars = null;
     gwUsageBarsLoading = false;
+    // The store hygiene cluster rides along too: no cleanup ask, armed confirm, note or open
+    // prune panel survives — the next render re-reads the store from scratch.
+    if (gwStoreAsk?.timer) clearTimeout(gwStoreAsk.timer);
+    gwStoreAsk = null;
+    clearStoreConfirmTimer();
+    storeConfirm = null;
+    storeNote = null;
+    storeDelError = null;
+    pruneUI = null;
     renderPane();
   };
 
@@ -700,7 +724,519 @@ window.AgentsConsole = (() => {
         },
       }),
       listBody,
+      storeHygieneGroup(),
     );
+  };
+
+  // ----- the session store's hygiene: stats, delete-empty and the dry-run-first prune -------
+  // The sidebar's store group reads {stats, empty} through the ordinary ensure() machinery and
+  // runs the two cleanups behind in-place two-step confirms (the threadConfirm pattern). The
+  // prune is dry-run-first: nothing is removed until a Preview has matched the window AND the
+  // armed confirm says go — and the run re-sends the PREVIEWED window, never a since-edited
+  // input. Every ask has a give-up timer; a lapsed ask (store_timeout / store_prune_timeout) or
+  // a not_found has an UNKNOWN outcome — the write may have landed — so the pane forces the
+  // stats re-read + the list invalidation and converges on the server's truth either way (the
+  // op-timeout rule, panel.js:3365-3369 precedent). WKWebView-safe: inline DOM only, never
+  // window.confirm/alert.
+
+  /** Clears the armed confirm's 4 s disarm timer. */
+  const clearStoreConfirmTimer = () => {
+    if (storeConfirmTimer) {
+      clearTimeout(storeConfirmTimer);
+      storeConfirmTimer = null;
+    }
+  };
+
+  /** The stats read: rides the ensure() machinery under STORE_HYGIENE_KEY (the free 25 s timeout
+   *  tier, the AUTO_REFRESH staleness, the loading/error cache states). The pick the figures were
+   *  read for is stamped on the entry; a render whose pick moved drops the held answer — it
+   *  belongs to another profile's store — along with the notes, errors and open prune panel, and
+   *  re-reads (the pick-move rule, panel.js:4216 precedent). An answer already in flight is left
+   *  to land: its fold re-renders, and THIS render's move check fires against the fresh answer. */
+  const ensureStoreHygiene = () => {
+    const key = STORE_HYGIENE_KEY;
+    const e = entry(key);
+    const held = profile || undefined;
+    if (e.loading) return;
+    if (e.fetched && e.held !== held) {
+      // The pick moved: everything held describes another profile's store.
+      e.fetched = false;
+      e.error = null;
+      e.data = null;
+      if (e.timer) {
+        clearTimeout(e.timer);
+        e.timer = null;
+      }
+      storeConfirm = null;
+      clearStoreConfirmTimer();
+      storeNote = null;
+      storeDelError = null;
+      pruneUI = null;
+    } else {
+      refreshIfStale(key);
+      if (e.fetched) return; // this pick's read is fresh (stale marks fetched=false → re-read)
+    }
+    e.held = held;
+    ensure(key, {
+      type: 'hermes_gateway',
+      view: 'sessions.hygiene',
+      method: 'sessions.hygiene',
+      params: { profile: held },
+      echo: 'gwstore.stats',
+    });
+  };
+
+  /** Forces the stats re-read (after a cleanup landed, or an unknown-outcome lapse): reset the
+   *  entry and re-ask for the current pick — the refreshUsageOverview force precedent. With
+   *  `dropData` (a cleanup LANDED: the held figures are definitively stale — showing them beside
+   *  the success note would contradict it) the numbers go and the group reads "Reading…"; on an
+   *  UNKNOWN outcome they STAY (the frame keeps-data-during-reload rule) so the typed error and
+   *  the open prune panel do not vanish mid-flight. */
+  const forceStoreHygieneReRead = (dropData = false) => {
+    const e = entry(STORE_HYGIENE_KEY);
+    e.fetched = false;
+    e.loading = false;
+    e.error = null;
+    if (dropData) e.data = null;
+    if (e.timer) {
+      clearTimeout(e.timer);
+      e.timer = null;
+    }
+    ensureStoreHygiene();
+  };
+
+  /** Arms one of the two destructive confirms; pressed again it goes, left alone for 4 s it goes
+   *  back (the armed() pattern, panel.js:205-210). */
+  const armStoreConfirm = (which) => {
+    storeConfirm = which;
+    clearStoreConfirmTimer();
+    storeConfirmTimer = setTimeout(() => {
+      if (storeConfirm === which) {
+        storeConfirm = null;
+        storeConfirmTimer = null;
+        renderPane();
+      }
+    }, GWSTORE_CONFIRM_DISARM_MS);
+    renderPane();
+  };
+
+  /** The prune window as it goes on the wire: whole days ≥ 1, else null. The sidecar refuses
+   *  anything else with a zero-fetch bad_request — the panel refuses it locally first, so the
+   *  user sees the same typed error without the round-trip. */
+  const storePruneDays = () => {
+    const n = Number(pruneUI?.days);
+    return Number.isInteger(n) && n >= 1 ? n : null;
+  };
+
+  /** Folds one cleanup ask's answer into the slot state. `days` is the window the ask was ABOUT
+   *  (it rides on the ask, so a preview still records its own window even if the input was edited
+   *  or the panel reopened while it was in flight). The op-timeout rule: a lapsed ask
+   *  (store_timeout / store_prune_timeout) or a not_found has an UNKNOWN outcome — the typed
+   *  error shows AND the store re-reads + the list invalidates, so the pane converges on the
+   *  server's truth whether the write landed or not. A refused write (the 400 naming rule, a
+   *  corrupt store) is known-failed: the server's detail rides to the error line verbatim and
+   *  nothing re-reads. */
+  const foldStoreAsk = (kind, m, days = null) => {
+    const err = m.error ?? null;
+    if (kind === 'del') {
+      storeDelError = err;
+      if (!err) {
+        const deleted = Number(m.result?.deleted) || 0;
+        storeNote = `Deleted ${deleted} empty session${deleted === 1 ? '' : 's'}.`;
+        storeConfirm = null;
+        clearStoreConfirmTimer();
+      }
+    } else if (kind === 'pprev') {
+      if (pruneUI) {
+        pruneUI.previewLoading = false;
+        pruneUI.previewError = err;
+        if (err) pruneUI.preview = null;
+        else {
+          const r = m.result ?? {};
+          const when = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+          pruneUI.preview = {
+            matched: Number(r.matched) || 0,
+            skippedOpen: Number(r.skipped_open) || 0,
+            oldest: when(r.oldest_last_active),
+            newest: when(r.newest_last_active),
+            sessions: Array.isArray(r.sessions) ? r.sessions : [],
+            days,
+          };
+        }
+      }
+    } else {
+      if (pruneUI) {
+        pruneUI.runLoading = false;
+        pruneUI.runError = err;
+      }
+      if (!err) {
+        const r = m.result ?? {};
+        const removed = Number(r.removed) || 0;
+        const skipped = Number(r.skipped_open) || 0;
+        storeNote = `Pruned ${removed} session${removed === 1 ? '' : 's'} — ${skipped} open skipped.`;
+        storeConfirm = null;
+        clearStoreConfirmTimer();
+        pruneUI = null; // the run is done: collapse the panel, the re-reads carry the truth
+      }
+    }
+    const unknown =
+      err &&
+      (err.code === 'store_timeout' ||
+        err.code === 'store_prune_timeout' ||
+        err.code === 'not_found' ||
+        err.code === 'rest_not_found');
+    if (unknown || (!err && kind !== 'pprev')) {
+      // A cleanup landed, or its outcome is unknown: the list and the stats are stale either way.
+      // A LANDED cleanup drops the held figures (they are definitively wrong now — showing them
+      // beside the success note would contradict it); an UNKNOWN outcome keeps them (the frame
+      // keeps-data-during-reload rule) so the typed error and any open panel stay on screen.
+      invalidateSessions();
+      forceStoreHygieneReRead(!err);
+    }
+    renderPane();
+  };
+
+  /** Sends one of the three cleanup asks (delete empty, prune preview, prune run) on the
+   *  dedicated slot: one ask in flight, an explicit give-up timer (the gwUsageCard pattern —
+   *  the sidecar waits 10-15 s, so the panel outlasts it before calling the outcome unknown).
+   *  `days` rides on the ask so the fold can record the window the answer is ABOUT — never the
+   *  input's state at answer time, which may have been edited (or the panel reopened) meanwhile. */
+  const sendStoreAsk = (kind, method, params, timeoutMs, days = null) => {
+    if (gwStoreAsk) return; // one ask in flight
+    const ask = { kind, timer: null, profile: profile || undefined, days };
+    gwStoreAsk = ask;
+    // The pick can move while an ask is in flight: a lapse or bridge refusal for the OLD pick
+    // must not fold into the new pick's UI — the pick-move re-read carries that store's truth.
+    const stalePick = () => ask.profile !== (profile || undefined);
+    ask.timer = setTimeout(() => {
+      if (gwStoreAsk !== ask) return;
+      gwStoreAsk = null;
+      if (stalePick()) {
+        renderPane();
+        return;
+      }
+      foldStoreAsk(
+        kind,
+        {
+          error: {
+            code: kind === 'prune' ? 'store_prune_timeout' : 'store_timeout',
+            message: `The gateway did not answer "${method}" within ${Math.round(
+              timeoutMs / 1000,
+            )} s.`,
+          },
+        },
+        ask.days,
+      );
+    }, timeoutMs);
+    send(
+      { type: 'hermes_gateway', view: method, method, params, echo: GWSTORE_ECHO[kind] },
+      (error) => {
+        if (gwStoreAsk !== ask) return; // the ask already lapsed — its error and re-read went out
+        clearTimeout(ask.timer);
+        gwStoreAsk = null;
+        if (stalePick()) {
+          renderPane();
+          return;
+        }
+        foldStoreAsk(kind, { error }, ask.days);
+      },
+    );
+  };
+
+  /** Delete empty: the armed confirm's second press. No local profile refusal — on a
+   *  multiplexed backend the server's naming-rule 400 is the honest answer and rides back. */
+  const sendStoreDeleteEmpty = () => {
+    if (gwStoreAsk) return;
+    storeConfirm = null;
+    clearStoreConfirmTimer();
+    storeNote = null;
+    storeDelError = null;
+    sendStoreAsk(
+      'del',
+      'sessions.deleteEmpty',
+      { profile: profile || undefined },
+      GWSTORE_READ_TIMEOUT_MS,
+    );
+    renderPane();
+  };
+
+  /** The prune's dry-run preview: validates the window locally (zero fetches on junk — the same
+   *  rule the sidecar enforces), then asks with the validated window. The run re-sends THIS
+   *  window (it rides on the preview record), never a since-edited input. */
+  const sendStorePrunePreview = () => {
+    if (gwStoreAsk || !pruneUI) return;
+    const days = storePruneDays();
+    if (days == null) {
+      pruneUI.previewError = {
+        code: 'bad_request',
+        message: 'that must be a whole number of days, 1 or more',
+      };
+      pruneUI.preview = null;
+      renderPane();
+      return;
+    }
+    pruneUI.previewError = null;
+    pruneUI.preview = null;
+    pruneUI.previewLoading = true;
+    sendStoreAsk(
+      'pprev',
+      'sessions.prunePreview',
+      { older_days: days, profile: profile || undefined },
+      GWSTORE_READ_TIMEOUT_MS,
+      days,
+    );
+    renderPane();
+  };
+
+  /** The real prune: only reachable through the armed confirm, only on the previewed window. */
+  const sendStorePruneRun = () => {
+    if (gwStoreAsk || !pruneUI?.preview) return;
+    const days = pruneUI.preview.days;
+    if (days == null) return;
+    storeConfirm = null;
+    clearStoreConfirmTimer();
+    storeNote = null;
+    pruneUI.runError = null;
+    pruneUI.runLoading = true;
+    sendStoreAsk(
+      'prune',
+      'sessions.prune',
+      { older_days: days, profile: profile || undefined },
+      GWSTORE_PRUNE_TIMEOUT_MS,
+      days,
+    );
+    renderPane();
+  };
+
+  /** The sidebar's store group: the stats line, the delete-empty two-step and the dry-run-first
+   *  prune. Renders ONLY while the gateway can serve the sessions cluster — honest degradation:
+   *  the CLI path has no equivalent ask, so the group is absent there. */
+  const storeHygieneGroup = () => {
+    if (!gatewaySessionsReady()) return null;
+    ensureStoreHygiene();
+    const e = cache.get(STORE_HYGIENE_KEY);
+    const st = e?.data?.stats ?? null;
+    const emptyCount = Number(e?.data?.empty?.count) || 0;
+    const errored = Boolean(e?.error);
+    const kids = [el('p', { class: 'hz-store-head', text: 'Session store' })];
+    if (profile === '')
+      kids.push(
+        el('p', {
+          class: 'hz-note hz-note-sub',
+          text: "These clean one profile's store — pick a profile above if the gateway serves several.",
+        }),
+      );
+    if (errored)
+      kids.push(
+        el(
+          'div',
+          { class: 'hz-frame-error' },
+          el('p', {
+            class: 'hz-note hz-note-error',
+            text: e.error.message ?? 'The session store could not be read.',
+          }),
+          el('button', {
+            type: 'button',
+            class: 'px btn ghost mini',
+            'data-k': 'store-retry',
+            text: 'Retry',
+            onclick: () => retry(STORE_HYGIENE_KEY),
+          }),
+        ),
+      );
+    else if (e?.loading && !e?.data)
+      kids.push(el('p', { class: 'hz-note', text: 'Reading the session store…' }));
+    else if (st) {
+      const total = Number(st.total) || 0;
+      const messages = Number(st.messages) || 0;
+      const archived = Number(st.archived) || 0;
+      let line = `${total} sessions · ${messages} messages · ${emptyCount} empty`;
+      if (archived > 0) line += ` · ${archived} archived`;
+      kids.push(el('p', { class: 'hz-note', 'data-k': 'store-stats', text: line }));
+    }
+    if (storeNote) kids.push(el('p', { class: 'hz-note', text: storeNote }));
+    const live = Boolean(st) && !errored; // the cleanups need figures to act on
+    if (live && emptyCount > 0) {
+      const armed = storeConfirm === 'delEmpty';
+      kids.push(
+        el(
+          'div',
+          { class: 'hz-store-row' },
+          el('button', {
+            type: 'button',
+            class: armed ? 'hz-confirm-yes' : 'px btn ghost mini',
+            'data-k': armed ? 'store-del-empty-yes' : 'store-del-empty',
+            text: armed ? `Confirm delete ${emptyCount} empty?` : 'Delete empty',
+            disabled: gwStoreAsk ? true : undefined,
+            onclick: armed ? sendStoreDeleteEmpty : () => armStoreConfirm('delEmpty'),
+          }),
+        ),
+      );
+      // The what-happens explainer rides under the row (armed or not) — the dashboard pairs the
+      // destructive button with its own summary (en.ts:200-204 wording).
+      kids.push(
+        el('p', {
+          class: 'hz-note hz-note-sub',
+          text: `Removes the ${emptyCount} session${
+            emptyCount === 1 ? '' : 's'
+          } with no messages. Active and archived sessions are skipped. This cannot be undone.`,
+        }),
+      );
+      // The delete's own typed error (the 400 naming rule rides here verbatim): known-failed
+      // leaves the figures held, so this row is always reachable while the count stands.
+      if (storeDelError)
+        kids.push(
+          el('p', {
+            class: 'hz-note hz-note-error',
+            text: storeDelError.message ?? 'The delete failed.',
+          }),
+        );
+    }
+    if (live) {
+      const open = Boolean(pruneUI?.open);
+      kids.push(
+        el('button', {
+          type: 'button',
+          class: 'px btn ghost mini',
+          'data-k': 'store-prune-toggle',
+          'aria-expanded': open ? 'true' : 'false',
+          text: 'Prune old sessions…',
+          onclick: () => {
+            pruneUI = open
+              ? null
+              : {
+                  open: true,
+                  days: '90',
+                  preview: null,
+                  previewLoading: false,
+                  previewError: null,
+                  runLoading: false,
+                  runError: null,
+                };
+            renderPane();
+          },
+        }),
+      );
+      if (open) {
+        kids.push(
+          el(
+            'div',
+            { class: 'hz-store-row' },
+            el(
+              'label',
+              { class: 'hz-store-days-label' },
+              'Older than',
+              el('input', {
+                class: 'hz-store-days',
+                type: 'number',
+                min: '1',
+                step: '1',
+                'data-k': 'store-prune-days',
+                'aria-label': 'Older than (days)',
+                value: pruneUI.days,
+                oninput: (ev) => {
+                  pruneUI.days = ev.target.value; // the draft lives here; Preview validates it
+                },
+              }),
+              'days',
+            ),
+            el('button', {
+              type: 'button',
+              class: 'px btn ghost mini',
+              'data-k': 'store-prune-preview',
+              text: 'Preview',
+              disabled: pruneUI.previewLoading || Boolean(gwStoreAsk) ? true : undefined,
+              onclick: sendStorePrunePreview,
+            }),
+          ),
+        );
+        if (pruneUI.previewLoading)
+          kids.push(el('p', { class: 'hz-note', text: 'Checking the window…' }));
+        if (pruneUI.previewError)
+          // Spec: preview errors render INLINE WITH Retry — the same frame-error shape the
+          // stats read uses; Retry re-runs the preview (validating the days draft again).
+          kids.push(
+            el(
+              'div',
+              { class: 'hz-frame-error' },
+              el('p', {
+                class: 'hz-note hz-note-error',
+                text: pruneUI.previewError.message ?? 'The preview failed.',
+              }),
+              el('button', {
+                type: 'button',
+                class: 'px btn ghost mini',
+                text: 'Retry',
+                disabled: gwStoreAsk ? true : undefined,
+                onclick: sendStorePrunePreview,
+              }),
+            ),
+          );
+        const pv = pruneUI.preview;
+        if (pv) {
+          const when = (t) => (t == null ? '—' : relTime(t));
+          kids.push(
+            el(
+              'div',
+              { class: 'hz-store-preview' },
+              el('p', {
+                class: 'hz-note',
+                text: `${pv.matched} sessions older than ${pv.days} days would be removed · ${pv.skippedOpen} open skipped · oldest ${when(
+                  pv.oldest,
+                )} · newest ${when(pv.newest)}`,
+              }),
+              ...pv.sessions.slice(0, 5).map((s) =>
+                el('span', {
+                  class: 'hz-store-sample',
+                  dir: 'auto',
+                  text:
+                    (typeof s?.title === 'string' && s.title) || String(s?.id ?? '').slice(0, 14),
+                }),
+              ),
+              pv.matched > 5
+                ? el('p', { class: 'hz-note hz-note-sub', text: `…and ${pv.matched - 5} more` })
+                : null,
+            ),
+          );
+          if (pv.matched > 0) {
+            const armed = storeConfirm === 'pruneRun';
+            kids.push(
+              el(
+                'div',
+                { class: 'hz-store-row' },
+                el('button', {
+                  type: 'button',
+                  class: armed ? 'hz-confirm-yes' : 'px btn ghost mini',
+                  'data-k': armed ? 'store-prune-run-yes' : 'store-prune-run',
+                  text: armed
+                    ? `Confirm remove ${pv.matched} sessions?`
+                    : `Remove ${pv.matched} sessions`,
+                  disabled: gwStoreAsk ? true : undefined,
+                  onclick: armed ? sendStorePruneRun : () => armStoreConfirm('pruneRun'),
+                }),
+              ),
+            );
+            // The explainer rides under the run row like the delete-empty one — what pruning
+            // really does, spelled out before the armed confirm.
+            kids.push(
+              el('p', {
+                class: 'hz-note hz-note-sub',
+                text: 'Only ended sessions are pruned; open ones are skipped. This cannot be undone.',
+              }),
+            );
+            if (pruneUI.runLoading) kids.push(el('p', { class: 'hz-note', text: 'Pruning…' }));
+            if (pruneUI.runError)
+              kids.push(
+                el('p', {
+                  class: 'hz-note hz-note-error',
+                  text: pruneUI.runError.message ?? 'The prune failed.',
+                }),
+              );
+          }
+        }
+      }
+    }
+    return el('div', { class: 'hz-store' }, ...kids);
   };
 
   // ----- the middle column: the open conversation and its composer -----
@@ -3124,6 +3660,8 @@ window.AgentsConsole = (() => {
         // the gateway (its live status came back with the connection). The entry is reset first
         // so the re-open actually re-asks instead of resting on the cached answer.
         invalidateSessions();
+        // The store summary converges the same way — its held figures predate the outage.
+        if (gatewaySessionsReady()) forceStoreHygieneReRead();
         if (thread && thread !== 'new' && thread !== 'local' && gatewaySessionsReady()) {
           const key = `session:${provider}:${thread}`;
           const e = entry(key);
@@ -3371,6 +3909,63 @@ window.AgentsConsole = (() => {
       gwUsageBarsLoading = false;
       gwUsageBars = m.error ? { available: false } : (m.result ?? { available: false });
       renderPane();
+      return;
+    }
+    if (m.view === 'gatewayRpc' && m.echo === 'gwstore.stats') {
+      // The store summary's answer: fold it into the ensure entry (clearing its give-up timer —
+      // it answered, however late). The pick it answers for was stamped on the entry when the
+      // ask went out, so a pick-move render drops it and re-reads.
+      const e = cache.get(STORE_HYGIENE_KEY);
+      if (e?.timer) {
+        clearTimeout(e.timer);
+        e.timer = null;
+      }
+      if (e) {
+        e.loading = false;
+        if (m.error) e.error = m.error;
+        else {
+          e.fetched = true;
+          e.ts = Date.now();
+          e.error = null;
+          e.data = m.result ?? null;
+        }
+      }
+      renderPane();
+      return;
+    }
+    if (
+      m.view === 'gatewayRpc' &&
+      (m.echo === 'gwstore.del' || m.echo === 'gwstore.pprev' || m.echo === 'gwstore.prune')
+    ) {
+      // A cleanup ask's answer. The dedicated slot owns the fold. A late answer for an ask that
+      // already lapsed (its error + forced re-read went out) is dropped — and so is one whose
+      // KIND no longer matches the in-flight ask: a foreign echo must never touch the live ask
+      // or its timer (one ask in flight; the others' answers are noise here). An answer whose
+      // profile pick moved on while it was running is dropped too — its figures describe the old
+      // pick's store; the pick-move re-read carries the truth — but that ask IS answered, so its
+      // slot and timer are cleared.
+      const kind =
+        m.echo === 'gwstore.del' ? 'del' : m.echo === 'gwstore.pprev' ? 'pprev' : 'prune';
+      const ask = gwStoreAsk;
+      if (!ask || ask.kind !== kind) {
+        renderPane();
+        return;
+      }
+      if (ask.profile !== (profile || undefined)) {
+        if (ask.timer) {
+          clearTimeout(ask.timer);
+          ask.timer = null;
+        }
+        gwStoreAsk = null;
+        renderPane();
+        return;
+      }
+      if (ask.timer) {
+        clearTimeout(ask.timer);
+        ask.timer = null;
+      }
+      gwStoreAsk = null;
+      foldStoreAsk(kind, m, ask.days);
       return;
     }
     if (m.view === 'gatewayRpc' && m.echo === 'logs') {

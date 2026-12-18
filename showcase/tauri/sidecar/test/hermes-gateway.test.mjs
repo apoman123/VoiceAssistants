@@ -48,6 +48,10 @@ import {
   profileRemoveRest,
   configGetRest,
   configSetFieldRest,
+  sessionsEmptyCountRest,
+  sessionsHygieneRest,
+  sessionsDeleteEmptyRest,
+  sessionsPruneRest,
   gatewaySessionActivity,
   ensureHermesServer,
   stopHermesServer,
@@ -3951,6 +3955,434 @@ const CFG_SECRET = 'sk-NEVER-RENDER-fixture-9f3a';
     false,
     'the fixture never rides a log line',
   );
+}
+
+// ── sessionsEmptyCountRest: the "Delete empty (N)" badge read ────────────────────────────────────
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  const f = routeFetch([['/api/sessions/empty/count', { status: 200, body: { count: '2' } }]]);
+  const r = await sessionsEmptyCountRest(gw, {}, { fetchImpl: f });
+  assert.deepEqual(r, { ok: true, data: { count: 2 } }, 'the count coerces through Number');
+  assert.equal(
+    f.calls[0].url,
+    'http://127.0.0.1:9120/api/sessions/empty/count?profile=edith',
+    'exact URL + profile-scoped query',
+  );
+  // No profile anywhere -> no param at all; junk count reads as 0.
+  const bare = logsGateway({ tokenCached: 't' });
+  const f2 = routeFetch([['/api/sessions/empty/count', { status: 200, body: { count: 'abc' } }]]);
+  const r2 = await sessionsEmptyCountRest(bare, { profile: '' }, { fetchImpl: f2 });
+  assert.deepEqual(r2, { ok: true, data: { count: 0 } });
+  assert.equal(f2.calls[0].url, 'http://127.0.0.1:9120/api/sessions/empty/count');
+  // A 404 is the panel's stale signal -> not_found.
+  const f404 = routeFetch([
+    ['/api/sessions/empty/count', { status: 404, body: { detail: 'no route' } }],
+  ]);
+  const r404 = await sessionsEmptyCountRest(gw, {}, { fetchImpl: f404 });
+  assert.equal(r404.error.code, 'not_found');
+}
+
+// ── sessionsHygieneRest: stats + empty-count in one shot, either leg failing fails the pair ──────
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  const f = routeFetch([
+    [
+      '/api/sessions/stats',
+      {
+        status: 200,
+        body: { total: '3', active_store: 2, archived: 0, messages: 10, by_source: { local: 3 } },
+      },
+    ],
+    ['/api/sessions/empty/count', { status: 200, body: { count: '1' } }],
+  ]);
+  const r = await sessionsHygieneRest(gw, {}, { fetchImpl: f });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.data, {
+    stats: { total: 3, active_store: 2, archived: 0, messages: 10, by_source: { local: 3 } },
+    empty: { count: 1 },
+  });
+  assert.deepEqual(
+    f.calls.map((c) => c.url),
+    [
+      'http://127.0.0.1:9120/api/sessions/stats?profile=edith',
+      'http://127.0.0.1:9120/api/sessions/empty/count?profile=edith',
+    ],
+    'both legs are profile-scoped and carry NO other query params',
+  );
+  // The caller's pick beats the gateway's; no profile anywhere -> no param on either leg.
+  const f2 = routeFetch([
+    ['/api/sessions/stats', { status: 200, body: {} }],
+    ['/api/sessions/empty/count', { status: 200, body: {} }],
+  ]);
+  await sessionsHygieneRest(gw, { profile: 'joseph' }, { fetchImpl: f2 });
+  assert.ok(f2.calls[0].url.endsWith('/api/sessions/stats?profile=joseph'));
+  assert.ok(f2.calls[1].url.endsWith('/api/sessions/empty/count?profile=joseph'));
+  const bare = logsGateway({ tokenCached: 't' });
+  const f3 = routeFetch([
+    ['/api/sessions/stats', { status: 200, body: {} }],
+    ['/api/sessions/empty/count', { status: 200, body: {} }],
+  ]);
+  const r3 = await sessionsHygieneRest(bare, { profile: '' }, { fetchImpl: f3 });
+  assert.equal(r3.ok, true);
+  assert.equal(f3.calls[0].url, 'http://127.0.0.1:9120/api/sessions/stats');
+  assert.equal(f3.calls[1].url, 'http://127.0.0.1:9120/api/sessions/empty/count');
+  // EITHER leg failing rides that failure back (sessionScoped on it) — a half-summary is not a thing.
+  const fStats404 = routeFetch([
+    ['/api/sessions/stats', { status: 404, body: { detail: 'no route' } }],
+    ['/api/sessions/empty/count', { status: 200, body: { count: 1 } }],
+  ]);
+  const rStats = await sessionsHygieneRest(gw, {}, { fetchImpl: fStats404 });
+  assert.equal(rStats.error.code, 'not_found');
+  const fEmpty503 = routeFetch([
+    ['/api/sessions/stats', { status: 200, body: {} }],
+    [
+      '/api/sessions/empty/count',
+      {
+        status: 503,
+        body: { detail: { error: 'state_db_corrupt', message: 'the store is unreadable' } },
+      },
+    ],
+  ]);
+  const rEmpty = await sessionsHygieneRest(gw, {}, { fetchImpl: fEmpty503 });
+  assert.equal(rEmpty.error.code, 'rest_corrupt');
+}
+
+// ── sessionsDeleteEmptyRest: DELETE no body, {deleted} echo, server-side naming rule ─────────────
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  const f = routeFetch([['/api/sessions/empty', { status: 200, body: { ok: true, deleted: 3 } }]]);
+  const r = await sessionsDeleteEmptyRest(gw, {}, { fetchImpl: f });
+  assert.deepEqual(r, { ok: true, data: { deleted: 3 } }, "the route's {deleted} echo");
+  assert.equal(f.calls[0].init.method, 'DELETE');
+  assert.equal(f.calls[0].url, 'http://127.0.0.1:9120/api/sessions/empty?profile=edith');
+  assert.equal(f.calls[0].init.body, undefined, 'DELETE carries NO body');
+  assert.equal(f.calls[0].init.headers['content-type'], undefined);
+  // '' pick with no gateway profile -> the param is omitted and the SERVER's rule decides.
+  const bare = logsGateway({ tokenCached: 't' });
+  const f2 = routeFetch([['/api/sessions/empty', { status: 200, body: { ok: true, deleted: 0 } }]]);
+  const r2 = await sessionsDeleteEmptyRest(bare, { profile: '' }, { fetchImpl: f2 });
+  assert.equal(r2.ok, true);
+  assert.equal(f2.calls[0].url, 'http://127.0.0.1:9120/api/sessions/empty');
+  // Junk deleted count reads as 0.
+  const f3 = routeFetch([
+    ['/api/sessions/empty', { status: 200, body: { ok: true, deleted: 'x' } }],
+  ]);
+  const r3 = await sessionsDeleteEmptyRest(gw, {}, { fetchImpl: f3 });
+  assert.deepEqual(r3, { ok: true, data: { deleted: 0 } });
+  // 400 naming-rule detail rides through verbatim as bad_request (server rule, no local refusal).
+  const naming =
+    "DELETE /api/sessions/empty requires an explicit profile: this backend serves several profiles, so an unnamed target would act on the wrong profile's data.";
+  const f400 = routeFetch([['/api/sessions/empty', { status: 400, body: { detail: naming } }]]);
+  const r400 = await sessionsDeleteEmptyRest(bare, { profile: '' }, { fetchImpl: f400 });
+  assert.equal(r400.error.code, 'bad_request');
+  assert.equal(r400.error.message, naming);
+  // 503 state_db_* -> rest_corrupt.
+  const f503 = routeFetch([
+    [
+      '/api/sessions/empty',
+      {
+        status: 503,
+        body: { detail: { error: 'state_db_corrupt', message: 'the store is unreadable' } },
+      },
+    ],
+  ]);
+  const r503 = await sessionsDeleteEmptyRest(gw, {}, { fetchImpl: f503 });
+  assert.equal(r503.error.code, 'rest_corrupt');
+}
+
+// ── sessionsDeleteEmptyRest token rotation: one 401, the fresh token wins (no body to preserve) ──
+{
+  const gw = logsGateway({ tokenCached: 'stale' });
+  let n = 0;
+  const f = async () => {
+    n += 1;
+    const first = n === 1;
+    const body = first ? { detail: 'expired' } : { ok: true, deleted: 1 };
+    return {
+      ok: !first,
+      status: first ? 401 : 200,
+      json: async () => body,
+      text: async () => JSON.stringify(body),
+    };
+  };
+  const r = await sessionsDeleteEmptyRest(gw, {}, { fetchImpl: f });
+  assert.equal(r.ok, true, 'the retry with the rotated token succeeds');
+  assert.deepEqual(r.data, { deleted: 1 });
+  assert.equal(n, 2, 'one 401 + one retry');
+  assert.equal(gw.token, 'tok-html', 'the rotated token is re-cached');
+}
+
+// ── sessionsPruneRest: exact body, zero-fetch local refusals, projections, tiers ─────────────────
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  // Zero-fetch local refusals: olderDays must be an integer >= 1 — no round-trip for junk.
+  const fr = routeFetch([]);
+  for (const bad of [0, -5, 1.5, '90', null, undefined, NaN, Infinity, '', true, {}]) {
+    const res = await sessionsPruneRest(gw, { olderDays: bad, dryRun: true }, { fetchImpl: fr });
+    assert.equal(res.error.code, 'bad_request', String(bad));
+    assert.match(res.error.message, /whole number of days, 1 or more/);
+  }
+  assert.equal(fr.calls.length, 0, 'the refusals never hit the network');
+  // The body is EXACTLY {older_than_days, dry_run} (+ profile ONLY when named).
+  const fp = routeFetch([
+    [
+      '/api/sessions/prune',
+      {
+        status: 200,
+        body: {
+          ok: true,
+          removed: 0,
+          matched: 1,
+          skipped_open: 0,
+          oldest_last_active: 100,
+          newest_last_active: 100,
+          sessions: [],
+        },
+      },
+    ],
+  ]);
+  await sessionsPruneRest(
+    gw,
+    { olderDays: 90, dryRun: true, profile: 'joseph' },
+    { fetchImpl: fp },
+  );
+  assert.equal(fp.calls[0].init.method, 'POST');
+  assert.equal(
+    fp.calls[0].url,
+    'http://127.0.0.1:9120/api/sessions/prune',
+    'the query stays empty',
+  );
+  assert.equal(fp.calls[0].init.headers['content-type'], 'application/json');
+  assert.deepEqual(
+    JSON.parse(fp.calls[0].init.body),
+    { older_than_days: 90, dry_run: true, profile: 'joseph' },
+    'named pick rides the BODY (SessionPrune carries profile)',
+  );
+  const fu = routeFetch([
+    [
+      '/api/sessions/prune',
+      { status: 200, body: { ok: true, removed: 0, matched: 0, skipped_open: 0, sessions: [] } },
+    ],
+  ]);
+  // A gateway WITHOUT a profile + an '' pick -> the key is absent and the SERVER decides.
+  const bareGw = logsGateway({ tokenCached: 't' });
+  await sessionsPruneRest(bareGw, { olderDays: 30, dryRun: false, profile: '' }, { fetchImpl: fu });
+  const unnamed = JSON.parse(fu.calls[0].init.body);
+  assert.equal('profile' in unnamed, false, 'the profile key is ABSENT for an unnamed pick');
+  assert.deepEqual(unnamed, { older_than_days: 30, dry_run: false });
+  // dryRun coerces: anything not === true rides dry_run:false.
+  const fd = routeFetch([
+    [
+      '/api/sessions/prune',
+      { status: 200, body: { ok: true, removed: 0, matched: 0, skipped_open: 0, sessions: [] } },
+    ],
+  ]);
+  await sessionsPruneRest(gw, { olderDays: 7, dryRun: 'yes' }, { fetchImpl: fd });
+  assert.equal(JSON.parse(fd.calls[0].init.body).dry_run, false);
+}
+
+// ── sessionsPruneRest preview projection: 20-row cap, _PRUNE_ROW_KEYS, number coercion ───────────
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  const rows = Array.from({ length: 25 }, (_, i) => ({
+    id: `s${i}`,
+    source: 'gui',
+    title: `Chat ${i}`,
+    model: 'gpt-test',
+    started_at: 1000 + i,
+    last_active: 2000 + i,
+    message_count: String(i),
+    // Server-side extras that must NOT ride the projection:
+    cost_usd: 0.5,
+    tokens: 100,
+  }));
+  rows[3].message_count = 'abc';
+  rows[4].started_at = null;
+  const f = routeFetch([
+    [
+      '/api/sessions/prune',
+      {
+        status: 200,
+        body: {
+          ok: true,
+          removed: 0,
+          matched: 25,
+          skipped_open: 2,
+          oldest_last_active: 2000,
+          newest_last_active: 2024,
+          oldest_started_at: 1000,
+          newest_started_at: 1024,
+          sessions: rows,
+        },
+      },
+    ],
+  ]);
+  const r = await sessionsPruneRest(gw, { olderDays: 90, dryRun: true }, { fetchImpl: f });
+  assert.equal(r.ok, true);
+  assert.equal(r.data.matched, 25, 'matched is the authoritative count, not the row cap');
+  assert.equal(r.data.skipped_open, 2);
+  assert.equal(r.data.oldest_last_active, 2000);
+  assert.equal(r.data.newest_last_active, 2024);
+  assert.equal(r.data.sessions.length, 20, 'the sample rows cap at 20');
+  assert.deepEqual(Object.keys(r.data.sessions[0]), [
+    'id',
+    'source',
+    'title',
+    'model',
+    'started_at',
+    'last_active',
+    'message_count',
+  ]);
+  assert.equal(r.data.sessions[0].message_count, 0, 'numeric strings coerce');
+  assert.equal(r.data.sessions[3].message_count, null, 'junk numbers read as null');
+  assert.equal(r.data.sessions[4].started_at, null);
+  assert.equal(r.data.sessions[0].cost_usd, undefined, 'non-_PRUNE_ROW_KEYS extras never ride');
+  // Missing/non-finite scalars read as null, never crash.
+  const f2 = routeFetch([
+    [
+      '/api/sessions/prune',
+      {
+        status: 200,
+        body: {
+          ok: true,
+          matched: 'abc',
+          skipped_open: null,
+          oldest_last_active: undefined,
+          sessions: 'not-an-array',
+        },
+      },
+    ],
+  ]);
+  const r2 = await sessionsPruneRest(gw, { olderDays: 90, dryRun: true }, { fetchImpl: f2 });
+  assert.deepEqual(r2.data, {
+    matched: null,
+    skipped_open: null,
+    oldest_last_active: null,
+    newest_last_active: null,
+    sessions: [],
+  });
+}
+
+// ── sessionsPruneRest real projection + server error mapping ────────────────────────────────────
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  const f = routeFetch([
+    ['/api/sessions/prune', { status: 200, body: { ok: true, removed: 4, skipped_open: 1 } }],
+  ]);
+  const r = await sessionsPruneRest(gw, { olderDays: 90, dryRun: false }, { fetchImpl: f });
+  assert.deepEqual(r, { ok: true, data: { removed: 4, skipped_open: 1 } });
+  // The older_than_days validation 400 and the naming-rule 400 both pass their detail through.
+  const fVal = routeFetch([
+    ['/api/sessions/prune', { status: 400, body: { detail: 'older_than_days must be >= 1' } }],
+  ]);
+  const rVal = await sessionsPruneRest(gw, { olderDays: 90, dryRun: false }, { fetchImpl: fVal });
+  assert.equal(rVal.error.code, 'bad_request');
+  assert.equal(rVal.error.message, 'older_than_days must be >= 1');
+  const naming =
+    "POST /api/sessions/prune requires an explicit profile: this backend serves several profiles, so an unnamed target would act on the wrong profile's data.";
+  const f400 = routeFetch([['/api/sessions/prune', { status: 400, body: { detail: naming } }]]);
+  const r400 = await sessionsPruneRest(gw, { olderDays: 90, dryRun: false }, { fetchImpl: f400 });
+  assert.equal(r400.error.code, 'bad_request');
+  assert.equal(r400.error.message, naming);
+  const f503 = routeFetch([
+    [
+      '/api/sessions/prune',
+      {
+        status: 503,
+        body: { detail: { error: 'state_db_corrupt', message: 'the store is unreadable' } },
+      },
+    ],
+  ]);
+  const r503 = await sessionsPruneRest(gw, { olderDays: 90, dryRun: false }, { fetchImpl: f503 });
+  assert.equal(r503.error.code, 'rest_corrupt');
+}
+
+// ── sessionsPruneRest token rotation: the body survives the retry ───────────────────────────────
+{
+  const gw = logsGateway({ tokenCached: 'stale' });
+  let n = 0;
+  let retriedBody = null;
+  const f = async (url, init) => {
+    n += 1;
+    const first = n === 1;
+    if (!first) retriedBody = init.body;
+    const body = first ? { detail: 'expired' } : { ok: true, removed: 2, skipped_open: 0 };
+    return {
+      ok: !first,
+      status: first ? 401 : 200,
+      json: async () => body,
+      text: async () => JSON.stringify(body),
+    };
+  };
+  const r = await sessionsPruneRest(
+    gw,
+    { olderDays: 45, dryRun: false, profile: 'edith' },
+    { fetchImpl: f },
+  );
+  assert.equal(r.ok, true, 'the retry with the rotated token succeeds');
+  assert.deepEqual(r.data, { removed: 2, skipped_open: 0 });
+  assert.equal(n, 2, 'one 401 + one retry');
+  assert.equal(gw.token, 'tok-html', 'the rotated token is re-cached');
+  assert.deepEqual(
+    JSON.parse(retriedBody),
+    { older_than_days: 45, dry_run: false, profile: 'edith' },
+    'body preserved across the retry',
+  );
+}
+
+// ── store-hygiene timeout tiers: reads 5 s, delete 10 s, preview 10 s, real prune 15 s + clamp ───
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  const realTimeout = AbortSignal.timeout;
+  const budgets = [];
+  AbortSignal.timeout = (ms) => {
+    budgets.push(ms);
+    return realTimeout(ms);
+  };
+  try {
+    const fr = routeFetch([
+      ['/api/sessions/stats', { status: 200, body: {} }],
+      ['/api/sessions/empty/count', { status: 200, body: {} }],
+    ]);
+    await sessionsHygieneRest(gw, {}, { fetchImpl: fr });
+    assert.deepEqual(budgets, [5_000, 5_000], 'both hygiene read legs ride the 5s default tier');
+    budgets.length = 0;
+    await sessionsEmptyCountRest(gw, {}, { fetchImpl: fr });
+    assert.equal(budgets.at(-1), 5_000, 'the empty-count read rides the 5s default tier');
+    budgets.length = 0;
+    const fd = routeFetch([
+      ['/api/sessions/empty', { status: 200, body: { ok: true, deleted: 0 } }],
+    ]);
+    await sessionsDeleteEmptyRest(gw, {}, { fetchImpl: fd });
+    assert.equal(budgets.at(-1), 10_000, 'the delete-empty default budget is 10s');
+    await sessionsDeleteEmptyRest(gw, {}, { timeoutMs: 45_000, fetchImpl: fd });
+    assert.equal(budgets.at(-1), 45_000, 'an explicit budget rides through');
+    await sessionsDeleteEmptyRest(gw, {}, { timeoutMs: 'abc', fetchImpl: fd });
+    assert.equal(budgets.at(-1), 10_000, 'junk falls back to the default');
+    await sessionsDeleteEmptyRest(gw, {}, { timeoutMs: 99_999_999, fetchImpl: fd });
+    assert.equal(budgets.at(-1), 600_000, 'the budget clamps at 10 minutes');
+    await sessionsDeleteEmptyRest(gw, {}, { timeoutMs: 0, fetchImpl: fd });
+    assert.equal(budgets.at(-1), 1, 'the budget floors at 1ms');
+    budgets.length = 0;
+    const fpv = routeFetch([
+      [
+        '/api/sessions/prune',
+        { status: 200, body: { ok: true, matched: 0, skipped_open: 0, sessions: [] } },
+      ],
+    ]);
+    await sessionsPruneRest(gw, { olderDays: 90, dryRun: true }, { fetchImpl: fpv });
+    assert.equal(budgets.at(-1), 10_000, 'the preview default budget is 10s');
+    await sessionsPruneRest(gw, { olderDays: 90, dryRun: false }, { fetchImpl: fpv });
+    assert.equal(budgets.at(-1), 15_000, 'the real prune default budget is 15s');
+    await sessionsPruneRest(
+      gw,
+      { olderDays: 90, dryRun: false },
+      { timeoutMs: 99_999_999, fetchImpl: fpv },
+    );
+    assert.equal(budgets.at(-1), 600_000);
+  } finally {
+    AbortSignal.timeout = realTimeout;
+  }
 }
 
 console.log('hermes gateway tests: passed');

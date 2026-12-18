@@ -2788,3 +2788,203 @@ export async function configSetFieldRest(
   }
   return { ok: true, data: { key: field.key, value: out } };
 }
+
+// ── Session store hygiene (REST-first) ────────────────────────────────────────────────────────
+// The Sessions tab's store-level cleanups ride the same REST origin as the browse family
+// (hermes_cli/web_routers/sessions.py @ v0.23.0): GET /api/sessions/stats (already wrapped
+// as sessionStatsRest above — this batch is what wires it), GET /api/sessions/empty/count
+// (:511-516 — "empty" means NO messages rows, ended, non-archived), DELETE /api/sessions/empty
+// (:519-535 — one transaction over every empty row; active and archived rows are skipped) and
+// POST /api/sessions/prune (:981-991 with _prune_sessions :77-121 — a dry-run preview vs the
+// real delete). Every wrapper rides gatewayRest (same token header, rotate-once retry, time-box,
+// typed errors, never throws) and normalizes to the panel's contract shapes.
+//
+// The profile rule is the SERVER's, not the sidekick's: destructive_profile (_common.py:62-84)
+// 400s an unnamed target on a multiplexed backend with a name-shaped detail that rides back
+// verbatim as bad_request (config-family precedent). The sidekick passes the panel's pick
+// through as-is — '' omits the param and lets the server decide; there is NO local profile
+// refusal here. A dry-run prune skips the gate entirely (sessions.py:984-985 — "a dry run
+// deletes nothing, so it keeps working unnamed"), and its DB open is read-only (:92).
+//
+// Prune sends ONLY {older_than_days, dry_run} (+ profile in the BODY when named — SessionPrune
+// carries it, web_models.py:298-323; the query stays empty) — the extended filter surface
+// (source/title_like/costs/…) and include_archived stay in the CLI/dashboard. The panel sends
+// whole days; anything that is not an integer >= 1 is a local bad_request with ZERO fetches
+// (the server 400s < 1 without a date window, :81-82).
+//
+// Timeout tiers: the hygiene READS ride the 5 s REST_TIMEOUT_MS default (both legs are plain
+// file-backed reads); the delete-empty and the preview get 10 s; the REAL prune gets 15 s
+// (delete + on-disk cleanup under session maintenance). An explicit timeoutMs clamps into
+// [1, 600_000] (profiles op-tier precedent). An abort stops the WAIT, not the run — the panel
+// force-refetches after an op timeout rather than trusting the error alone.
+
+/** Default request budget for DELETE /api/sessions/empty (one delete transaction). */
+const STORE_DELETE_TIMEOUT_MS = 10_000;
+/** Default request budget for the dry-run prune preview (read-only open, no delete). */
+const STORE_PRUNE_PREVIEW_TIMEOUT_MS = 10_000;
+/** Default request budget for the REAL prune (delete + on-disk cleanup). */
+const STORE_PRUNE_TIMEOUT_MS = 15_000;
+
+/**
+ * The sample cap for a preview's `sessions` rows: the route returns EVERY match (ordered by
+ * last activity, sessions.py:103-114), the projection keeps the 20 oldest — `matched` is the
+ * authoritative count the confirm dialog reads. Each row is projected to _PRUNE_ROW_KEYS
+ * (id, source, title, model, started_at, last_active, message_count — sessions.py:74).
+ */
+const PRUNE_PREVIEW_ROW_CAP = 20;
+
+/** Coerces a store number: finite Numbers ride (numeric strings coerce), null/blank/junk → null. */
+function storeNum(v) {
+  if (v == null || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Projects one preview row to _PRUNE_ROW_KEYS: strings stay strings (else null), numbers coerce. */
+function prunePreviewRow(row) {
+  const src = row && typeof row === 'object' ? row : {};
+  const str = (v) => (typeof v === 'string' ? v : null);
+  return {
+    id: str(src.id),
+    source: str(src.source),
+    title: str(src.title),
+    model: str(src.model),
+    started_at: storeNum(src.started_at),
+    last_active: storeNum(src.last_active),
+    message_count: storeNum(src.message_count),
+  };
+}
+
+/**
+ * Count the empty sessions: GET /api/sessions/empty/count — the "Delete empty (N)" badge source.
+ * Read-only; the count rides Number(...) || 0 coercion.
+ *
+ * Returns: {ok:true, data:{count}} or the typed failure.
+ */
+export async function sessionsEmptyCountRest(gateway, { profile } = {}, { fetchImpl } = {}) {
+  const r = await gatewayRest(gateway, '/api/sessions/empty/count', {
+    query: { profile: restProfile(gateway, profile) },
+    fetchImpl,
+  });
+  if (!r.ok) return sessionScoped(r);
+  const data = r.data && typeof r.data === 'object' ? r.data : {};
+  return { ok: true, data: { count: Number(data.count) || 0 } };
+}
+
+/**
+ * The store summary in one shot: sessionStatsRest + sessionsEmptyCountRest as a Promise.all
+ * pair (gatewayUsageOverview/configGetRest precedent). If either leg fails, that failure rides
+ * back (sessionScoped on it) — a half-summary is not a thing.
+ *
+ * Returns: {ok:true, data:{stats:{total, active_store, archived, messages, by_source},
+ * empty:{count}}} or the typed failure.
+ */
+export async function sessionsHygieneRest(gateway, { profile } = {}, { fetchImpl } = {}) {
+  const [stats, empty] = await Promise.all([
+    sessionStatsRest(gateway, { profile }, { fetchImpl }),
+    sessionsEmptyCountRest(gateway, { profile }, { fetchImpl }),
+  ]);
+  if (!stats.ok) return sessionScoped(stats);
+  if (!empty.ok) return sessionScoped(empty);
+  return { ok: true, data: { stats: stats.data, empty: empty.data } };
+}
+
+/**
+ * Delete every empty session: DELETE /api/sessions/empty — NO body (the route takes only the
+ * query profile), one transaction server-side; active (ended_at IS NULL) and archived rows are
+ * skipped. The profile pick rides through as-is: '' omits the param and the server's
+ * destructive_profile rule decides (unnamed on a multiplexed backend → 400 naming-rule detail
+ * passthrough). NO local profile refusal. timeoutMs defaults to STORE_DELETE_TIMEOUT_MS,
+ * clamped [1, 600_000] on an explicit override.
+ *
+ * Returns: {ok:true, data:{deleted}} — the route's count — or the typed failure (400 naming
+ * rule detail passthrough; 503 state_db_* → rest_corrupt; 401 → the rotate-once retry).
+ */
+export async function sessionsDeleteEmptyRest(
+  gateway,
+  { profile } = {},
+  { fetchImpl, timeoutMs } = {},
+) {
+  const r = await gatewayRest(gateway, '/api/sessions/empty', {
+    method: 'DELETE',
+    query: { profile: restProfile(gateway, profile) },
+    timeoutMs: clampInt(timeoutMs, 1, 600_000, STORE_DELETE_TIMEOUT_MS),
+    fetchImpl,
+  });
+  if (!r.ok) return sessionScoped(r);
+  const data = r.data && typeof r.data === 'object' ? r.data : {};
+  return { ok: true, data: { deleted: Number(data.deleted) || 0 } };
+}
+
+/**
+ * Prune old sessions, dry-run-first: POST /api/sessions/prune with the body
+ * {older_than_days, dry_run} (+ profile ONLY when named — omitting it lets the server apply
+ * its own destructive_profile rule rather than the sidekick guessing; include_archived is left
+ * at the route default and NOT exposed). Local refusal with ZERO fetches: olderDays must be an
+ * integer >= 1 (the panel sends whole days; the server 400s < 1 without a date window,
+ * sessions.py:81-82) — 'that must be a whole number of days, 1 or more'.
+ *
+ * timeoutMs defaults by tier — STORE_PRUNE_PREVIEW_TIMEOUT_MS for the preview,
+ * STORE_PRUNE_TIMEOUT_MS for the real run — clamped [1, 600_000] on an explicit override.
+ *
+ * PREVIEW (dryRun true): the server opens the store read-only and deletes nothing; the
+ * projection is {matched, skipped_open, oldest_last_active, newest_last_active, sessions} —
+ * numbers via storeNum (null for non-finite) and `sessions` capped at PRUNE_PREVIEW_ROW_CAP
+ * sample rows projected to _PRUNE_ROW_KEYS (matched is the authoritative count). REAL
+ * (dryRun false): {removed, skipped_open} — only ENDED sessions are deleted; open ones count
+ * in skipped_open (sessions.py:116-119).
+ *
+ * Errors: 400 detail passthrough (the naming rule AND the older_than_days validation — both
+ * name-shaped and safe); 503 state_db_* → rest_corrupt; 401 → the rotate-once retry with the
+ * body preserved (cron/skills/env write precedent).
+ *
+ * Returns: {ok:true, data:<preview or real projection>} or the typed failure.
+ */
+export async function sessionsPruneRest(
+  gateway,
+  { olderDays, dryRun, profile } = {},
+  { fetchImpl, timeoutMs } = {},
+) {
+  if (typeof olderDays !== 'number' || !Number.isInteger(olderDays) || olderDays < 1)
+    return {
+      ok: false,
+      error: { code: 'bad_request', message: 'that must be a whole number of days, 1 or more' },
+    };
+  const preview = dryRun === true;
+  const body = { older_than_days: olderDays, dry_run: preview };
+  const prof = restProfile(gateway, profile);
+  if (prof) body.profile = prof;
+  const r = await gatewayRest(gateway, '/api/sessions/prune', {
+    method: 'POST',
+    body,
+    timeoutMs: clampInt(
+      timeoutMs,
+      1,
+      600_000,
+      preview ? STORE_PRUNE_PREVIEW_TIMEOUT_MS : STORE_PRUNE_TIMEOUT_MS,
+    ),
+    fetchImpl,
+  });
+  if (!r.ok) return sessionScoped(r);
+  const data = r.data && typeof r.data === 'object' ? r.data : {};
+  if (preview) {
+    const rows = Array.isArray(data.sessions) ? data.sessions : [];
+    return {
+      ok: true,
+      data: {
+        matched: storeNum(data.matched),
+        skipped_open: storeNum(data.skipped_open),
+        oldest_last_active: storeNum(data.oldest_last_active),
+        newest_last_active: storeNum(data.newest_last_active),
+        sessions: rows.slice(0, PRUNE_PREVIEW_ROW_CAP).map(prunePreviewRow),
+      },
+    };
+  }
+  return {
+    ok: true,
+    data: {
+      removed: Number(data.removed) || 0,
+      skipped_open: Number(data.skipped_open) || 0,
+    },
+  };
+}

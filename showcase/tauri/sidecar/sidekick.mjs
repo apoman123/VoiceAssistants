@@ -235,6 +235,10 @@ import {
   profileRemoveRest,
   configGetRest,
   configSetFieldRest,
+  sessionsEmptyCountRest,
+  sessionsHygieneRest,
+  sessionsDeleteEmptyRest,
+  sessionsPruneRest,
 } from './hermes-gateway.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
 import { handoffNote } from './quote.mjs';
@@ -1231,6 +1235,47 @@ async function handleHermesGateway(m) {
   if (m.method === 'config.setField') {
     const p = m.params ?? {};
     const r = await configSetFieldRest(hermesGateway, p.key, p.value, { profile: p.profile });
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  // Session store hygiene: the same REST-first family over the backend's /api/sessions/stats,
+  // /api/sessions/empty/count, DELETE /api/sessions/empty and POST /api/sessions/prune routes
+  // (same origin, token-authed, served by `hermes serve`). The panel's contract wraps the raw
+  // shapes — sessions.hygiene {stats, empty}, sessions.deleteEmpty {deleted},
+  // sessions.prunePreview {matched, skipped_open, dates, sessions} and sessions.prune
+  // {removed, skipped_open}. The destructive asks carry the Sessions-tab profile pick as-is:
+  // '' omits the param and the SERVER's destructive_profile rule decides (unnamed on a
+  // multiplexed backend → 400 naming-rule detail passthrough) — there is no local refusal.
+  // prunePreview and prune are separate methods + echoes so a preview and a real run can never
+  // be confused. There is NO gateway broadcast event for these writes beyond sessions.changed
+  // (which _onMessage already forwards) — the panel invalidates the thread list and re-reads
+  // hygiene after a successful write. Each helper never throws, so its typed result/error rides
+  // back in the gatewayRpc envelope; the not-connected guard above gates them. Pure dispatch:
+  // no logging call may ever receive m.params or a response body.
+  if (m.method === 'sessions.hygiene') {
+    const r = await sessionsHygieneRest(hermesGateway, m.params ?? {});
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'sessions.deleteEmpty') {
+    const p = m.params ?? {};
+    const r = await sessionsDeleteEmptyRest(hermesGateway, { profile: p.profile });
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'sessions.prunePreview') {
+    const p = m.params ?? {};
+    const r = await sessionsPruneRest(hermesGateway, {
+      olderDays: p.older_days,
+      dryRun: true,
+      profile: p.profile,
+    });
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'sessions.prune') {
+    const p = m.params ?? {};
+    const r = await sessionsPruneRest(hermesGateway, {
+      olderDays: p.older_days,
+      dryRun: false,
+      profile: p.profile,
+    });
     return gatewayRpcReply(m, r, r.ok ? r.data : null);
   }
   const result = await hermesGateway.send(String(m.method ?? ''), m.params ?? {});
