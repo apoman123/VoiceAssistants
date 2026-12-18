@@ -881,6 +881,19 @@ window.AgentsConsole = (() => {
   // per session, so one pending prompt at a time is enough.
   let gwConnected = false;
   let gwPrompt = null;
+  // The latest gateway status.update message ({kind, text}), shown as a strip so the agent's live
+  // status — including provider trouble that would otherwise be a silent hang — stays visible.
+  let gwStatus = null;
+
+  /** The gateway status strip: the latest status.update message, or null when there is none. */
+  const gatewayStatusLine = () =>
+    gwStatus?.text
+      ? el(
+          'div',
+          { class: 'hz-gateway-status', 'data-kind': gwStatus.kind ?? '' },
+          el('span', { class: 'hz-gateway-status-text', text: gwStatus.text }),
+        )
+      : null;
 
   /** The clarify questions in a request, normalized to [{qid, question, choices, multiSelect}]. */
   const clarifyQuestions = (p) => {
@@ -1181,6 +1194,7 @@ window.AgentsConsole = (() => {
           ...streamingTurn(),
           chatNotes(),
           gatewayPromptCard(),
+          gatewayStatusLine(),
         ),
         composerDock({ msg: chatMsg }),
       );
@@ -1201,6 +1215,7 @@ window.AgentsConsole = (() => {
           ...streamingTurn(),
           chatNotes(),
           gatewayPromptCard(),
+          gatewayStatusLine(),
         ),
         composerDock({ msg: chatMsg }),
       );
@@ -1222,6 +1237,7 @@ window.AgentsConsole = (() => {
           ...streamingTurn(),
           chatNotes(),
           gatewayPromptCard(),
+          gatewayStatusLine(),
         ),
       ),
       composerDock({ msg: chatMsg }),
@@ -1743,6 +1759,11 @@ window.AgentsConsole = (() => {
       return;
     }
     if (m.view === 'gatewayRequest' || m.view === 'gatewayEvent') {
+      if (m.view === 'gatewayEvent' && m.type === 'status.update') {
+        gwStatus = m.payload ?? null;
+        renderPane();
+        return;
+      }
       if (m.view === 'gatewayEvent' && m.type === 'request.cancel') {
         // Settled or withdrawn elsewhere (another viewer answered, or it timed out): drop the card.
         if (!gwPrompt || !m.payload?.id || gwPrompt.via?.frame === m.payload?.id) {

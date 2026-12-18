@@ -772,4 +772,22 @@ const PROVIDERS_ANSWER = {
   assert.ok(!s.sent.some((m) => m.type === 'hermes_gateway'), 'cancelling answers nothing');
 }
 
+// --- the gateway status strip surfaces the latest status.update message -------------------------
+{
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  s.openChat();
+  s.console2.onMessage({
+    kind: 'agents',
+    view: 'gatewayEvent',
+    type: 'status.update',
+    payload: { kind: 'lifecycle', text: 'Provider temporarily unavailable — retrying' },
+  });
+  assert.ok(
+    s.chatPane.walk().some((n) => /Provider temporarily unavailable/.test(n.textContent)),
+    'the status strip shows the latest status.update message',
+  );
+}
+
 console.log('agentsconsolepanel tests: passed');
