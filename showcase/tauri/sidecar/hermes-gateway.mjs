@@ -1967,3 +1967,310 @@ export async function skillsSetLockedRest(
     data: { name: data.name ?? nm, locked: Boolean(data.locked ?? locked) },
   };
 }
+
+// ── Provider API keys (REST-first) ─────────────────────────────────────────────────────────────
+// `hermes serve` also serves the provider-credential family on the same origin as the WS
+// gateway (hermes_cli/web_routers/config_env.py): GET /api/env answers an OBJECT MAP keyed by
+// env-var name (rows carry no name — the wrapper attaches it from the key), PUT /api/env saves
+// ONE key (single-key merge into .env plus mirror reconciliation — web_models.py EnvVarUpdate),
+// DELETE /api/env removes a key and every mirror of it, and POST /api/providers/validate
+// live-probes a candidate key before it is saved. Every wrapper rides gatewayRest (same token
+// header, rotate-once retry, time-box, typed errors, never throws) and normalizes to the
+// panel's contract shapes. Unlike cron/skills/mcp there is NO gateway broadcast event for key
+// changes — the panel refetches through env.list after a successful write. Saves are IMMEDIATE
+// (the credential pool re-loads inside the gateway on save, credential_lifecycle.py:166-181),
+// so the "takes effect on the next session" caveat does NOT apply to this family.
+//
+// SECURITY is the design crux of this family:
+// - Full values never leave the gateway process: the server redacts before the value can ride
+//   a list (the «redacted:head4...tail4» sentinel or null, _common.py:154-159), and envRow
+//   runs redacted_value through a FAIL-CLOSED allowlist — anything that is not one of the
+//   server's own redaction shapes becomes null, so a full value can never reach the panel DOM.
+// - Display-mask placeholders are refused LOCALLY with zero fetches on both write paths
+//   (isRedactedPreview mirrors is_redacted_credential_preview, _common.py:168-176): a masked
+//   preview must never overwrite a real key, and the refusal must not touch the wire.
+// - No key material rides logs or error objects: the sidekick env.* branches never log
+//   m.params, 422 detail is NEVER surfaced by the write composites (a pydantic
+//   RequestValidationError can echo the submitted input), and env.validateKey surfaces NO
+//   server detail at all because its request body carries the value.
+// - POST /api/env/reveal is deliberately NOT wired anywhere: it returns the FULL value
+//   (config_env.py:1098-1122), and full values never exist outside the gateway process here.
+
+/**
+ * Request budget for env.validateKey: the server-side probe spends up to ~16 s (a 10 s key
+ * probe, config_env.py:1067, plus two 8 s base-url candidates, :946-949), so the 5 s REST
+ * default would kill healthy-but-slow verifications. Same one-extended-tier precedent as
+ * MCP_TEST_TIMEOUT_MS — half of MCP's, because this probe is half of MCP's budget. An abort
+ * stops the WAIT, not the server-side probe.
+ */
+const ENV_VALIDATE_TIMEOUT_MS = 20_000;
+
+/** The server's display-sentinel prefix: «redacted:head4...tail4» (_common.py:154-159). */
+const REDACTED_PREVIEW_PREFIX = '\u00abredacted';
+
+/**
+ * Legacy bare-mask shape (pre-sentinel pages, older Desktop builds): head4 + '...' + tail4
+ * (_common.py:165). Anchored, so it is a fullmatch like the server's re.fullmatch.
+ */
+const LEGACY_MASK_RE = /^.{4}\.\.\..{4}$/;
+
+/**
+ * True when `value` looks like a display mask rather than a real secret — a line-for-line
+ * mirror of is_redacted_credential_preview (_common.py:168-176): the «redacted…» sentinel
+ * prefix, the '***' floor placeholder, or the legacy bare mask. Write paths refuse these
+ * LOCALLY before any fetch: a masked preview must never gain write authority over a real key
+ * (the server 400s the same shape, config_env.py:340-341 — this is defense in depth, and the
+ * local refusal must not even touch the wire).
+ */
+function isRedactedPreview(value) {
+  const v = typeof value === 'string' ? value : String(value ?? '');
+  if (v.startsWith(REDACTED_PREVIEW_PREFIX)) return true;
+  return v === '***' || LEGACY_MASK_RE.test(v);
+}
+
+/** The env var name a write path targets: trimmed string, or '' when absent (local bad_request). */
+function envKeyName(name) {
+  return typeof name === 'string' ? name.trim() : '';
+}
+
+/**
+ * Fail-closed preview allowlist for a server redacted_value: null passes (unset row), and so
+ * do the server's own redaction shapes — «redacted… sentinels, '***', the legacy bare mask.
+ * ANY other string is replaced with null: if the server ever leaks a full value, it dies
+ * HERE, before the panel DOM, instead of being re-masked (no code path ever handles a full
+ * value outside this check). is_set is untouched, so a dropped preview still reads "set".
+ */
+function previewAllowed(rv) {
+  if (rv == null) return null;
+  if (typeof rv !== 'string') return null;
+  if (rv.startsWith(REDACTED_PREVIEW_PREFIX)) return rv;
+  if (rv === '***') return rv;
+  if (LEGACY_MASK_RE.test(rv)) return rv;
+  return null;
+}
+
+/**
+ * Normalizes one list row. The route answers an object map keyed by var name and the rows
+ * carry NO name field (config_env.py:312-330), so the caller attaches `name` from the key;
+ * nameless keys are dropped. Booleans are coerced, tools/provider_profiles become arrays,
+ * redacted_value goes through the fail-closed previewAllowed allowlist, and description/url/
+ * category/provider/provider_label plus every other key pass through.
+ */
+function envRow(name, row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+  const nm = typeof name === 'string' ? name.trim() : '';
+  if (!nm) return null;
+  return {
+    ...row,
+    name: nm,
+    is_set: Boolean(row.is_set),
+    channel_managed: Boolean(row.channel_managed),
+    custom: Boolean(row.custom),
+    is_password: Boolean(row.is_password),
+    advanced: Boolean(row.advanced),
+    provider_primary: Boolean(row.provider_primary),
+    tools: Array.isArray(row.tools) ? row.tools : [],
+    provider_profiles: Array.isArray(row.provider_profiles) ? row.provider_profiles : [],
+    redacted_value: previewAllowed(row.redacted_value),
+  };
+}
+
+/**
+ * List the provider env vars: GET /api/env. The route answers an OBJECT MAP keyed by var
+ * name (config_env.py:312-330) — the wrapper attaches `name` from the key (rows carry none),
+ * drops nameless keys, and sorts by (provider_label || provider || category, name) for a
+ * stable display order because the route does not sort (skills precedent). channel_managed
+ * rows are KEPT in the data — the panel filters; dropping server rows here would hide future
+ * uses. Values arrive redacted server-side and pass the fail-closed previewAllowed allowlist;
+ * a full value can never reach the panel.
+ *
+ * Two profile-error shapes, not one (skills only ever 404s): an invalid-format name 400s with
+ * the naming rule (key-shaped, safe to show → bad_request) and a valid-format but nonexistent
+ * profile 404s → not_found via sessionScoped (the stale-pick signal).
+ *
+ * Returns: {ok:true, data:{vars:[row,…]}} or the typed failure.
+ */
+export async function envListRest(gateway, { profile } = {}, { fetchImpl } = {}) {
+  const r = await gatewayRest(gateway, '/api/env', {
+    query: { profile: restProfile(gateway, profile) },
+    fetchImpl,
+  });
+  if (!r.ok) return sessionScoped(r);
+  // The live body is the object map; a non-object body (null/array/string) reads as no rows.
+  const map = r.data && typeof r.data === 'object' && !Array.isArray(r.data) ? r.data : {};
+  const vars = [];
+  for (const [key, row] of Object.entries(map)) {
+    const nr = envRow(key, row);
+    if (nr) vars.push(nr);
+  }
+  vars.sort((a, b) => {
+    const ag = a.provider_label || a.provider || a.category || '';
+    const bg = b.provider_label || b.provider || b.category || '';
+    if (ag !== bg) return ag < bg ? -1 : 1;
+    return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+  });
+  return { ok: true, data: { vars } };
+}
+
+/**
+ * Save one provider key: PUT /api/env with the {key, value} body (web_models.py EnvVarUpdate;
+ * the profile rides the query — the route reads `body.profile or profile`, config_env.py:343).
+ * This is a SINGLE-KEY merge, not a map replace: the write replaces only the .env line defining
+ * that key (or appends it) and reconciles every mirror (credential_lifecycle.py
+ * save_provider_env_credential), and it is IMMEDIATE — the credential pool re-loads inside the
+ * gateway on save, so a rotation stops 401-ing at once. `providerSetup` rides
+ * provider_setup:true for the desktop's shared-metrics forms (web_models.py:22-24).
+ *
+ * Local refusals with ZERO fetches: empty name; non-string or empty/whitespace value; and any
+ * display-mask placeholder (isRedactedPreview) — a masked preview must never overwrite a real
+ * key and the refusal must not touch the wire. Server 400 detail passes through (the writer's
+ * ValueErrors cite the KEY or the denylist, never the value — config.py:147, :152-157); 422
+ * detail is NEVER surfaced (a pydantic RequestValidationError can echo the submitted input,
+ * and this body carries a secret) → fixed bad_request message. 404 (unknown profile) →
+ * not_found. The reply carries {key} only — the route's config_updates list is panel noise
+ * and the VALUE never appears in the reply.
+ *
+ * Returns: {ok:true, data:{key}} or the typed failure.
+ */
+export async function envSetKeyRest(
+  gateway,
+  key,
+  value,
+  { profile, providerSetup } = {},
+  { fetchImpl } = {},
+) {
+  const nm = envKeyName(key);
+  if (!nm)
+    return { ok: false, error: { code: 'bad_request', message: 'an env var name is required' } };
+  if (typeof value !== 'string' || !value.trim())
+    return { ok: false, error: { code: 'bad_request', message: 'a key value is required' } };
+  if (isRedactedPreview(value))
+    return {
+      ok: false,
+      error: {
+        code: 'bad_request',
+        message: 'that is a masked preview — paste the full key to replace it',
+      },
+    };
+  const body = { key: nm, value };
+  if (providerSetup) body.provider_setup = true;
+  const r = await gatewayRest(gateway, '/api/env', {
+    method: 'PUT',
+    body,
+    query: { profile: restProfile(gateway, profile) },
+    fetchImpl,
+  });
+  if (!r.ok) {
+    // 422 detail NEVER rides through: pydantic may echo the submitted key/value.
+    if (r.error?.status === 422)
+      return {
+        ok: false,
+        error: { ...r.error, message: 'the Hermes backend rejected the request' },
+      };
+    return sessionScoped(r);
+  }
+  const data = r.data && typeof r.data === 'object' ? r.data : {};
+  return { ok: true, data: { key: data.key ?? nm } };
+}
+
+/**
+ * Probe a candidate key before it is saved: POST /api/providers/validate with the
+ * {key, value, api_key} body (web_models.py EnvVarUpdate — api_key is only the
+ * OPENAI_BASE_URL connectivity probe's bearer, config_env.py:1032-1034). NO profile rides
+ * anywhere: the route takes no profile param (:1011) and the probe is network-only. The
+ * server probes OpenRouter/OpenAI/xAI/Gemini keys plus an OPENAI_BASE_URL connectivity
+ * branch; any other key name answers {ok:true, reachable:false} — "can't validate, don't
+ * block" — which is DATA, not a failure (mcpTestRest precedent). HTTP-200 probe verdicts
+ * ride through as data.probe; only the transport can fail.
+ *
+ * Same local refusals as the set path (name, empty value, placeholder — zero fetches): the
+ * probe is never fed a mask. Errors surface NO server detail (§2.3 — the request body carries
+ * the value, so any 4xx/5xx text is untrusted): a fixed message replaces it, except
+ * rest_unauthorized, which already rides gatewayRest's fixed house text. timeoutMs is clamped
+ * [1, 600_000] with the ENV_VALIDATE_TIMEOUT_MS default.
+ *
+ * Returns: {ok:true, data:{probe:{ok, reachable, message, models?, resolved_base_url?}}}
+ * or the typed failure.
+ */
+export async function envValidateKeyRest(
+  gateway,
+  key,
+  value,
+  { apiKey, timeoutMs } = {},
+  { fetchImpl } = {},
+) {
+  const nm = envKeyName(key);
+  if (!nm)
+    return { ok: false, error: { code: 'bad_request', message: 'an env var name is required' } };
+  if (typeof value !== 'string' || !value.trim())
+    return { ok: false, error: { code: 'bad_request', message: 'a key value is required' } };
+  if (isRedactedPreview(value))
+    return {
+      ok: false,
+      error: {
+        code: 'bad_request',
+        message: 'that is a masked preview — paste the full key to replace it',
+      },
+    };
+  const r = await gatewayRest(gateway, '/api/providers/validate', {
+    method: 'POST',
+    body: { key: nm, value, api_key: typeof apiKey === 'string' ? apiKey : '' },
+    timeoutMs: clampInt(timeoutMs, 1, 600_000, ENV_VALIDATE_TIMEOUT_MS),
+    fetchImpl,
+  });
+  if (!r.ok) {
+    // The body carries the value: no server detail is ever surfaced here (§2.3).
+    if (r.error?.code === 'rest_unauthorized') return r;
+    return {
+      ok: false,
+      error: { ...r.error, message: 'the Hermes backend could not validate the key' },
+    };
+  }
+  const data = r.data && typeof r.data === 'object' ? r.data : {};
+  const probe = {
+    ok: Boolean(data.ok),
+    reachable: Boolean(data.reachable),
+    message: typeof data.message === 'string' ? data.message.trim() : '',
+  };
+  if (Array.isArray(data.models)) probe.models = data.models.filter((m) => typeof m === 'string');
+  if (typeof data.resolved_base_url === 'string') probe.resolved_base_url = data.resolved_base_url;
+  return { ok: true, data: { probe } };
+}
+
+/**
+ * Remove one provider key: DELETE /api/env with the {key} body (web_models.py EnvVarDelete;
+ * the profile rides the query — the route reads `body.profile or profile`). The server removes
+ * the .env entry AND every mirror of the credential (env-seeded credential-pool entries,
+ * model-cache rows, value-matched config.yaml mirrors — credential_lifecycle.py
+ * remove_provider_env_credential); OAuth/manual pool entries are preserved.
+ *
+ * Empty name → local bad_request, zero fetches. The route 404s '<key> not found in .env' when
+ * nothing was found → not_found via sessionScoped (the panel's stale-row signal). The reply is
+ * the minimal {key} echo (mcpRemoveRest precedent) — the route's full {removed, pool_pruned,
+ * providers, config_scrubbed, found} lifecycle detail is panel noise and the refetch is the
+ * truth; a 200 body carrying found:false (which the real route never sends — it 404s) is
+ * tolerated, not an error. 422 detail is never surfaced, like the set path.
+ *
+ * Returns: {ok:true, data:{key}} or the typed failure.
+ */
+export async function envRemoveKeyRest(gateway, key, { profile } = {}, { fetchImpl } = {}) {
+  const nm = envKeyName(key);
+  if (!nm)
+    return { ok: false, error: { code: 'bad_request', message: 'an env var name is required' } };
+  const r = await gatewayRest(gateway, '/api/env', {
+    method: 'DELETE',
+    body: { key: nm },
+    query: { profile: restProfile(gateway, profile) },
+    fetchImpl,
+  });
+  if (!r.ok) {
+    if (r.error?.status === 422)
+      return {
+        ok: false,
+        error: { ...r.error, message: 'the Hermes backend rejected the request' },
+      };
+    return sessionScoped(r);
+  }
+  const data = r.data && typeof r.data === 'object' ? r.data : {};
+  return { ok: true, data: { key: data.key ?? nm } };
+}

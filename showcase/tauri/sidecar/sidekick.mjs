@@ -223,6 +223,10 @@ import {
   skillsListRest,
   skillsSetEnabledRest,
   skillsSetLockedRest,
+  envListRest,
+  envSetKeyRest,
+  envValidateKeyRest,
+  envRemoveKeyRest,
 } from './hermes-gateway.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
 import { handoffNote } from './quote.mjs';
@@ -1094,6 +1098,44 @@ async function handleHermesGateway(m) {
     const r = await skillsSetLockedRest(hermesGateway, p.name, Boolean(p.locked), {
       profile: p.profile,
     });
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  // Provider API keys: the same REST-first family over the backend's /api/env +
+  // /api/providers/validate routes (same origin, token-authed, served by `hermes serve`).
+  // The panel's contract wraps the raw shapes — env.list {vars}, env.setKey {key},
+  // env.validateKey {probe}, env.removeKey {key}. These branches are the ONE place in
+  // handleHermesGateway with a hard logging rule: m.params and every field of it (the key
+  // VALUE among them) must NEVER reach a logLine/console call — the branches stay pure
+  // dispatch and gatewayRpcReply carries only the typed result/error, which contain no
+  // value by construction (the server redacts; the composites refuse masked previews
+  // locally). validate carries no profile: the route takes no profile param and probes
+  // the network directly. Unlike cron/skills/mcp there is NO gateway broadcast event for
+  // key changes — the panel refetches through env.list after a successful write. Each
+  // helper never throws, so its typed result/error rides back in the gatewayRpc envelope;
+  // the not-connected guard above gates them.
+  if (m.method === 'env.list') {
+    const r = await envListRest(hermesGateway, m.params ?? {});
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'env.setKey') {
+    const p = m.params ?? {};
+    const r = await envSetKeyRest(hermesGateway, p.key, p.value, {
+      profile: p.profile,
+      providerSetup: p.provider_setup,
+    });
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'env.validateKey') {
+    const p = m.params ?? {};
+    const r = await envValidateKeyRest(hermesGateway, p.key, p.value, {
+      apiKey: p.api_key ?? p.apiKey ?? '',
+      timeoutMs: p.timeout_ms,
+    });
+    return gatewayRpcReply(m, r, r.ok ? r.data : null);
+  }
+  if (m.method === 'env.removeKey') {
+    const p = m.params ?? {};
+    const r = await envRemoveKeyRest(hermesGateway, p.key, { profile: p.profile });
     return gatewayRpcReply(m, r, r.ok ? r.data : null);
   }
   const result = await hermesGateway.send(String(m.method ?? ''), m.params ?? {});

@@ -36,6 +36,10 @@ import {
   skillsListRest,
   skillsSetEnabledRest,
   skillsSetLockedRest,
+  envListRest,
+  envSetKeyRest,
+  envValidateKeyRest,
+  envRemoveKeyRest,
   gatewaySessionActivity,
   ensureHermesServer,
   stopHermesServer,
@@ -2364,6 +2368,604 @@ class RpcGateway {
   assert.equal(n, 2, 'one 401 + one retry');
   assert.equal(gw.token, 'tok-html', 'the rotated token is re-cached');
   assert.deepEqual(JSON.parse(retriedBody), { name: 'alpha', enabled: false }, 'body preserved');
+}
+
+// ── envListRest: object-map normalization, fail-closed redaction, sort, profile errors ─────────
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  // The live route answers an OBJECT MAP keyed by var name (config_env.py:312-330) and the
+  // rows carry no name — the wrapper attaches it from the key. Deliberately out of sort
+  // order, with every normalization edge in one body.
+  const row = (o) => ({
+    is_set: false,
+    redacted_value: null,
+    description: '',
+    url: null,
+    category: '',
+    is_password: false,
+    tools: [],
+    advanced: false,
+    channel_managed: false,
+    provider: '',
+    provider_label: '',
+    provider_profiles: [],
+    provider_primary: false,
+    custom: false,
+    ...o,
+  });
+  const f = routeFetch([
+    [
+      '/api/env',
+      {
+        status: 200,
+        body: {
+          // Set-row sentinel shapes that MUST pass the allowlist untouched.
+          OPENROUTER_API_KEY: row({
+            is_set: 1, // truthy junk — coerced to Boolean
+            redacted_value: '«redacted:sk-p...7890»',
+            provider: 'openrouter',
+            provider_label: 'OpenRouter',
+            provider_primary: 1,
+            url: 'https://openrouter.ai/keys',
+            description: 'OpenRouter API key',
+          }),
+          GEMINI_API_KEY: row({
+            is_set: true,
+            redacted_value: '***', // floor placeholder passes
+            provider: 'gemini',
+            provider_label: 'Gemini',
+            tools: 'not-an-array', // coerced to []
+            provider_profiles: null, // coerced to []
+          }),
+          XAI_API_KEY: row({
+            is_set: true,
+            redacted_value: 'abcd...efgh', // legacy bare mask passes
+            provider: 'xai',
+            provider_label: '', // falls back to provider for the sort key
+          }),
+          // The §2.1 guarantee: a FULL value the server failed to redact dies here.
+          LEAKED_API_KEY: row({
+            is_set: true,
+            redacted_value: 'sk-live-FULLVALUE-NEVER-RENDER-9999',
+            provider: 'leaky',
+            provider_label: 'Leaky',
+            channel_managed: 'yes', // coerced to Boolean, row KEPT (panel filters)
+          }),
+          // Nameless/blank keys and non-object rows are dropped.
+          '   ': row({ is_set: true }),
+          '': row({ is_set: true }),
+          JUNK_ROW: 'not-an-object',
+          NULL_ROW: null,
+          // A custom .env row (config_env.py:323-329 shape).
+          MY_CUSTOM_VAR: row({
+            is_set: true,
+            redacted_value: '«redacted-secret»',
+            category: 'custom',
+            custom: true,
+            is_password: true,
+          }),
+        },
+      },
+    ],
+  ]);
+  const r = await envListRest(gw, {}, { fetchImpl: f });
+  assert.equal(r.ok, true);
+  assert.deepEqual(
+    r.data.vars.map((v) => v.name),
+    // sort by (provider_label||provider||category, name):
+    // 'Gemini' < 'Leaky' < 'OpenRouter' < 'custom' < 'xai'
+    ['GEMINI_API_KEY', 'LEAKED_API_KEY', 'OPENROUTER_API_KEY', 'MY_CUSTOM_VAR', 'XAI_API_KEY'],
+  );
+  const byName = Object.fromEntries(r.data.vars.map((v) => [v.name, v]));
+  assert.equal(byName.OPENROUTER_API_KEY.is_set, true, 'is_set is coerced to Boolean');
+  assert.equal(byName.OPENROUTER_API_KEY.provider_primary, true);
+  assert.equal(byName.OPENROUTER_API_KEY.redacted_value, '«redacted:sk-p...7890»');
+  assert.equal(byName.GEMINI_API_KEY.redacted_value, '***');
+  assert.deepEqual(byName.GEMINI_API_KEY.tools, [], 'junk tools coerced to []');
+  assert.deepEqual(byName.GEMINI_API_KEY.provider_profiles, []);
+  assert.equal(byName.XAI_API_KEY.redacted_value, 'abcd...efgh', 'legacy mask passes');
+  // FAIL-CLOSED: the non-allowlisted string is replaced with null while is_set survives.
+  assert.equal(
+    byName.LEAKED_API_KEY.redacted_value,
+    null,
+    'a full value can never reach the panel',
+  );
+  assert.equal(byName.LEAKED_API_KEY.is_set, true, 'is_set is kept when the preview is dropped');
+  assert.equal(byName.LEAKED_API_KEY.channel_managed, true);
+  assert.equal(byName.MY_CUSTOM_VAR.custom, true);
+  assert.equal(byName.MY_CUSTOM_VAR.redacted_value, '«redacted-secret»');
+  assert.equal(JSON.stringify(r).includes('NEVER-RENDER'), false, 'the leaked value is nowhere');
+  assert.equal(
+    f.calls[0].url,
+    'http://127.0.0.1:9120/api/env?profile=edith',
+    'the gateway profile scopes the list',
+  );
+  assert.equal(f.calls[0].init.method, undefined, 'the list is a plain GET');
+  // The caller's pick beats the gateway's; no profile anywhere -> no param.
+  const f2 = routeFetch([['/api/env', { status: 200, body: {} }]]);
+  await envListRest(gw, { profile: 'joseph' }, { fetchImpl: f2 });
+  assert.ok(f2.calls[0].url.endsWith('?profile=joseph'));
+  const bare = logsGateway({ tokenCached: 't' });
+  const f3 = routeFetch([['/api/env', { status: 200, body: {} }]]);
+  const r3 = await envListRest(bare, {}, { fetchImpl: f3 });
+  assert.equal(f3.calls[0].url, 'http://127.0.0.1:9120/api/env');
+  assert.deepEqual(r3.data, { vars: [] });
+  // A non-object body (null/array) reads as no rows, not a crash.
+  const f4 = routeFetch([['/api/env', { status: 200, body: null }]]);
+  const r4 = await envListRest(gw, {}, { fetchImpl: f4 });
+  assert.deepEqual(r4.data, { vars: [] });
+  // An invalid-format profile name 400s -> bad_request CARRYING the route's detail.
+  const f400 = routeFetch([
+    [
+      '/api/env',
+      {
+        status: 400,
+        body: {
+          detail:
+            "'Bad Profile' is not a valid profile name. Use lowercase letters, numbers, '-' or '_'.",
+        },
+      },
+    ],
+  ]);
+  const br = await envListRest(gw, { profile: 'Bad Profile' }, { fetchImpl: f400 });
+  assert.equal(br.error.code, 'bad_request');
+  assert.match(br.error.message, /not a valid profile name/);
+  // A valid-format but nonexistent profile 404s -> not_found (the stale-pick signal).
+  const f404 = routeFetch([
+    ['/api/env', { status: 404, body: { detail: "Profile 'ghost' does not exist." } }],
+  ]);
+  const nf = await envListRest(gw, { profile: 'ghost' }, { fetchImpl: f404 });
+  assert.equal(nf.error.code, 'not_found');
+  assert.match(nf.error.message, /ghost/);
+}
+
+// ── envSetKeyRest: PUT single-key merge, local refusals, 400/422/404 mapping ────────────────────
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  const f = routeFetch([
+    [
+      '/api/env',
+      { status: 200, body: { ok: true, key: 'OPENAI_API_KEY', config_updates: ['model.api_key'] } },
+    ],
+  ]);
+  const r = await envSetKeyRest(
+    gw,
+    'OPENAI_API_KEY',
+    'sk-test-1234',
+    { profile: 'edith' },
+    { fetchImpl: f },
+  );
+  // The reply is the route's echo MINUS config_updates (panel noise) — {key} only, no value.
+  assert.deepEqual(r, { ok: true, data: { key: 'OPENAI_API_KEY' } });
+  assert.equal(f.calls[0].init.method, 'PUT');
+  assert.equal(f.calls[0].url, 'http://127.0.0.1:9120/api/env?profile=edith');
+  assert.equal(f.calls[0].init.headers['content-type'], 'application/json');
+  // SINGLE-KEY merge wire shape: the body carries exactly one key+value (web_models.py:15-24).
+  assert.deepEqual(JSON.parse(f.calls[0].init.body), {
+    key: 'OPENAI_API_KEY',
+    value: 'sk-test-1234',
+  });
+  assert.equal(
+    JSON.stringify(r).includes('sk-test-1234'),
+    false,
+    'the value never rides the reply',
+  );
+  // provider_setup rides when asked (web_models.py:22-24); it is absent otherwise.
+  const f2 = routeFetch([['/api/env', { status: 200, body: { ok: true, key: 'K' } }]]);
+  await envSetKeyRest(gw, 'K', 'v', { providerSetup: true }, { fetchImpl: f2 });
+  assert.deepEqual(JSON.parse(f2.calls[0].init.body), {
+    key: 'K',
+    value: 'v',
+    provider_setup: true,
+  });
+  // Local refusals with ZERO fetches: empty name, non-string/empty value, every placeholder
+  // shape (_common.py:168-176). The masked preview must never touch the wire.
+  const f3 = routeFetch([]);
+  for (const bad of ['   ', '', null, undefined, 42]) {
+    const rr = await envSetKeyRest(gw, bad, 'sk-test-1234', {}, { fetchImpl: f3 });
+    assert.equal(rr.error.code, 'bad_request', String(bad));
+    assert.match(rr.error.message, /env var name is required/);
+  }
+  for (const bad of [null, undefined, 42, {}, [], '', '   ', '\n\t ']) {
+    const rr = await envSetKeyRest(gw, 'OPENAI_API_KEY', bad, {}, { fetchImpl: f3 });
+    assert.equal(rr.error.code, 'bad_request', String(bad));
+    assert.match(rr.error.message, /key value is required/);
+  }
+  for (const mask of [
+    '«redacted:sk-p...7890»',
+    '«redacted-secret»',
+    '«redacted-vault-secret»',
+    '***',
+    'abcd...efgh',
+  ]) {
+    const rr = await envSetKeyRest(gw, 'OPENAI_API_KEY', mask, {}, { fetchImpl: f3 });
+    assert.equal(rr.error.code, 'bad_request', mask);
+    assert.match(rr.error.message, /masked preview/);
+  }
+  assert.equal(f3.calls.length, 0, 'the refusals never hit the network');
+  // Server 400 detail passes through — the writer's ValueErrors cite the KEY, never the value.
+  const f400 = routeFetch([
+    [
+      '/api/env',
+      {
+        status: 400,
+        body: {
+          detail:
+            "Environment variable 'LD_PRELOAD' is on the writer denylist. Names that influence subprocess execution cannot be persisted.",
+        },
+      },
+    ],
+  ]);
+  const denied = await envSetKeyRest(gw, 'LD_PRELOAD', 'sk-test-1234', {}, { fetchImpl: f400 });
+  assert.equal(denied.error.code, 'bad_request');
+  assert.match(denied.error.message, /denylist/);
+  // 422 detail NEVER rides through: a pydantic RequestValidationError may echo the input —
+  // here as a STRING detail carrying the submitted value, the worst shape.
+  const f422 = routeFetch([
+    [
+      '/api/env',
+      { status: 422, body: { detail: "Input error: value 'sk-test-1234' is not a valid string" } },
+    ],
+  ]);
+  const bad = await envSetKeyRest(gw, 'OPENAI_API_KEY', 'sk-test-1234', {}, { fetchImpl: f422 });
+  assert.equal(bad.error.code, 'bad_request');
+  assert.equal(bad.error.status, 422);
+  assert.equal(bad.error.message, 'the Hermes backend rejected the request');
+  assert.equal(
+    JSON.stringify(bad).includes('sk-test-1234'),
+    false,
+    'the echoed input never surfaces',
+  );
+  // An unknown profile 404s -> not_found via sessionScoped.
+  const f404 = routeFetch([
+    ['/api/env', { status: 404, body: { detail: "Profile 'ghost' does not exist." } }],
+  ]);
+  const nf = await envSetKeyRest(
+    gw,
+    'OPENAI_API_KEY',
+    'sk-test-1234',
+    { profile: 'ghost' },
+    { fetchImpl: f404 },
+  );
+  assert.equal(nf.error.code, 'not_found');
+  // A 500 ('Internal server error', config_env.py:76-78) rides rest_unreachable.
+  const f500 = routeFetch([
+    ['/api/env', { status: 500, body: { detail: 'Internal server error' } }],
+  ]);
+  const down = await envSetKeyRest(gw, 'OPENAI_API_KEY', 'sk-test-1234', {}, { fetchImpl: f500 });
+  assert.equal(down.error.code, 'rest_unreachable');
+}
+
+// ── token-rotation retry on an env WRITE (body preserved across the retry) ────────────────────────
+{
+  const gw = logsGateway({ tokenCached: 'stale' });
+  let n = 0;
+  let retriedBody = null;
+  const f = async (url, init) => {
+    n += 1;
+    const first = n === 1;
+    if (!first) retriedBody = init.body;
+    const body = first
+      ? { detail: 'expired' }
+      : { ok: true, key: 'OPENAI_API_KEY', config_updates: [] };
+    return {
+      ok: !first,
+      status: first ? 401 : 200,
+      json: async () => body,
+      text: async () => JSON.stringify(body),
+    };
+  };
+  const r = await envSetKeyRest(gw, 'OPENAI_API_KEY', 'sk-rotated-5678', {}, { fetchImpl: f });
+  assert.equal(r.ok, true, 'the retry with the rotated token succeeds');
+  assert.deepEqual(r.data, { key: 'OPENAI_API_KEY' });
+  assert.equal(n, 2, 'one 401 + one retry');
+  assert.equal(gw.token, 'tok-html', 'the rotated token is re-cached');
+  assert.deepEqual(
+    JSON.parse(retriedBody),
+    { key: 'OPENAI_API_KEY', value: 'sk-rotated-5678' },
+    'body preserved',
+  );
+}
+
+// ── envValidateKeyRest: POST body, no profile anywhere, timeout tier, probe-as-data ───────────────
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  const f = routeFetch([
+    ['/api/providers/validate', { status: 200, body: { ok: true, reachable: true, message: '' } }],
+  ]);
+  const r = await envValidateKeyRest(
+    gw,
+    'OPENROUTER_API_KEY',
+    'sk-test-1234',
+    {},
+    { fetchImpl: f },
+  );
+  assert.deepEqual(r, { ok: true, data: { probe: { ok: true, reachable: true, message: '' } } });
+  assert.equal(f.calls[0].init.method, 'POST');
+  // NO profile rides anywhere: the route takes no profile param (config_env.py:1011).
+  assert.equal(f.calls[0].url, 'http://127.0.0.1:9120/api/providers/validate');
+  assert.equal(f.calls[0].url.includes('profile'), false);
+  const body = JSON.parse(f.calls[0].init.body);
+  assert.deepEqual(body, { key: 'OPENROUTER_API_KEY', value: 'sk-test-1234', api_key: '' });
+  assert.equal('profile' in body, false, 'the body carries no profile either');
+  // The optional bearer rides api_key when the caller passes one.
+  const f2 = routeFetch([
+    ['/api/providers/validate', { status: 200, body: { ok: true, reachable: true, message: '' } }],
+  ]);
+  await envValidateKeyRest(
+    gw,
+    'OPENAI_BASE_URL',
+    'http://localhost:8000',
+    { apiKey: 'bearer-x' },
+    { fetchImpl: f2 },
+  );
+  assert.equal(JSON.parse(f2.calls[0].init.body).api_key, 'bearer-x');
+  // Probe verdicts are DATA, not errors (mcpTestRest precedent): a rejected key and an
+  // unprobed key name both ride through as data.probe.
+  const f3 = routeFetch([
+    [
+      '/api/providers/validate',
+      { status: 200, body: { ok: false, reachable: true, message: 'That API key was rejected.' } },
+    ],
+  ]);
+  const rej = await envValidateKeyRest(gw, 'OPENAI_API_KEY', 'sk-bad', {}, { fetchImpl: f3 });
+  assert.equal(rej.ok, true);
+  assert.deepEqual(rej.data.probe, {
+    ok: false,
+    reachable: true,
+    message: 'That API key was rejected.',
+  });
+  const f4 = routeFetch([
+    ['/api/providers/validate', { status: 200, body: { ok: true, reachable: false, message: '' } }],
+  ]);
+  const unprobed = await envValidateKeyRest(gw, 'MY_CUSTOM_VAR', 'whatever', {}, { fetchImpl: f4 });
+  assert.equal(unprobed.ok, true);
+  assert.deepEqual(unprobed.data.probe, { ok: true, reachable: false, message: '' });
+  // The base-url branch carries models + resolved_base_url; junk models are filtered out.
+  const f5 = routeFetch([
+    [
+      '/api/providers/validate',
+      {
+        status: 200,
+        body: {
+          ok: true,
+          reachable: true,
+          message: '',
+          models: ['gpt-4o', 42, 'llama'],
+          resolved_base_url: 'http://localhost:8000/v1',
+        },
+      },
+    ],
+  ]);
+  const base = await envValidateKeyRest(
+    gw,
+    'OPENAI_BASE_URL',
+    'http://localhost:8000',
+    {},
+    { fetchImpl: f5 },
+  );
+  assert.deepEqual(base.data.probe.models, ['gpt-4o', 'llama']);
+  assert.equal(base.data.probe.resolved_base_url, 'http://localhost:8000/v1');
+  // Local refusals with ZERO fetches (same shapes as the set path).
+  const f6 = routeFetch([]);
+  for (const bad of ['', null, 42]) {
+    const rr = await envValidateKeyRest(gw, bad, 'sk-test-1234', {}, { fetchImpl: f6 });
+    assert.equal(rr.error.code, 'bad_request', String(bad));
+  }
+  for (const mask of ['«redacted:sk-p...7890»', '***', 'abcd...efgh']) {
+    const rr = await envValidateKeyRest(gw, 'OPENAI_API_KEY', mask, {}, { fetchImpl: f6 });
+    assert.equal(rr.error.code, 'bad_request', mask);
+    assert.match(rr.error.message, /masked preview/);
+  }
+  const empty = await envValidateKeyRest(gw, 'OPENAI_API_KEY', '  ', {}, { fetchImpl: f6 });
+  assert.equal(empty.error.code, 'bad_request');
+  assert.equal(f6.calls.length, 0, 'the refusals never hit the network');
+  // 422/4xx/5xx surface NO server detail — the request body carries the value (§2.3).
+  const f422 = routeFetch([
+    [
+      '/api/providers/validate',
+      {
+        status: 422,
+        body: { detail: "Input error: value 'sk-secret-echo' is not a valid string" },
+      },
+    ],
+  ]);
+  const e422 = await envValidateKeyRest(
+    gw,
+    'OPENAI_API_KEY',
+    'sk-secret-echo',
+    {},
+    { fetchImpl: f422 },
+  );
+  assert.equal(e422.error.code, 'bad_request');
+  assert.equal(e422.error.message, 'the Hermes backend could not validate the key');
+  assert.equal(JSON.stringify(e422).includes('sk-secret-echo'), false);
+  const f500 = routeFetch([
+    ['/api/providers/validate', { status: 500, body: { detail: 'boom sk-secret-echo' } }],
+  ]);
+  const e500 = await envValidateKeyRest(
+    gw,
+    'OPENAI_API_KEY',
+    'sk-secret-echo',
+    {},
+    { fetchImpl: f500 },
+  );
+  assert.equal(e500.error.code, 'rest_unreachable');
+  assert.equal(e500.error.message, 'the Hermes backend could not validate the key');
+  assert.equal(JSON.stringify(e500).includes('sk-secret-echo'), false);
+  // A surviving 401 keeps gatewayRest's fixed house text (rest_unauthorized).
+  const gw2 = logsGateway({ tokenCached: 'stale' });
+  const f401 = async () => ({
+    ok: false,
+    status: 401,
+    json: async () => ({}),
+    text: async () => '{}',
+  });
+  const e401 = await envValidateKeyRest(
+    gw2,
+    'OPENAI_API_KEY',
+    'sk-test-1234',
+    {},
+    { fetchImpl: f401 },
+  );
+  assert.equal(e401.error.code, 'rest_unauthorized');
+  assert.match(e401.error.message, /rejected twice/);
+}
+
+// ── envValidateKeyRest timeout tier: default 20s, clamp [1, 600_000], junk falls back ─────────────
+{
+  const gw = logsGateway({ tokenCached: 't' });
+  const f = routeFetch([
+    ['/api/providers/validate', { status: 200, body: { ok: true, reachable: false, message: '' } }],
+  ]);
+  const realTimeout = AbortSignal.timeout;
+  const budgets = [];
+  AbortSignal.timeout = (ms) => {
+    budgets.push(ms);
+    return realTimeout(ms);
+  };
+  try {
+    await envValidateKeyRest(gw, 'K', 'v', {}, { fetchImpl: f });
+    assert.equal(budgets.at(-1), 20_000, 'the default validate budget is 20s');
+    await envValidateKeyRest(gw, 'K', 'v', { timeoutMs: 45_000 }, { fetchImpl: f });
+    assert.equal(budgets.at(-1), 45_000, 'an explicit budget rides through');
+    await envValidateKeyRest(gw, 'K', 'v', { timeoutMs: 'abc' }, { fetchImpl: f });
+    assert.equal(budgets.at(-1), 20_000, 'junk falls back to the default');
+    await envValidateKeyRest(gw, 'K', 'v', { timeoutMs: 99_999_999 }, { fetchImpl: f });
+    assert.equal(budgets.at(-1), 600_000, 'the budget clamps at 10 minutes');
+    await envValidateKeyRest(gw, 'K', 'v', { timeoutMs: 0 }, { fetchImpl: f });
+    assert.equal(budgets.at(-1), 1, 'the budget floors at 1ms');
+    // The write paths ride the default REST tier (5s), not the validate tier.
+    await envSetKeyRest(
+      gw,
+      'K',
+      'v',
+      {},
+      { fetchImpl: routeFetch([['/api/env', { status: 200, body: { ok: true, key: 'K' } }]]) },
+    );
+    assert.equal(budgets.at(-1), 5_000, 'the write paths ride the default 5s REST tier');
+  } finally {
+    AbortSignal.timeout = realTimeout;
+  }
+}
+
+// ── envRemoveKeyRest: DELETE-with-body, minimal echo, 404/422 mapping ─────────────────────────────
+{
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  const f = routeFetch([
+    [
+      '/api/env',
+      {
+        status: 200,
+        body: {
+          ok: true,
+          key: 'OPENAI_API_KEY',
+          removed: true,
+          pool_pruned: 1,
+          providers: ['openai'],
+          config_scrubbed: [],
+          found: true,
+        },
+      },
+    ],
+  ]);
+  const r = await envRemoveKeyRest(gw, 'OPENAI_API_KEY', { profile: 'edith' }, { fetchImpl: f });
+  // The minimal {key} echo — the lifecycle detail is panel noise, the refetch is the truth.
+  assert.deepEqual(r, { ok: true, data: { key: 'OPENAI_API_KEY' } });
+  assert.equal(f.calls[0].init.method, 'DELETE');
+  assert.equal(f.calls[0].url, 'http://127.0.0.1:9120/api/env?profile=edith');
+  assert.equal(f.calls[0].init.headers['content-type'], 'application/json');
+  assert.deepEqual(JSON.parse(f.calls[0].init.body), { key: 'OPENAI_API_KEY' });
+  // A 200 carrying found:false (which the real route never sends — it 404s) is tolerated.
+  const f2 = routeFetch([
+    ['/api/env', { status: 200, body: { ok: true, key: 'K', found: false } }],
+  ]);
+  const tolerated = await envRemoveKeyRest(gw, 'K', {}, { fetchImpl: f2 });
+  assert.deepEqual(tolerated, { ok: true, data: { key: 'K' } });
+  // Empty name -> local bad_request, ZERO fetches.
+  const f3 = routeFetch([]);
+  for (const bad of ['   ', '', null, 42]) {
+    const rr = await envRemoveKeyRest(gw, bad, {}, { fetchImpl: f3 });
+    assert.equal(rr.error.code, 'bad_request', String(bad));
+  }
+  assert.equal(f3.calls.length, 0, 'the refusal never hits the network');
+  // The route 404s '<key>' not found in .env -> not_found (the stale-row signal).
+  const f404 = routeFetch([
+    ['/api/env', { status: 404, body: { detail: "'GHOST_KEY' not found in .env" } }],
+  ]);
+  const nf = await envRemoveKeyRest(gw, 'GHOST_KEY', {}, { fetchImpl: f404 });
+  assert.equal(nf.error.code, 'not_found');
+  assert.match(nf.error.message, /not found/);
+  // 422 detail never rides through (the body carries the key name; stay uniform with set).
+  const f422 = routeFetch([
+    ['/api/env', { status: 422, body: { detail: [{ msg: 'key', input: 'sk-secret-echo' }] } }],
+  ]);
+  const e422 = await envRemoveKeyRest(gw, 'OPENAI_API_KEY', {}, { fetchImpl: f422 });
+  assert.equal(e422.error.code, 'bad_request');
+  assert.equal(e422.error.message, 'the Hermes backend rejected the request');
+  assert.equal(JSON.stringify(e422).includes('sk-secret-echo'), false);
+}
+
+// ── env hygiene (§2.3): a fixture secret rides ONLY request bodies — never a reply, URL or log ────
+{
+  const FIXTURE = 'sk-fixture-NEVERLOG-1234567890abcdef';
+  const gw = logsGateway({ tokenCached: 't', profile: 'edith' });
+  const bodies = [];
+  const urls = [];
+  const f = routeFetch([
+    ['/api/env', { status: 200, body: { ok: true, key: 'OPENAI_API_KEY', config_updates: [] } }],
+    ['/api/providers/validate', { status: 200, body: { ok: true, reachable: true, message: '' } }],
+  ]);
+  const logged = [];
+  const realLog = console.log;
+  const realWarn = console.warn;
+  const realError = console.error;
+  console.log = (...a) => logged.push(a.map(String).join(' '));
+  console.warn = (...a) => logged.push(a.map(String).join(' '));
+  console.error = (...a) => logged.push(a.map(String).join(' '));
+  let setR;
+  let valR;
+  try {
+    const wrapped = async (url, init) => {
+      urls.push(String(url));
+      if (init?.body != null) bodies.push(String(init.body));
+      return f(url, init);
+    };
+    setR = await envSetKeyRest(
+      gw,
+      'OPENAI_API_KEY',
+      FIXTURE,
+      { profile: 'edith' },
+      { fetchImpl: wrapped },
+    );
+    valR = await envValidateKeyRest(gw, 'OPENAI_API_KEY', FIXTURE, {}, { fetchImpl: wrapped });
+  } finally {
+    console.log = realLog;
+    console.warn = realWarn;
+    console.error = realError;
+  }
+  assert.equal(setR.ok, true);
+  assert.equal(valR.ok, true);
+  // (a) no returned result/error object contains the fixture as a substring.
+  const replies = JSON.stringify([setR, valR]);
+  assert.equal(replies.includes(FIXTURE), false, 'the fixture never rides a reply');
+  // (b) the fetch recorder sees it ONLY in the PUT/validate request bodies.
+  assert.equal(bodies.length, 2, 'both writes carried a body');
+  assert.equal(
+    bodies.some((b) => b.includes(FIXTURE)),
+    true,
+  );
+  assert.equal(
+    urls.some((u) => u.includes(FIXTURE)),
+    false,
+    'the fixture never rides a URL',
+  );
+  // (c) stubbed console output captured nothing containing it.
+  assert.equal(
+    logged.some((l) => l.includes(FIXTURE)),
+    false,
+    'the fixture never rides a log line',
+  );
 }
 
 console.log('hermes gateway tests: passed');

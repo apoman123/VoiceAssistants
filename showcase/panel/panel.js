@@ -2771,6 +2771,581 @@
       );
     return kids;
   };
+  // ------------------------------------------------------------ Provider keys: the gateway's env
+  // The Model page's live half, over the sidecar's hermes_gateway bridge (env.list / env.setKey /
+  // env.validateKey / env.removeKey). Every ask carries its echo key; the list, set and remove
+  // wait one 20 s tier, and the validate probe — the gateway dials the provider for real — gets
+  // 25 s before a typed env_timeout. There is no gateway event for key changes, so every
+  // successful write re-reads the list, and the re-read is the truth. Security: full values never
+  // exist outside the gateway process — the held list carries presence flags and the server's own
+  // «redacted:…» sentinel only, the Set input is never pre-filled, and a value that looks like a
+  // mask (or is empty) is refused locally with ZERO fetches. The submitted value rides its ask and
+  // nothing else: no rendered text ever carries it.
+  const ENV_ECHOES = new Set(['gwenv.list', 'gwenv.set', 'gwenv.validate', 'gwenv.del']);
+  const ENV_TIMEOUT_MS = 20_000;
+  // The validate probe dials the provider over the network (the sidecar waits up to 20 s for it),
+  // so it gets its own, longer give-up tier before a typed timeout.
+  const ENV_VALIDATE_TIMEOUT_MS = 25_000;
+  const envUI = {
+    list: null, // {vars, profile, provider?, fetched?, fetching?, error?, timer} — the held list + the pick
+    save: null, // {name, value, hint?, error?, fetching?, timer} — the open editor / its write in flight
+    del: null, // the var name waiting for its two-step remove confirm
+    remove: null, // {name, error?, fetching?, timer} — a remove in flight, or its failure
+    validate: null, // {name, result?, error?, fetching?, timer} — the one open check
+  };
+  let envDelTimer = 0;
+  /** True when `value` looks like a display mask, never a real secret — the panel's mirror of the
+   *  gateway's is_redacted_credential_preview. Write paths refuse these locally, ZERO fetches. */
+  const envIsMasked = (value) => {
+    const v = typeof value === 'string' ? value : String(value ?? '');
+    return v.startsWith('\u00abredacted') || v === '***' || /^.{4}\.\.\..{4}$/.test(v);
+  };
+  /** Sends one env ask through the gateway bridge, with a give-up timer on its slot. The typed
+   *  code says which tier lapsed: env_timeout for the 20 s reads and writes, env_validate_timeout
+   *  for the 25 s probe (the spec's two-tier pair). */
+  const envSend = (slot, method, params, echo, ms = ENV_TIMEOUT_MS, code = 'env_timeout') => {
+    clearTimeout(slot.timer);
+    slot.fetching = true;
+    slot.error = null;
+    slot.timer = setTimeout(() => {
+      slot.fetching = false;
+      slot.error = {
+        code,
+        message: `The gateway did not answer "${method}" within ${Math.round(ms / 1000)} s.`,
+      };
+      render();
+    }, ms);
+    send({ type: 'hermes_gateway', method, params, echo });
+  };
+  /** The key-list ask; `force` re-reads a held list (a write, a profile switch, Retry). */
+  const envAskList = (force = false) => {
+    const L = envUI.list ?? (envUI.list = { vars: [] });
+    if (L.fetching) return;
+    if (!force && (L.error || L.fetched)) return;
+    L.profile = hermesProfileName();
+    envSend(L, 'env.list', { profile: L.profile }, 'gwenv.list');
+  };
+  /** Re-read the held list after a write. A read already in flight predates the write, so it is
+   *  marked stale and the re-read goes out when that answer lands (the cron stale precedent) —
+   *  the write's truth is never overwritten by an older read. */
+  const envRefetch = () => {
+    const L = envUI.list;
+    if (L?.fetching) L.stale = true;
+    envAskList(true);
+  };
+  /** The Model page's env read that isn't held yet — called while the page draws. */
+  const ensureEnvKeys = () => {
+    const L = envUI.list;
+    if (!L) return envAskList();
+    if (L.profile !== hermesProfileName()) return envAskList(true); // the pick moved: re-read
+    if (!L.fetching && !L.error && (!L.fetched || L.stale)) envAskList();
+  };
+  /** True when this message belongs to the Model page: one of the env echoes. */
+  const envHandles = (m) =>
+    m.kind === 'agents' && m.view === 'gatewayRpc' && ENV_ECHOES.has(m.echo);
+  /** Folds one env answer into the Model page's state, then redraws. */
+  function envOnMessage(m) {
+    const err = m.error ?? null;
+    if (m.echo === 'gwenv.list') {
+      const L = envUI.list;
+      clearTimeout(L?.timer);
+      if (L) {
+        L.fetching = false;
+        if (err) L.error = err;
+        else {
+          L.vars = Array.isArray(m.result?.vars) ? m.result.vars : [];
+          L.fetched = true;
+          L.error = null;
+          // A write landed while this read was in flight: this answer predates it, so the
+          // re-read it triggered goes out now.
+          if (L.stale) {
+            L.stale = false;
+            envAskList(true);
+          }
+        }
+      }
+    } else if (m.echo === 'gwenv.set') {
+      const S = envUI.save;
+      clearTimeout(S?.timer);
+      if (S && S.fetching) {
+        S.fetching = false;
+        if (err)
+          S.error = err; // the write did not land: the editor keeps the typed text
+        else {
+          // The save is immediate on the gateway (no next-session wait), and no broadcast event
+          // exists for key changes, so the re-read after the write is the truth.
+          envUI.save = null;
+          note('Saved — the gateway uses the new key right away.');
+          envRefetch();
+        }
+      }
+    } else if (m.echo === 'gwenv.validate') {
+      const V = envUI.validate;
+      clearTimeout(V?.timer);
+      if (V && V.fetching) {
+        V.fetching = false;
+        // A probe that could not run (reachable:false) is a RESULT, not a transport error. The
+        // sidecar's contract is the flat probe; the spec's rest layer wraps it as data.probe —
+        // accept either so the card never dead-ends on a shape drift.
+        if (err) V.error = err;
+        else V.result = m.result?.probe ?? m.result ?? null;
+      }
+    } else if (m.echo === 'gwenv.del') {
+      const D = envUI.remove;
+      clearTimeout(D?.timer);
+      if (D && D.fetching) {
+        D.fetching = false;
+        const name = D.name;
+        if (err && (err.code === 'not_found' || err.code === 'rest_not_found')) {
+          envUI.remove = null; // a stale row: the re-read says what is left
+          envRefetch();
+        } else if (err) D.error = err;
+        else if (m.result?.found === false) {
+          envUI.remove = null; // nothing was there: the re-read is the truth, not an error
+          envRefetch();
+        } else {
+          envUI.remove = null;
+          // The row goes at once (the mcp precedent) — the re-read confirms it.
+          const L = envUI.list;
+          if (L && Array.isArray(L.vars)) L.vars = L.vars.filter((v) => v?.name !== name);
+          if (envUI.validate?.name === name) envUI.validate = null;
+          note('Provider key removed.');
+          envRefetch();
+        }
+      }
+    }
+    render();
+  }
+  /** True while one of the var's asks is in flight — its row's controls are held. */
+  const envBusy = (name) =>
+    (envUI.save?.fetching && envUI.save.name === name) ||
+    (envUI.validate?.fetching && envUI.validate.name === name) ||
+    (envUI.remove?.fetching && envUI.remove.name === name);
+  /** Opens (or closes) the inline editor for one var. The input starts EMPTY every time — a
+   *  masked preview is never pre-filled into it. */
+  const envSetToggle = (name) => {
+    name = String(name ?? '');
+    if (!name || envUI.save?.fetching) return; // the write in flight holds the section
+    if (envUI.save?.name === name) {
+      envUI.save = null;
+      return render();
+    }
+    envUI.save = { name, value: '', hint: null, error: null, timer: 0 };
+    render();
+  };
+  /** Saves one var's typed value. Empty or mask-shaped values are refused locally, ZERO sends. */
+  const envSaveAsk = (name) => {
+    name = String(name ?? '');
+    if (!name || envUI.save?.fetching || envUI.save?.name !== name) return; // one write at a time
+    const S = envUI.save;
+    const value = String(S.value ?? '');
+    if (!value.trim()) {
+      S.hint = 'A key value is required — paste the full key to save it.';
+      S.error = null;
+      return render();
+    }
+    if (envIsMasked(value)) {
+      S.hint = 'That is a masked preview — paste the full key to replace it.';
+      S.error = null;
+      return render();
+    }
+    S.hint = null;
+    envSend(S, 'env.setKey', { name, value, profile: hermesProfileName() }, 'gwenv.set');
+    render();
+  };
+  /** Checks one var: validates the draft in its open editor. No draft → the editor opens with a
+   *  hint; an empty or mask-shaped draft is refused locally. ZERO sends for either. */
+  const envCheckAsk = (name) => {
+    name = String(name ?? '');
+    if (!name || envUI.validate?.fetching || envUI.save?.fetching) return; // one action at a time
+    const draft = envUI.save?.name === name ? String(envUI.save.value ?? '') : '';
+    if (!draft.trim()) {
+      if (envUI.save?.name !== name)
+        envUI.save = { name, value: '', hint: null, error: null, timer: 0 };
+      envUI.save.hint = 'Paste the key first — Check verifies the key you type.';
+      return render();
+    }
+    if (envIsMasked(draft)) {
+      envUI.save.hint = 'That is a masked preview — paste the full key to check it.';
+      return render();
+    }
+    envUI.validate = { name, result: null, error: null, timer: 0 };
+    envSend(
+      envUI.validate,
+      'env.validateKey',
+      { name, value: draft, profile: hermesProfileName() },
+      'gwenv.validate',
+      ENV_VALIDATE_TIMEOUT_MS,
+      'env_validate_timeout',
+    );
+    render();
+  };
+  /** Removes one var — the second press of its armed Remove. */
+  const envRemoveAsk = (name) => {
+    name = String(name ?? '');
+    if (!name || envUI.remove?.fetching) return;
+    envUI.del = null;
+    clearTimeout(envDelTimer);
+    envUI.remove = { name, error: null, timer: 0 };
+    envSend(envUI.remove, 'env.removeKey', { name, profile: hermesProfileName() }, 'gwenv.del');
+    render();
+  };
+  /** A var's Remove button, armed in place: the first press turns it into Confirm? for 4 s. */
+  const envRemoveBtn = (v, busy) => {
+    const name = String(v?.name ?? '');
+    const on = envUI.del === name;
+    const b = el(
+      'button',
+      {
+        className: 'link danger arm',
+        type: 'button',
+        'data-k': `env-remove:${name}`,
+        'aria-pressed': String(on),
+        'aria-label': on ? `Confirm: remove ${name}` : `Remove ${name}`,
+        disabled: busy,
+      },
+      el('span', { className: 'no', textContent: 'Remove', 'aria-hidden': 'true' }),
+      el('span', { className: 'yes', textContent: 'Confirm?', 'aria-hidden': 'true' }),
+    );
+    b.addEventListener('click', () => {
+      if (envUI.del === name) return envRemoveAsk(name);
+      clearTimeout(envDelTimer);
+      envUI.del = name;
+      render();
+      envDelTimer = setTimeout(() => {
+        if (envUI.del === name) {
+          envUI.del = null;
+          render();
+        }
+      }, 4000);
+    });
+    return b;
+  };
+  /** The open editor under its row: the input (never pre-filled), the hygiene hint, the local
+   *  refusal, Save, and the typed error with its Retry. */
+  const envEditor = (v) => {
+    const name = String(v?.name ?? '');
+    const S = envUI.save;
+    if (!S || S.name !== name) return null;
+    const set = !!v?.is_set;
+    return el(
+      'div',
+      { className: 'env-editor' },
+      el(
+        'div',
+        { className: 'env-input-row' },
+        el(
+          'span',
+          { className: 'px field' },
+          el('input', {
+            type: v?.is_password ? 'password' : 'text',
+            className: 'env-input',
+            value: String(S.value ?? ''),
+            dir: 'auto',
+            placeholder: 'Paste the key',
+            'aria-label': `${set ? 'Replace' : 'Set'} the key for ${name}`,
+            'data-k': `env-input:${name}`,
+            autocomplete: 'off',
+            spellcheck: false,
+            disabled: S.fetching,
+            on: {
+              input: (e) => {
+                if (envUI.save === S) {
+                  envUI.save.value = String(e.target.value ?? '');
+                  envUI.save.hint = null;
+                }
+              },
+              keydown: (e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  envSaveAsk(name);
+                } else if (e.key === 'Escape') {
+                  e.stopPropagation();
+                  if (!envUI.save?.fetching) {
+                    envUI.save = null;
+                    render();
+                  }
+                }
+              },
+            },
+          }),
+        ),
+        btn(S.fetching ? 'Saving…' : 'Save', () => envSaveAsk(name), {
+          k: `env-save:${name}`,
+          disabled: S.fetching,
+        }),
+      ),
+      el('p', {
+        className: 'env-hint',
+        textContent:
+          'Paste hygiene: lookalike Unicode glyphs from PDFs are stripped automatically.',
+      }),
+      S.hint
+        ? el('p', { className: 'env-hint env-hint-bad', role: 'alert', textContent: S.hint })
+        : null,
+      S.error ? cronErrLine(S.error, () => envSaveAsk(name), 'env-save-retry') : null,
+    );
+  };
+  /** The one open check's card under its row: a spinner, the typed error with its Retry, or the
+   *  probe's verdict — accepted, refused (danger), unreachable or unprobed (warning tone). The
+   *  submitted value never appears in any of it. */
+  const envCheckCard = (name) => {
+    const V = envUI.validate;
+    if (!V || V.name !== name) return null;
+    if (V.fetching)
+      return el(
+        'div',
+        { className: 'env-check env-check-run', role: 'status' },
+        el('span', { className: 'env-spin', 'aria-hidden': 'true' }),
+        el('span', { textContent: 'Checking…' }),
+      );
+    if (V.error)
+      return el(
+        'div',
+        { className: 'env-check' },
+        cronErrLine(V.error, () => envCheckAsk(name), 'env-check-retry'),
+      );
+    const r = V.result;
+    if (!r) return null;
+    const models = (Array.isArray(r.models) ? r.models : [])
+      .map((x) => (typeof x === 'string' ? x : String(x?.id ?? '')))
+      .filter(Boolean);
+    const msg = String(r.message ?? '').trim();
+    let text, cls;
+    if (r.ok && r.reachable) {
+      text = models.length
+        ? `Reachable — ${models.length} model${models.length === 1 ? '' : 's'} advertised.`
+        : 'The provider accepted this key.';
+      cls = 'env-check-ok';
+    } else if (!r.ok && r.reachable) {
+      text = msg || 'The provider refused this key.';
+      cls = 'env-check-bad';
+    } else if (r.ok) {
+      text = msg || "Can't verify this provider here.";
+      cls = 'env-check-warn';
+    } else {
+      text = msg || "Couldn't reach the provider to verify — you can still save.";
+      cls = 'env-check-warn';
+    }
+    return el(
+      'div',
+      {
+        className: `env-check ${cls}`,
+        role: cls === 'env-check-bad' ? 'alert' : 'status',
+        dir: 'auto',
+      },
+      el('span', { textContent: text }),
+      models.length && r.ok && r.reachable
+        ? el('span', { className: 'env-models', dir: 'auto', textContent: models.join(', ') })
+        : null,
+    );
+  };
+  /** A remove's failure under its row: the typed message with the Retry that re-sends it. */
+  const envRemoveErr = (name) => {
+    const D = envUI.remove;
+    if (!D || D.name !== name || !D.error) return null;
+    return el(
+      'div',
+      { className: 'env-check' },
+      cronErrLine(D.error, () => envRemoveAsk(name), 'env-remove-retry'),
+    );
+  };
+  /** One key row: the presence light, the name, the server's masked preview, its words and its
+   *  controls — plus the open editor, the check card and a remove's failure under it. */
+  const envRow = (v) => {
+    const name = String(v?.name ?? '');
+    const set = !!v?.is_set;
+    const busy = envBusy(name);
+    const checking = envUI.validate?.fetching && envUI.validate.name === name;
+    const words = [
+      v?.category ? el('span', { dir: 'auto', textContent: String(v.category) }) : null,
+      v?.advanced ? el('span', { textContent: 'advanced' }) : null,
+      v?.provider_primary ? el('span', { className: 'env-badge', textContent: 'main' }) : null,
+      el('span', { textContent: set ? 'set' : 'not set' }),
+      v?.url ? el('span', { className: 'env-url', dir: 'auto', textContent: String(v.url) }) : null,
+    ].filter(Boolean);
+    return el(
+      'li',
+      { className: 'env-item' },
+      el(
+        'div',
+        { className: 'env-item-line' },
+        el('span', {
+          className: `led${set ? ' on' : ''}`,
+          role: 'img',
+          'aria-label': set ? 'Key set' : 'Key not set',
+        }),
+        el('span', { className: 'env-name', dir: 'auto', textContent: name, title: name }),
+        set && typeof v?.redacted_value === 'string' && v.redacted_value
+          ? el('span', {
+              className: 'env-preview',
+              dir: 'auto',
+              textContent: v.redacted_value,
+            })
+          : null,
+      ),
+      v?.description
+        ? el('p', { className: 'env-desc', dir: 'auto', textContent: String(v.description) })
+        : null,
+      el(
+        'div',
+        { className: 'env-meta' },
+        ...words.flatMap((w, i) =>
+          i
+            ? [el('span', { className: 'env-dot', textContent: '·', 'aria-hidden': 'true' }), w]
+            : [w],
+        ),
+      ),
+      el(
+        'div',
+        { className: 'env-acts' },
+        link(set ? 'Replace' : 'Set', () => envSetToggle(name), {
+          k: `env-set:${name}`,
+          disabled: busy,
+        }),
+        v?.custom
+          ? null
+          : link(checking ? 'Checking…' : 'Check', () => envCheckAsk(name), {
+              k: `env-check:${name}`,
+              disabled: busy,
+            }),
+        set ? envRemoveBtn(v, busy) : null,
+      ),
+      envEditor(v),
+      envCheckCard(name),
+      envRemoveErr(name),
+    );
+  };
+  /** Splits the held vars into provider groups: channel-managed rows never reach here (filtered
+   *  by the caller), a group's vars lead with the provider's primary credential, then by name. */
+  const envGroups = (vars) => {
+    const map = new Map();
+    for (const v of vars) {
+      const id = String(v?.provider ?? '').trim() || (v?.custom ? 'custom' : 'other');
+      if (!map.has(id))
+        map.set(id, {
+          id,
+          label:
+            String(v?.provider_label ?? '').trim() ||
+            (id === 'custom' ? 'Custom keys' : id === 'other' ? 'Other keys' : id),
+          vars: [],
+          set: 0,
+        });
+      const g = map.get(id);
+      g.vars.push(v);
+      if (v?.is_set) g.set += 1;
+    }
+    for (const g of map.values())
+      g.vars.sort(
+        (a, b) =>
+          (b?.provider_primary ? 1 : 0) - (a?.provider_primary ? 1 : 0) ||
+          String(a?.name ?? '').localeCompare(String(b?.name ?? '')),
+      );
+    return [...map.values()].sort((a, b) => a.label.localeCompare(b.label));
+  };
+  /** The Model page's Provider keys group: the gateway's env list through provider cards with
+   *  their row controls, the "add a key for…" pick, and the loading / empty / error states —
+   *  never a dead group. */
+  const envKeysGroup = () => {
+    const L = envUI.list;
+    const vars = (Array.isArray(L?.vars) ? L.vars : []).filter(
+      (v) => v && !v.channel_managed && typeof v.name === 'string' && v.name,
+    );
+    const groups = envGroups(vars);
+    const options = groups.filter((g) => g.id !== 'custom' && g.id !== 'other');
+    const picked = L?.provider ?? null;
+    const retryList = () => {
+      envAskList(true);
+      render();
+    };
+    const kids = [];
+    if (!L || (L.fetching && !vars.length))
+      kids.push(el('p', { className: 'empty', textContent: 'Reading provider keys…' }));
+    else if (L.error && !vars.length) kids.push(cronErrLine(L.error, retryList, 'env-list-retry'));
+    else {
+      if (L?.error && vars.length) kids.push(cronErrLine(L.error, retryList, 'env-list-retry'));
+      if (options.length)
+        kids.push(
+          el(
+            'div',
+            { className: 'setting' },
+            el('span', {}, 'Add a key for…'),
+            el(
+              'span',
+              { className: 'px field select' },
+              el(
+                'select',
+                {
+                  'data-k': 'env-provider-pick',
+                  'aria-label': 'Add a key for',
+                  on: {
+                    change: (e) => {
+                      if (envUI.list) {
+                        envUI.list.provider = String(e.target.value ?? '') || null;
+                        render();
+                      }
+                    },
+                  },
+                },
+                el('option', { value: '', textContent: 'Pick a provider', selected: !picked }),
+                ...options.map((g) =>
+                  el('option', {
+                    value: g.id,
+                    textContent: g.label,
+                    selected: picked === g.id,
+                  }),
+                ),
+              ),
+            ),
+          ),
+        );
+      const shown = groups.filter(
+        (g) => g.set > 0 || g.id === picked || (g.id === 'custom' && g.vars.length),
+      );
+      if (shown.length)
+        kids.push(
+          el(
+            'div',
+            { className: 'env-cards' },
+            ...shown.map((g) =>
+              el(
+                'div',
+                { className: 'env-card', 'data-k': `env-provider:${g.id}` },
+                el(
+                  'div',
+                  { className: 'env-card-head' },
+                  el('span', { className: 'env-card-label', textContent: g.label }),
+                  g.set
+                    ? el('span', { className: 'env-card-count', textContent: `${g.set} set` })
+                    : null,
+                ),
+                el('ul', { className: 'env-list' }, ...g.vars.map(envRow)),
+              ),
+            ),
+          ),
+        );
+      else
+        kids.push(
+          el(
+            'div',
+            {},
+            el('p', {
+              className: 'empty',
+              textContent: 'No provider keys configured for this profile.',
+            }),
+            options.length
+              ? el('p', { className: 'sub', textContent: 'Pick a provider above to add its key.' })
+              : null,
+          ),
+        );
+    }
+    return group(
+      'Provider keys',
+      "The API keys this profile's gateway uses per provider, stored in the profile's .env on the gateway computer. Values are never shown in full.",
+      L?.fetched && !L?.error ? vars.filter((v) => v.is_set).length || null : null,
+      ...kids,
+    );
+  };
   /** The What I remember tab: searchable, paged facts with Forget. */
   function factList() {
     const f = state.facts,
@@ -3136,12 +3711,14 @@
       hintEl,
     );
   }
-  /** The Model page: default model, hybrid, subagents, backups and accounts tabs. */
+  /** The Model page: the Hermes pick and the provider keys its gateway reads. */
   function modelPage() {
-    // The Model page is the Hermes pick and nothing else: which profile answers the chat and
-    // which model it runs on inside that profile. No tabs — this app is the Hermes agent's
-    // interface, so there is one agent to configure and its models come from the catalog.
-    return [hermesGroup()];
+    // The Model page is the Hermes pick and the keys behind it: which profile answers the chat,
+    // which model it runs on inside that profile, and the provider API keys that profile's
+    // gateway stores. No tabs — this app is the Hermes agent's interface, so there is one agent
+    // to configure, its models come from the catalog, and its keys live in the profile's .env.
+    ensureEnvKeys(); // read the provider keys only when the held list is not fresh for this profile
+    return [hermesGroup(), envKeysGroup()];
   }
   // The Hermes tab on the Model page: this app is the Hermes agent's interface — the profile it
   // answers as and the model it runs on, with the way back to the app's own models. Both lists
@@ -5023,6 +5600,8 @@
       mcpOnMessage(m); // the Connections tab's MCP traffic
     else if (skillsHandles(m))
       skillsOnMessage(m); // the Skills tab's gateway traffic
+    else if (envHandles(m))
+      envOnMessage(m); // the Model page's provider-key traffic — never the console's
     else if (m.kind === 'agents' || m.kind === 'hermes' || m.kind === 'lan')
       window.AgentsConsole?.onMessage(m);
     else if (m.kind === 'copied' && m.which === 'problem')
