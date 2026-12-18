@@ -151,7 +151,10 @@ try {
   const guard = fn.indexOf('gateway not connected');
   const logsAt = fn.indexOf("m.action === 'logs'");
   assert.ok(guard >= 0 && guard < logsAt, 'the not-connected envelope precedes the logs branch');
-  assert.match(fn, /error: \{ message: 'gateway not connected' \}/);
+  // Phase 2 §2.3: the envelope's message now carries the recorded failure's copy (a template
+  // literal), with the bare literal as the fallback — pin both halves, not the old exact shape.
+  assert.ok(fn.includes("'gateway not connected'"), 'the bare fallback copy survives');
+  assert.match(fn, /message: gatewayStatus\.error \? `gateway not connected: /);
   // The logs branch delegates to gatewayLogs and is answered before the WS-RPC proxy path.
   assert.match(
     fn,

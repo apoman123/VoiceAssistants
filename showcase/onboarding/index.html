@@ -104,52 +104,12 @@
           </ul>
         </section>
 
-        <section class="step" id="step-ai" data-name="Connect AI" aria-labelledby="h-2" hidden>
-          <h1 id="h-2">Give me a brain</h1>
-          <div
-            class="providers two"
-            id="ai-version"
-            role="radiogroup"
-            aria-label="Which version of Jarvis"
-          ></div>
-          <p class="lead" id="ai-lead">
-            Sign in with an AI account you have. Using GG Coder? You're already in.
-          </p>
-          <div class="providers" id="providers"></div>
-          <div class="providers keys" id="key-providers" hidden></div>
-          <form class="inline" id="code-form" hidden>
-            <label for="code-input" id="code-label">Paste the code from your browser</label>
-            <div class="field-row">
-              <span class="px field"
-                ><input id="code-input" autocomplete="off" spellcheck="false"
-              /></span>
-              <button class="px btn primary" type="submit">Submit</button>
-            </div>
-          </form>
-          <form class="inline" id="key-form" hidden>
-            <div class="label-row">
-              <label for="key-input" id="key-label">API key</label>
-              <button class="link" type="button" id="key-link" hidden>Get a key</button>
-            </div>
-            <div class="field-row">
-              <span class="px field"
-                ><input
-                  id="key-input"
-                  type="password"
-                  placeholder="Paste API key"
-                  autocomplete="off"
-                  spellcheck="false"
-                  maxlength="1000"
-              /></span>
-              <button class="px btn primary" type="submit" id="key-save">Save</button>
-            </div>
-          </form>
-          <button class="link" type="button" id="key-toggle">Use an API key instead</button>
-          <p class="error" id="login-error" role="alert" hidden></p>
-          <p class="note">
-            Your messages, and screenshots when you ask about the screen, go to the AI provider you
-            pick, under its privacy policy.
-          </p>
+        <section class="step" id="step-agent" data-name="Agent" aria-labelledby="h-agent" hidden>
+          <h1 id="h-agent">My agent</h1>
+          <p class="lead" id="agent-lead">I run on Hermes. Here is where it stands.</p>
+          <ul class="rows" id="agent-rows" aria-live="polite"></ul>
+          <p class="error" id="agent-error" role="alert" hidden></p>
+          <p class="note">Change the model any time on the Model page of the Jarvis panel.</p>
         </section>
 
         <section class="step" id="step-voice" data-name="Replies" aria-labelledby="h-voice" hidden>
@@ -507,6 +467,18 @@
           <button class="link" type="button" id="find-show" hidden>Always show my icon</button>
           <dl class="recap" id="recap"></dl>
         </section>
+
+        <!-- The sidekick can ask a question at any step (a key it wants, a list item to confirm): while
+             setup runs every ask is routed to this guide, so the answer box lives outside the steps. -->
+        <form class="inline" id="code-form" hidden>
+          <label for="code-input" id="code-label">Paste the code from your browser</label>
+          <div class="field-row">
+            <span class="px field"
+              ><input id="code-input" autocomplete="off" spellcheck="false"
+            /></span>
+            <button class="px btn primary" type="submit">Submit</button>
+          </div>
+        </form>
 
         <footer class="nav">
           <button class="btn text" type="button" id="back">Back</button>

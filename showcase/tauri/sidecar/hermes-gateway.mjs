@@ -8,7 +8,7 @@
 
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
-import { hermesBin, runHermes, exportSessionAnywhere } from './hermes.mjs';
+import { hermesBin, hermesPresence, runHermes, exportSessionAnywhere } from './hermes.mjs';
 
 const TOKEN_RE = /__HERMES_SESSION_TOKEN__\s*=\s*"([^"]+)"/;
 
@@ -60,12 +60,17 @@ export class HermesGateway extends EventEmitter {
     const res = await this.fetchImpl(this.baseUrl + '/');
     const html = await res.text();
     const m = html.match(TOKEN_RE);
-    if (!m)
-      throw new Error(
+    if (!m) {
+      // Typed: the sidecar maps this to "that port isn't a Hermes server" copy without matching strings.
+      const err = new Error(
         'dashboard HTML has no __HERMES_SESSION_TOKEN__ (is `hermes serve` running on ' +
           this.baseUrl +
           '?)',
       );
+      err.code = 'token_missing';
+      err.baseUrl = this.baseUrl;
+      throw err;
+    }
     return m[1];
   }
 
@@ -92,10 +97,13 @@ export class HermesGateway extends EventEmitter {
     ws.onmessage = (e) => this._onMessage(e.data);
     ws.onerror = (e) => this.log('gateway_ws_error', { message: e?.message || String(e) });
     ws.onclose = (e) => this._onClose(e);
-    const timer = setTimeout(
-      () => this._readyReject?.(new Error('gateway.ready timed out')),
-      readyTimeout,
-    );
+    const timer = setTimeout(() => {
+      // Typed: the sidecar maps this to "the gateway didn't finish connecting" copy.
+      const err = new Error('gateway.ready timed out');
+      err.code = 'ready_timeout';
+      err.baseUrl = this.baseUrl;
+      this._readyReject?.(err);
+    }, readyTimeout);
     timer.unref?.();
     try {
       return await this.readyPromise;
@@ -238,15 +246,19 @@ export function parseServeStatus(stdout) {
  * Args:
  *   env — environment for the port + hermes binary resolution.
  *   log — (kind, data) logger.
- *   spawnImpl / fetchImpl / runImpl — injectable for tests; runImpl runs the hermes CLI.
+ *   spawnImpl / fetchImpl / runImpl / presenceImpl — injectable for tests; runImpl runs the
+ *     hermes CLI, presenceImpl is the pre-spawn presence probe (default: hermesPresence).
  *   port — port to spawn on when starting a server (default hermesServePort(env)).
  *   timeoutMs / pollMs — readiness budget for the spawn path.
  *
  * Returns:
  *   The base URL of a live server.
  *
- * Raises:
- *   Error — when no server could be attached to or started within timeoutMs.
+ * Raises (all tagged with `code`, so the caller maps copy without string-matching):
+ *   hermes_missing — the presence probe says the CLI is absent: nothing is spawned and no
+ *     readiness poll runs (a machine without Hermes can never serve, so the 90 s spawn loop
+ *     would be pointless).
+ *   serve_not_ready — nothing answered /api/status within timeoutMs; carries port + timeoutMs.
  */
 export async function ensureHermesServer({
   env = process.env,
@@ -254,10 +266,23 @@ export async function ensureHermesServer({
   spawnImpl = spawn,
   fetchImpl = fetch,
   runImpl = runHermes,
+  // The default presence probe routes through runImpl, so a test that injects a fake CLI never
+  // touches the real binary (hermesPresence takes the runner as `run`).
+  presenceImpl = async ({ env: probeEnv }) => hermesPresence({ env: probeEnv, run: runImpl }),
   port = hermesServePort(env),
   timeoutMs = 90_000,
   pollMs = 500,
 } = {}) {
+  // 0. Presence pre-check: no binary, no server, ever — fail fast instead of spawning into a
+  //    90 s poll that can only end in serve_not_ready.
+  const presence = await presenceImpl({ env }).catch(() => null);
+  if (presence && presence.found === false) {
+    const err = new Error(
+      'hermes is not installed on this computer; install it from hermes-agent.nousresearch.com/docs',
+    );
+    err.code = 'hermes_missing';
+    throw err;
+  }
   // 1. Attach to the machine-level server already running, on whatever port it owns.
   try {
     const discovered = parseServeStatus(await runImpl(['serve', '--status'], { env }));
@@ -271,6 +296,7 @@ export async function ensureHermesServer({
 
   // 2. Nothing is running: start the machine-level server on the preferred port.
   const base = hermesServeUrl(port);
+  let spawnError = null;
   if (!serverProc) {
     const exe = hermesBin(env);
     const child = spawnImpl(
@@ -279,20 +305,35 @@ export async function ensureHermesServer({
       { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...env } },
     );
     serverProc = child;
-    child.on('error', (e) => log('hermes_serve_error', { message: e && e.message }));
+    // A spawn error (ENOENT: the binary vanished between probe and spawn) cuts the poll short —
+    // the same verdict as the presence pre-check, typed hermes_missing.
+    child.on('error', (e) => {
+      spawnError = e;
+      log('hermes_serve_error', { message: e && e.message });
+    });
     log('hermes_serve_spawn', { port, exe });
   } else {
     log('hermes_serve_awaiting', { port });
   }
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    if (spawnError) {
+      const err = new Error(`hermes serve could not start: ${spawnError.message}`);
+      err.code = 'hermes_missing';
+      throw err;
+    }
     if (await serveAlive(base, fetchImpl)) {
       log('hermes_serve_ready', { port });
       return base;
     }
     await sleep(pollMs);
   }
-  throw new Error(`hermes serve did not become ready on ${base} within ${timeoutMs}ms`);
+  // Typed: the caller names the port and the budget in its copy without parsing the message.
+  const err = new Error(`hermes serve did not become ready on ${base} within ${timeoutMs}ms`);
+  err.code = 'serve_not_ready';
+  err.port = port;
+  err.timeoutMs = timeoutMs;
+  throw err;
 }
 
 /** Stops the dedicated serve we spawned (a no-op when we did not spawn one). */

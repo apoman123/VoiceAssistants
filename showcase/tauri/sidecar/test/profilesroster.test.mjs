@@ -490,7 +490,10 @@ try {
   const fn = flat(src.slice(start, src.indexOf('ensureHermesServer({ log:', start)));
   const guard = fn.indexOf('gateway not connected');
   assert.ok(guard >= 0);
-  assert.match(fn, /error: \{ message: 'gateway not connected' \}/);
+  // Phase 2 §2.3: the envelope's message now carries the recorded failure's copy (a template
+  // literal), with the bare literal as the fallback — pin both halves, not the old exact shape.
+  assert.ok(fn.includes("'gateway not connected'"), 'the bare fallback copy survives');
+  assert.match(fn, /message: gatewayStatus\.error \? `gateway not connected: /);
   for (const [method, helper] of [
     ['profiles.list', 'profilesListRest'],
     ['profiles.getSoul', 'profileGetSoulRest'],

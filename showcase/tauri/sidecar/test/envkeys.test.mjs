@@ -525,7 +525,10 @@ try {
   // The shared not-connected envelope comes first and keeps its exact shape.
   const guard = fn.indexOf('gateway not connected');
   assert.ok(guard >= 0);
-  assert.match(fn, /error: \{ message: 'gateway not connected' \}/);
+  // Phase 2 §2.3: the envelope's message now carries the recorded failure's copy (a template
+  // literal), with the bare literal as the fallback — pin both halves, not the old exact shape.
+  assert.ok(fn.includes("'gateway not connected'"), 'the bare fallback copy survives');
+  assert.match(fn, /message: gatewayStatus\.error \? `gateway not connected: /);
   // Every env branch exists, delegates to its helper, and answers via gatewayRpcReply.
   for (const [method, helper] of [
     ['env.list', 'envListRest'],

@@ -120,7 +120,12 @@ assert.equal(hermesServeUrl(9121), 'http://127.0.0.1:9121');
   });
   assert.equal(await gw.fetchToken(), 'tok123'); // trailing slash on baseUrl is trimmed
   const gwNo = new HermesGateway({ fetchImpl: fetchHtml('<html>nothing here</html>') });
-  await assert.rejects(gwNo.fetchToken(), /no __HERMES_SESSION_TOKEN__/);
+  await assert.rejects(gwNo.fetchToken(), (e) => {
+    assert.match(e.message, /no __HERMES_SESSION_TOKEN__/);
+    assert.equal(e.code, 'token_missing', 'typed: the sidecar maps this without string-matching');
+    assert.equal(e.baseUrl, 'http://127.0.0.1:9120', 'the offending origin rides on the error');
+    return true;
+  });
 }
 
 // ── connect: URL, gateway.ready, events, server requests, send/respond, errors, close ────────
@@ -258,7 +263,10 @@ assert.equal(hermesServeUrl(9121), 'http://127.0.0.1:9121');
   stopHermesServer();
   let spawned = false;
   const base = await ensureHermesServer({
-    runImpl: async () => {
+    runImpl: async (args) => {
+      // The presence pre-check runs `--version` first (default presenceImpl wraps hermesPresence
+      // on this runImpl): it passes, so the probe below is the only thing that fails.
+      if (args[0] === '--version') return 'Hermes Agent v0.23.0';
       throw new Error('status unavailable');
     },
     fetchImpl: async () => ({ ok: true }),
@@ -272,6 +280,142 @@ assert.equal(hermesServeUrl(9121), 'http://127.0.0.1:9121');
   assert.equal(base, 'http://127.0.0.1:9121');
   assert.equal(spawned, true);
   stopHermesServer();
+}
+
+// ── ensureHermesServer: the presence pre-check fails fast with hermes_missing ────────────────
+// No binary: nothing is spawned, nothing is polled, and the 90 s budget never runs (G3).
+{
+  stopHermesServer();
+  let spawned = 0,
+    fetched = 0,
+    ran = 0;
+  const t0 = Date.now();
+  const err = await ensureHermesServer({
+    presenceImpl: async () => ({ found: false, version: null }),
+    runImpl: async () => {
+      ran += 1;
+      return '0 hermes dashboard/serve process(es) running';
+    },
+    fetchImpl: async () => {
+      fetched += 1;
+      return { ok: false };
+    },
+    spawnImpl: () => {
+      spawned += 1;
+      return { on: () => {}, kill: () => {} };
+    },
+    port: 9121,
+    timeoutMs: 100,
+    pollMs: 5,
+  }).then(
+    () => null,
+    (e) => e,
+  );
+  assert.equal(err?.code, 'hermes_missing');
+  assert.equal(spawned, 0, 'nothing is spawned when the presence probe says absent');
+  assert.equal(fetched, 0, 'no readiness poll runs when the presence probe says absent');
+  assert.equal(ran, 0, 'not even the discovery call runs: the pre-check comes first');
+  assert.ok(Date.now() - t0 < 5000, 'fails fast, not after the poll budget');
+}
+
+// The default presenceImpl wraps hermesPresence on runImpl: a CLI that fails `--version`
+// (ENOENT) is the same verdict — fail fast, no spawn.
+{
+  stopHermesServer();
+  let spawned = 0;
+  const err = await ensureHermesServer({
+    runImpl: async (args) => {
+      if (args[0] === '--version')
+        throw Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' });
+      return '0 hermes dashboard/serve process(es) running';
+    },
+    fetchImpl: async () => ({ ok: false }),
+    spawnImpl: () => {
+      spawned += 1;
+      return { on: () => {}, kill: () => {} };
+    },
+    port: 9121,
+    timeoutMs: 100,
+    pollMs: 5,
+  }).then(
+    () => null,
+    (e) => e,
+  );
+  assert.equal(err?.code, 'hermes_missing');
+  assert.equal(spawned, 0);
+}
+
+// ── ensureHermesServer: the poll timeout is typed serve_not_ready with {port, timeoutMs} ─────
+{
+  stopHermesServer();
+  const err = await ensureHermesServer({
+    runImpl: async (args) =>
+      args[0] === '--version'
+        ? 'Hermes Agent v0.23.0'
+        : '0 hermes dashboard/serve process(es) running',
+    fetchImpl: async () => ({ ok: false }), // nothing ever answers /api/status
+    spawnImpl: () => ({ on: () => {}, kill: () => {} }),
+    port: 9121,
+    timeoutMs: 30,
+    pollMs: 5,
+  }).then(
+    () => null,
+    (e) => e,
+  );
+  assert.equal(err?.code, 'serve_not_ready');
+  assert.equal(err.port, 9121, 'the port rides on the error for the copy');
+  assert.equal(err.timeoutMs, 30, 'and the budget that ran out');
+  stopHermesServer();
+}
+
+// ── ensureHermesServer: a spawn error (ENOENT) cuts the poll short, typed hermes_missing ─────
+{
+  stopHermesServer();
+  const t0 = Date.now();
+  const err = await ensureHermesServer({
+    runImpl: async (args) =>
+      args[0] === '--version'
+        ? 'Hermes Agent v0.23.0'
+        : '0 hermes dashboard/serve process(es) running',
+    fetchImpl: async () => ({ ok: false }),
+    spawnImpl: () => ({
+      on: (ev, fn) => {
+        if (ev === 'error')
+          queueMicrotask(() => fn(Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' })));
+      },
+      kill: () => {},
+    }),
+    port: 9121,
+    timeoutMs: 60_000, // the poll budget stays huge: the spawn error must cut it short
+    pollMs: 5,
+  }).then(
+    () => null,
+    (e) => e,
+  );
+  assert.equal(err?.code, 'hermes_missing');
+  assert.ok(Date.now() - t0 < 5000, 'the spawn error ends the poll, not the budget');
+  stopHermesServer();
+}
+
+// ── connect(): the ready timeout is typed ready_timeout with baseUrl ─────────────────────────
+{
+  // The ready timer is unref'd (production: it must never hold the app open), so the test holds
+  // the loop open for it explicitly.
+  const keepAlive = setInterval(() => {}, 5);
+  const gw = new HermesGateway({
+    baseUrl: 'http://127.0.0.1:9120',
+    WebSocketImpl: FakeWebSocket,
+    fetchImpl: fetchHtml(htmlWithToken('tok789')),
+  });
+  const connectP = gw.connect({ readyTimeout: 20 }); // the fake never delivers gateway.ready
+  await assert.rejects(connectP, (e) => {
+    assert.equal(e.message, 'gateway.ready timed out');
+    assert.equal(e.code, 'ready_timeout');
+    assert.equal(e.baseUrl, 'http://127.0.0.1:9120');
+    return true;
+  });
+  clearInterval(keepAlive);
+  FakeWebSocket.last?.close(); // settle the fake socket
 }
 
 // ── gatewayChatTurn ──────────────────────────────────────────────────────────────────────────

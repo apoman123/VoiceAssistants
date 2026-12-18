@@ -1,4 +1,5 @@
-// Setup guide: Welcome → Permissions → Connect AI → Replies → What I can do → Shortcuts → About you → Find me.
+// Setup guide: Welcome → Permissions → Not a chatbot → Agent → Replies → What I can do → Shortcuts →
+// About you → Second brain → Find me.
 // The Sidekick lives on the left: it drops in on each step, points at what needs doing, cheers when
 // something gets done and listens when you test your voice. Talks to the app through Tauri commands;
 // opened in a plain browser it runs a simulated preview instead.
@@ -811,271 +812,111 @@
     moveTo(HOME.x, r.top + r.height / 2 + 6);
   }
 
-  // ---------------------------------------------------------------- step 2: connect AI
-  // First the version: Classic (type or talk, any brain) or Live (a Gemini Live call, so it needs a Gemini key). The pick
-  // is saved as the voice mode (ob_voicemode). Live shows the Gemini key field straight away. Classic shows the sign-in
-  // cards: Claude, ChatGPT, and Gemini, which has no sign-in, so its card opens the Gemini key field.
-  // Sign-in cards, or (Use an API key instead) a card per key provider with a field for its key. A sign-in can
-  // always be cancelled (click its card again) or swapped for another (click that one), and gives up after
-  // 3 minutes, so a browser tab closed halfway never leaves it stuck on "Waiting".
-  const LOGIN_MS = 3 * 60_000;
-  const ai = {
-    busy: null,
-    loginId: null,
-    status: '',
-    timer: null,
-    mode: 'signin',
-    key: null,
-    keyBusy: null,
-    version: null, // 'classic' | 'live' once picked here; until then the saved voice mode
-    /** The voice mode picked here, else the saved one. */
-    ver: () => ai.version ?? (state?.voiceMode === 'live' ? 'live' : 'classic'),
-    // Live speaks with the Gemini key: its own voice key or the AI's Gemini key, either counts.
-    /** True when a Gemini key is connected, its own or the AI key. */
-    geminiOn: () =>
-      !!state?.geminiKey || !!(state?.apikey ?? []).find((p) => p.id === 'gemini')?.connected,
-    /** True when the step is satisfied: connected, or a Gemini key for Live. */
-    ready: () => (ai.ver() === 'live' ? ai.geminiOn() : !!state?.connected),
-    /** Draws the version picks, sign-in cards, key providers and the key field. */
+  // ---------------------------------------------------------------- step 2: the Agent (Hermes)
+  // The app runs on Hermes alone: the sidecar finds it and wires the gateway by itself, so this step only
+  // reports — the version found and the gateway light — or, when Hermes is missing, says how to get it,
+  // with a Retry that re-probes (ob_hello) and re-renders on the fresh state. A gateway error the copy does
+  // not cover shows in the sidecar's own words, verbatim. No sign-in cards, no key fields: there is nothing
+  // to connect here any more.
+  // The install copy, worded for this step (the registry hint says it shorter).
+  const AGENT_INSTALL =
+    'Hermes is not installed on this computer. Install it from hermes-agent.nousresearch.com/docs, then refresh.';
+  const agent = {
+    /** True when the step is satisfied: Hermes found and its gateway connected. */
+    ready: () => !!state?.hermes?.found && !!state?.hermes?.gateway?.connected,
+    /** Re-probes: ob_hello makes the sidecar look again and push a fresh state, which re-renders this step. */
+    retry() {
+      send({ type: 'ob_hello' });
+      quip('Looking again…');
+    },
+    /** Draws the version row, the gateway row and any failure, with a Retry when there is one to offer. */
     render() {
-      const live = ai.ver() === 'live';
-      if (live) ai.key = 'gemini';
-      const kept = $('ai-version').contains(document.activeElement); // a re-render keeps keyboard focus on the pick
-      $('ai-version').replaceChildren(
-        ...[
-          ['classic', 'Classic', 'Type or talk, any AI you have'],
-          ['live', 'Live', 'Talk out loud in real time, uses Gemini'],
-        ].map(([id, name, sub]) => {
-          const checked = ai.ver() === id;
-          const b = el(
-            'button',
-            { className: 'px prov', type: 'button', role: 'radio', tabIndex: checked ? 0 : -1 },
-            el('span', { textContent: name }),
-            led(checked ? 'on' : ''),
-            el('small', { textContent: sub }),
-          );
-          b.setAttribute('aria-checked', String(checked));
-          b.onclick = () => ai.pickVersion(id);
-          return b;
-        }),
-      );
-      if (kept) $('ai-version').querySelector('[aria-checked="true"]')?.focus();
-      $('ai-lead').textContent = live
-        ? ai.geminiOn()
-          ? "Live talks through Gemini. Your Gemini key is connected, you're set."
-          : 'Live talks through Gemini. Paste a Gemini API key, it is free to get.'
-        : ai.mode === 'key'
-          ? 'Pick where your key is from, then paste it.'
-          : "Sign in with an AI account you have. Using GG Coder? You're already in.";
-      $('providers').hidden = live || ai.mode !== 'signin';
-      $('key-providers').hidden = live || ai.mode !== 'key';
-      $('key-toggle').hidden = live;
-      $('key-toggle').textContent =
-        ai.mode === 'key' ? 'Sign in instead' : 'Use an API key instead';
-      const gem = (state?.apikey ?? []).find((p) => p.id === 'gemini');
-      $('providers').replaceChildren(
-        ...(state?.oauth ?? []).map((p) => {
-          const busy = ai.busy === p.id;
-          const b = el(
-            'button',
-            {
-              className: `px prov${p.connected ? ' on' : ''}${busy ? ' busy' : ''}`,
-              type: 'button',
-            },
-            el('span', { textContent: p.name }),
-            led(p.connected ? 'on' : busy ? 'busy' : ''),
-            el('small', {
-              textContent: busy ? ai.waitText() : p.connected ? 'Connected' : p.company,
+      const h = state?.hermes,
+        gw = h?.gateway,
+        err = gw?.error ?? null,
+        connected = !!gw?.connected,
+        // Missing covers both shapes: the CLI was not found, or the gateway said hermes_missing.
+        missing = !h?.found || err?.code === 'hermes_missing',
+        retry = () =>
+          el('button', {
+            className: 'px btn primary',
+            type: 'button',
+            textContent: 'Retry',
+            onclick: () => agent.retry(),
+          });
+      $('agent-lead').textContent = missing
+        ? AGENT_INSTALL
+        : connected
+          ? `Hermes${h.version ? ` ${h.version}` : ''} is installed and its gateway is connected — that's me.`
+          : err
+            ? 'Hermes is installed, but its gateway did not come up.'
+            : 'Hermes is installed. Connecting to its gateway…';
+      $('agent-rows').replaceChildren(
+        el(
+          'li',
+          { className: 'px row' },
+          el(
+            'div',
+            {},
+            el('h2', { textContent: 'Hermes' }),
+            el('p', {
+              textContent: missing
+                ? 'Not found on this computer'
+                : h.version
+                  ? `Version ${h.version}`
+                  : 'Installed on this computer',
+              className: missing ? 'bad' : '',
             }),
-          );
-          if (busy) b.setAttribute('aria-label', `${p.name}: ${ai.waitText()}. Click to cancel.`);
-          b.onclick = () => (busy ? ai.cancel() : ai.login(p));
-          return b;
-        }),
-        ...(gem ? [ai.geminiCard(gem)] : []),
+          ),
+          missing ? retry() : okMark('Found'),
+        ),
+        el(
+          'li',
+          { className: 'px row' },
+          el(
+            'div',
+            {},
+            el('h2', { textContent: 'Gateway' }),
+            el('p', {
+              textContent: connected
+                ? 'It carries my replies.'
+                : missing
+                  ? 'Not running yet.'
+                  : err
+                    ? 'Did not come up.'
+                    : 'Connecting…',
+              className: err && !connected && !missing ? 'bad' : '',
+            }),
+          ),
+          connected
+            ? okMark('Connected')
+            : missing
+              ? el('span', { className: 'waiting', textContent: 'Waiting' })
+              : err
+                ? retry()
+                : el('span', { className: 'status' }, led('busy'), 'Connecting'),
+        ),
       );
-      $('key-providers').replaceChildren(
-        ...(state?.apikey ?? []).map((p) => {
-          const busy = ai.keyBusy === p.id;
-          // One line each, so fourteen fit with the key field under them: the light says Connected (and the field's label).
-          const b = el(
-            'button',
-            {
-              className: `px prov${p.connected ? ' on' : ''}${busy ? ' busy' : ''}`,
-              type: 'button',
-              title: p.connected ? `${p.name}: connected` : '',
-            },
-            el('span', { textContent: p.name }),
-            led(p.connected ? 'on' : busy ? 'busy' : ''),
-          );
-          b.setAttribute(
-            'aria-label',
-            `${p.name}${busy ? ', checking the key' : p.connected ? ', connected' : ''}`,
-          );
-          b.setAttribute('aria-pressed', String(ai.key === p.id));
-          b.onclick = () => ai.pickKey(p);
-          return b;
-        }),
-      );
-      const k = (state?.apikey ?? []).find((p) => p.id === ai.key);
-      // The key field: Live's Gemini key, the Gemini card's, or the one picked under Use an API key instead.
-      $('key-form').hidden = !k || !(live || ai.mode === 'key' || ai.key === 'gemini');
-      if (k) {
-        const on = k.connected || (k.id === 'gemini' && ai.geminiOn());
-        $('key-label').textContent = on
-          ? `${k.name} is connected. Paste a new key to replace it`
-          : `Paste your ${k.name} API key`;
-        $('key-link').hidden = !k.link;
-        $('key-link').textContent = k.id === 'gemini' ? 'Get a free key' : 'Get a key';
-        $('key-link').setAttribute(
-          'aria-label',
-          `Get a ${k.id === 'gemini' ? 'free ' : ''}${k.name} API key (opens your browser)`,
-        );
-        $('key-save').disabled = !!ai.keyBusy;
-      }
+      // A gateway error the install copy does not cover: the sidecar's own words, verbatim — never parsed.
+      if (err && !missing)
+        showError('agent-error', String(err.message ?? 'The gateway did not come up.'));
+      else $('agent-error').hidden = true;
       nav();
     },
-    // Gemini on the sign-in row: no sign-in, so it opens (or closes) the Gemini key field.
-    /** The Gemini card on the sign-in row: it opens (or closes) the key field. */
-    geminiCard(g) {
-      const busy = ai.keyBusy === 'gemini',
-        on = g.connected || ai.geminiOn(),
-        open = ai.key === 'gemini';
-      const b = el(
-        'button',
-        { className: `px prov${on ? ' on' : ''}${busy ? ' busy' : ''}`, type: 'button' },
-        el('span', { textContent: 'Gemini' }),
-        led(on ? 'on' : busy ? 'busy' : ''),
-        el('small', { textContent: busy ? 'Checking the key…' : on ? 'Connected' : 'Google' }),
-      );
-      b.setAttribute(
-        'aria-label',
-        `Gemini, Google${busy ? ', checking the key' : on ? ', connected' : ''}. Opens the key field`,
-      );
-      b.setAttribute('aria-controls', 'key-form');
-      b.setAttribute('aria-expanded', String(open));
-      b.onclick = () => {
-        if (ai.busy) ai.stop();
-        ai.key = open ? null : 'gemini';
-        $('login-error').hidden = true;
-        ai.render();
-        if (!open) $('key-input').focus();
-      };
-      return b;
-    },
-    /** Picks Classic or Live, saving it as the voice mode. */
-    pickVersion(id) {
-      if (ai.version === id) return;
-      ai.version = id;
-      ai.mode = 'signin';
-      ai.key = id === 'live' ? 'gemini' : null;
-      $('login-error').hidden = true;
-      send({ type: 'ob_voicemode', mode: id });
-      quip(id === 'live' ? 'Ooh, real-time talk!' : 'Classic it is', 2.4);
-      ai.render();
-    },
-    // What the waiting card says: Claude's download progress, else how to get out of it.
-    /** What the waiting card says: the download progress, else how to cancel. */
-    waitText() {
-      const st = ai.status,
-        pct = /(\d+)%/.exec(st)?.[1],
-        mb = /(\d+) MB/.exec(st)?.[1];
-      if (/^Downloading/.test(st))
-        return pct ? `Downloading ${pct}%` : mb ? `Downloading ${mb} MB` : 'Downloading…';
-      if (/^Checking/.test(st)) return 'Checking download…';
-      if (/^Unpacking/.test(st)) return 'Unpacking…';
-      return 'Waiting… click to cancel';
-    },
-    /** Starts a sign-in for the provider and arms the timeout. */
-    login(p) {
-      if (ai.busy) ai.stop();
-      if (ai.key === 'gemini' && ai.mode === 'signin') ai.key = null; // the Gemini field closes for a sign-in
-      ai.busy = p.id;
-      ai.status = '';
-      ai.loginId = `g${Date.now().toString(36)}`;
-      $('login-error').hidden = true;
-      ai.render();
-      poseFn = POSE.think();
-      quip(p.id === 'anthropic' ? 'Claude takes a minute' : "Sign in there. I'll wait!", 3.2);
-      send({ type: 'ob_login', provider: p.id, id: ai.loginId });
-      ai.arm();
-    },
-    // The 3 minutes restart whenever there's progress (Claude's one-time download can take a while).
-    /** Restarts the 3-minute give-up timer. */
-    arm() {
-      clearTimeout(ai.timer);
-      ai.timer = setTimeout(() => ai.cancel('Took too long. Try again?'), LOGIN_MS);
-    },
-    /** Cancels the sign-in and clears its state. */
-    stop() {
-      clearTimeout(ai.timer);
-      if (ai.loginId) send({ type: 'ob_login_cancel', id: ai.loginId });
-      ai.busy = null;
-      ai.loginId = null;
-      ai.status = '';
-      poseFn = null;
-      askId = null;
-      $('code-form').hidden = true;
-    },
-    /** Stops the sign-in, showing why when there is one. */
-    cancel(why) {
-      if (!ai.busy) return;
-      ai.stop();
-      if (why) {
-        showError('login-error', why);
-        quip('Hmm. Try again?');
-      } else quip('Okay, stopped.');
-      ai.render();
-    },
-    /** Picks a key provider and focuses its field. */
-    pickKey(p) {
-      ai.key = p.id;
-      $('login-error').hidden = true;
-      ai.render();
-      $('key-input').focus();
-    },
-    /** Handles a sign-in or key-save message from this guide's attempt. */
-    onLogin(msg) {
-      // A key save has no id; a sign-in's messages carry the one this guide gave it. Older attempts are ignored.
-      if (msg.id == null ? ai.keyBusy !== msg.provider : msg.id !== ai.loginId) return;
-      if (msg.phase === 'browser') return;
-      if (msg.phase === 'status') {
-        ai.status = String(msg.text ?? '');
-        ai.arm();
-        ai.render();
-        return;
-      }
-      clearTimeout(ai.timer);
-      ai.busy = null;
-      ai.loginId = null;
-      ai.status = '';
-      ai.keyBusy = null;
-      poseFn = null;
-      if (msg.phase === 'done') {
-        act('hype');
-        quip('Ooh, a brain!');
-        $('code-form').hidden = true;
-      } else {
-        showError('login-error', msg.error || "That didn't work. Try again.", msg.copy);
-        quip('Hmm. Try again?');
-      }
-      ai.render();
-    },
-    /** Renders the step and points at the version picks. */
+    /** Renders the step and points at the rows; cheers when the brain is already wired. */
     enter() {
-      ai.render();
+      agent.render();
       setTimeout(
-        () => at('ai') && quip(ai.ready() ? 'Already connected!' : 'Classic or Live?'),
+        () => at('agent') && quip(agent.ready() ? 'Ooh, a brain!' : "Let's have a look."),
         700,
       );
-      if (ai.ready()) setTimeout(() => at('ai') && act('hype'), 900);
+      if (agent.ready()) setTimeout(() => at('agent') && act('hype'), 900);
       else poseFn = POSE.point(1.7, 0.05);
-      aim($('ai-version'));
+      aim($('agent-rows'));
     },
-    // A sign-in carries on after leaving the step; it's only cancelled by the card or the timeout.
-    /** Clears the pose; a sign-in carries on after leaving. */
+    /** Clears the pose. */
     leave() {
-      if (!ai.busy) poseFn = null;
+      poseFn = null;
     },
   };
   let askId = null;
@@ -1100,31 +941,6 @@
       if (on) quip(line);
     });
   }
-  $('key-toggle').addEventListener('click', () => {
-    ai.mode = ai.mode === 'key' ? 'signin' : 'key';
-    $('login-error').hidden = true;
-    ai.render();
-    $(ai.mode === 'key' ? 'key-providers' : 'providers')
-      .querySelector('button')
-      ?.focus();
-  });
-  $('key-link').addEventListener('click', () => {
-    const k = (state?.apikey ?? []).find((p) => p.id === ai.key);
-    if (k?.link) {
-      send({ type: 'open_link', url: k.link });
-      quip('Copy it, then paste here');
-    }
-  });
-  $('key-form').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const key = $('key-input').value.trim();
-    if (!key || !ai.key) return $('key-input').focus();
-    ai.keyBusy = ai.key;
-    ai.render();
-    poseFn = POSE.think();
-    send({ type: 'ob_apikey', provider: ai.key, key });
-    $('key-input').value = '';
-  });
 
   // ---------------------------------------------------------------- step 3: how replies come
   // Text only, or Voice + text (spoken with Fish Audio, Gemini or VoiceStudio). Fish Audio and Gemini need the user's
@@ -1816,7 +1632,7 @@
     },
   };
 
-  for (const id of ['chords', 'write-chords', 'looks', 'sizes', 'ai-version'])
+  for (const id of ['chords', 'write-chords', 'looks', 'sizes'])
     $(id).addEventListener('keydown', (e) => {
       if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
       e.preventDefault();
@@ -2392,7 +2208,7 @@
         skipped: ['Maybe later', 'No problem. Get to Know Me is in the Jarvis panel any time.'],
         no_model: [
           'I need a brain first',
-          'Connect an AI account in the Jarvis panel, then try Get to Know Me again.',
+          'Install Hermes from hermes-agent.nousresearch.com/docs, then try Get to Know Me again.',
         ],
         failed: [
           "That didn't work",
@@ -2710,12 +2526,12 @@
         }, 650),
     },
     {
-      name: 'ai',
+      name: 'agent',
       enter: 'crt',
       next: 'Continue',
-      onEnter: ai.enter,
-      onLeave: ai.leave,
-      ready: () => ai.ready(),
+      onEnter: agent.enter,
+      onLeave: agent.leave,
+      ready: () => agent.ready(),
       skip: true,
     },
     {
@@ -2845,7 +2661,7 @@
   });
 
   // ---------------------------------------------------------------- messages from the app
-  /** Handles a message from the app: state, logins, keys, voice, chat and showcase. */
+  /** Handles a message from the app: state, keys, voice, chat and showcase. */
   window.__onboard = (msg) => {
     switch (msg.kind) {
       case 'copied': {
@@ -2879,15 +2695,12 @@
         if (first) go(MODE === 'chat' ? 0 : clamp(msg.step | 0, 0, STEPS.length - 1));
         else {
           if (at('perms')) perms.render();
-          if (at('ai')) ai.render();
+          if (at('agent')) agent.render();
           if (at('voice')) replies.render();
           if (at('keys')) keys.render();
         }
         break;
       }
-      case 'login':
-        ai.onLogin(msg);
-        break;
       case 'brain':
         brain.on(msg);
         break;
@@ -3012,7 +2825,7 @@
               ]),
             )
           : null,
-      // &voicemode=live: Live picked in an earlier run (the Gemini key field shows straight away).
+      // &voicemode=live: Live was picked in an earlier run (the Replies step shows its voice pick).
       voiceMode: q.get('voicemode') === 'live' ? 'live' : 'classic',
       tts: q.get('tts') === 'gemini' ? 'gemini' : 'fish',
       geminiKey: q.get('gemini') === '1',
@@ -3038,7 +2851,32 @@
               summon: 'Control+Alt+KeyS',
               snap: 'Control+Alt+KeyA',
             },
-      connected: null,
+      // &hermes=missing: Hermes is not installed. &hermes=error: the gateway came up wrong.
+      hermes:
+        q.get('hermes') === 'missing'
+          ? {
+              found: false,
+              version: null,
+              gateway: { connected: false, baseUrl: null, error: null },
+            }
+          : q.get('hermes') === 'error'
+            ? {
+                found: true,
+                version: '0.23.0',
+                gateway: {
+                  connected: false,
+                  baseUrl: null,
+                  error: {
+                    code: 'token_missing',
+                    message: 'The dashboard is not a Hermes server (no session token).',
+                  },
+                },
+              }
+            : {
+                found: true,
+                version: '0.23.0',
+                gateway: { connected: true, baseUrl: null, error: null },
+              },
       voiceModel: win
         ? {
             status: q.get('model') || 'missing',
@@ -3048,39 +2886,8 @@
             size: '670 MB',
           }
         : null,
-      oauth: [
-        ['anthropic', 'Claude', 'Anthropic'],
-        ['openai', 'ChatGPT', 'OpenAI'],
-      ].map(([id, name, company]) => ({ id, name, company, connected: false })),
-      apikey: [
-        ['anthropic', 'Anthropic'],
-        ['openai', 'OpenAI'],
-        ['gemini', 'Gemini'],
-        ['xai', 'xAI'],
-        ['kimi-code', 'Kimi Code'],
-        ['moonshot', 'Moonshot'],
-        ['glm', 'Z.AI'],
-        ['minimax', 'MiniMax'],
-        ['xiaomi', 'MiMo Plan'],
-        ['xiaomi-credits', 'MiMo Credits'],
-        ['deepseek', 'DeepSeek'],
-        ['sakana', 'Sakana'],
-        ['openrouter', 'OpenRouter'],
-        ['huggingface', 'Hugging Face'],
-      ].map(([id, name]) => ({
-        id,
-        name,
-        connected: id === 'openrouter' && q.get('keys') === '1',
-        link:
-          id === 'xiaomi'
-            ? null
-            : id === 'gemini'
-              ? 'https://aistudio.google.com/apikey'
-              : `https://example.com/${id}`,
-      })),
     };
     let filesAsked = st.filesAsked;
-    const logins = new Map(); // sign-in id → its timers, so Cancel stops the simulated one
     /** Sends a message back to the guide after a delay. */
     const reply = (m, ms = 0) => setTimeout(() => window.__onboard?.(m), ms);
     const showcase = { at: null, n: 0 };
@@ -3122,80 +2929,9 @@
           },
           m.request ? 1200 : 0,
         );
-      } else if (m.type === 'ob_login') {
-        // Claude: the one-time download, then the browser. &login=hang: the browser never comes back (cancel or time out).
-        // &login=error: a failure Jarvis doesn't recognise (its code, and Copy details); &login=refused: one it does,
-        // still worth reporting; &login=offline and &login=long (the longest line): ones with nothing to report. &copy=fail: copying the details fails.
-        const fail = {
-          error: { error: "Sign-in didn't work (E10). Try again.", code: 'E10', copy: true },
-          refused: { error: "ChatGPT sign-in didn't finish. Try again.", code: 'E13', copy: true },
-          offline: { error: "Can't reach ChatGPT. Check your internet.", code: 'E1A', copy: false },
-          long: {
-            error: "ChatGPT didn't come back from the browser. Try again.",
-            code: 'E15',
-            copy: false,
-          },
-        }[q.get('login')];
-        const id = m.id,
-          t = [],
-          at = (ms, f) => t.push(setTimeout(f, ms));
-        logins.set(id, t);
-        let ms = 300;
-        if (m.provider === 'anthropic')
-          for (const pct of [0, 12, 31, 55, 78, 100])
-            at((ms += 450), () =>
-              window.__onboard?.({
-                kind: 'login',
-                provider: m.provider,
-                id,
-                phase: 'status',
-                text: `Downloading Claude Code… ${pct}% (${Math.round(pct * 1.4)} of 140 MB)`,
-              }),
-            );
-        at((ms += 300), () =>
-          window.__onboard?.({ kind: 'login', provider: m.provider, id, phase: 'browser' }),
-        );
-        if (fail)
-          at(ms + 1500, () =>
-            window.__onboard?.({
-              kind: 'login',
-              provider: m.provider,
-              id,
-              phase: 'error',
-              ...fail,
-            }),
-          );
-        else if (q.get('login') !== 'hang')
-          at(ms + 1500, () => {
-            st.connected = { provider: 'Anthropic', model: 'Claude Haiku 5.5' };
-            st.oauth.find((p) => p.id === m.provider).connected = true;
-            window.__onboard?.({ kind: 'login', provider: m.provider, id, phase: 'done' });
-            window.__onboard?.({ ...st });
-          });
       } else if (m.type === 'copy_problem')
         reply({ kind: 'copied', which: 'problem', ok: q.get('copy') !== 'fail' }, 150);
-      else if (m.type === 'ob_login_cancel') {
-        (logins.get(m.id) ?? []).forEach(clearTimeout);
-        logins.delete(m.id);
-      } else if (m.type === 'ob_apikey') {
-        setTimeout(() => {
-          if (m.key === 'bad')
-            return window.__onboard?.({
-              kind: 'login',
-              provider: m.provider,
-              phase: 'error',
-              error: 'That key was refused.',
-            });
-          st.apikey.find((p) => p.id === m.provider).connected = true;
-          st.connected = { provider: m.provider, model: 'A model' };
-          if (m.provider === 'gemini') st.geminiKey = true; // the Gemini voice and Live share the AI's Gemini key
-          window.__onboard?.({ kind: 'login', provider: m.provider, phase: 'done' });
-          window.__onboard?.({ ...st });
-        }, 900);
-      } else if (m.type === 'ob_voicemode') {
-        st.voiceMode = m.mode === 'live' ? 'live' : 'classic';
-        reply({ ...st });
-      } else if (m.type === 'ob_replies') {
+      else if (m.type === 'ob_replies') {
         st.replies = m.mode;
         reply({ ...st });
         reply(
@@ -3260,7 +2996,7 @@
         if (m.snap) k.snap = m.snap;
         reply({ kind: 'keys', keys: k });
       } else if (m.type === 'chat_start' || m.type === 'chat_answer') {
-        // A canned chat: &chat=nomodel previews not being signed in.
+        // A canned chat: &chat=nomodel previews Hermes not being installed.
         if (q.get('chat') === 'nomodel')
           return reply({ kind: 'chat_state', status: 'no_model' }, 300);
         const turns = [

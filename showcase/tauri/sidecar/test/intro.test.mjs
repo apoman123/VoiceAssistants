@@ -198,3 +198,59 @@ console.log('intro tests: passed');
   );
   console.log('showcase tests: passed');
 }
+
+// ── startIntro's gate (W2): the intro chat runs on the chat's backend ─────────────────────────
+// The gate lives in sidekick.mjs (it awaits effectiveBackend), so it is extracted from source
+// and run in a vm against stubs. `no_model` only when Hermes is absent — the guide's copy for
+// that is the install hint (onboarding.js), and the chat itself starts on the hermes backend.
+{
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const src = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
+  const at = src.indexOf('async function startIntro()');
+  assert.ok(at >= 0, 'startIntro is in the sidekick');
+  const slice = src.slice(at, src.indexOf('\n}\n', at) + 3);
+  assert.match(slice, /effectiveBackend\(\)/, 'W2: the gate reads the chat backend');
+  assert.ok(!slice.includes('ensureModel()'), 'W2: the app-model gate is gone');
+  const runGate = async (backend) => {
+    const pushed = [];
+    const sandbox = {
+      intro: null,
+      ob: (m) => pushed.push(m),
+      refreshAuth: async () => {},
+      effectiveBackend: async () => backend,
+      listFacts: () => [],
+      session: null,
+      QUESTIONS,
+      userName: 'Ken',
+      lookName: () => 'Jarvis',
+      openNote: () => 'note',
+      enqueue: async () => {},
+      introTurn: () => {},
+      introKnown: null,
+      beforeIntro: null,
+    };
+    sandbox.freshSession = () => {
+      sandbox.session = { messages: [] };
+      return sandbox.session;
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(slice, sandbox);
+    await vm.runInContext('startIntro()', sandbox);
+    return { pushed, intro: vm.runInContext('intro', sandbox) };
+  };
+  const noHermes = await runGate(null);
+  assert.equal(noHermes.pushed.length, 1, 'W2: no Hermes → exactly one push');
+  assert.equal(noHermes.pushed[0].kind, 'chat_state');
+  assert.equal(
+    noHermes.pushed[0].status,
+    'no_model',
+    'W2: no Hermes → no_model (the guide renders the install copy)',
+  );
+  assert.equal(noHermes.intro, null, 'W2: the chat does not start without a backend');
+  const withHermes = await runGate({ provider: 'hermes', model: null, profile: null });
+  assert.equal(withHermes.intro?.n, 0, 'W2: Hermes present → the intro chat starts');
+  assert.equal(withHermes.pushed.at(-1).status, 'thinking');
+  assert.equal(withHermes.pushed.at(-1).total, QUESTIONS);
+  console.log('intro gate tests: passed');
+}

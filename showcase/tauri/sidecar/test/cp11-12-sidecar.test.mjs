@@ -1,21 +1,39 @@
 // CP-11 / CP-12, sidecar side: the real sidekick.mjs spawned with a temp HOME and data dir, driven over its stdin
-// line protocol with the setup guide's ob_* messages. No network, no keychain (VOICEASSISTANTS_DATA_DIR puts keys in a test
-// file store, sign-in keys go to the temp ~/.gg/auth.json), no real keys. Run: npm test
+// line protocol with the setup guide's ob_* messages. W6: a first run marks itself onboarded and opens the panel on
+// Home instead of the guide — the guide survives as an optional tour (the Setup menu action). R11/R12: the guide's
+// sign-in handlers are gone and obState carries the hermes field. The Hermes binary is pointed at a path that does
+// not exist, so the spawned sidekick never touches the real CLI or a live gateway (hermes_missing, fail fast).
+// No network, no keychain (VOICEASSISTANTS_DATA_DIR puts keys in a test file store), no real keys. Run: npm test
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const SIDEKICK = fileURLToPath(new URL('../sidekick.mjs', import.meta.url));
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'voiceassistants-setup-'));
 const data = path.join(home, 'data');
+// The Hermes binary the spawned sidekick may resolve: a path that does not exist, so every
+// presence probe fails fast with hermes_missing and nothing ever spawns or attaches.
+const NO_HERMES = path.join(
+  home,
+  'no-hermes',
+  process.platform === 'win32' ? 'hermes.exe' : 'hermes',
+);
 
 function start() {
-  const env = { ...process.env, HOME: home, USERPROFILE: home, VOICEASSISTANTS_DATA_DIR: data };
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    VOICEASSISTANTS_DATA_DIR: data,
+    VOICEASSISTANTS_HERMES_BIN: NO_HERMES,
+  };
   for (const k of Object.keys(env))
-    if (/_API_KEY$|^VOICEASSISTANTS_HANDS$|^VOICEASSISTANTS_AGENT$/.test(k)) delete env[k];
+    if (/_API_KEY$|^VOICEASSISTANTS_HANDS$|^VOICEASSISTANTS_AGENT$|^JARVIS_HERMES_/.test(k))
+      delete env[k];
   const child = spawn(process.execPath, [SIDEKICK], { env, stdio: ['pipe', 'pipe', 'pipe'] });
   const out = [],
     waiters = [];
@@ -106,14 +124,45 @@ async function hello(s) {
 
 const FAKE_KEY = 'sk-cp12-FAKE-0123456789abcdef';
 try {
-  // CP-11 happy path: first run opens setup at step 0 in Classic, a step is saved and a restart resumes there,
-  // the Classic/Live pick is saved as voiceMode, and finishing marks it onboarded so the next start skips setup.
+  // CP-11 happy path (W6): a first run does NOT open the guide — it marks itself onboarded and opens the panel on
+  // Home (deferred). The guide survives as an optional tour: the Setup menu action opens it, it resumes at the
+  // saved step, and finishing still records the setup version. The guide's state carries the hermes field (R12),
+  // never sign-in cards.
   {
     const s = start();
-    await s.next((m) => m.type === 'onboarding', 'CP-11: a fresh install opens setup');
+    await settle(600);
+    assert.ok(
+      !s.out.some((m) => m.type === 'onboarding'),
+      'CP-11: a first run does not open the setup guide (W6)',
+    );
+    await s.next((m) => m.type === 'panel_show', 'CP-11: the panel opens once on first run');
+    await saved((c) => c.onboarded === true, 'CP-11: the first run is marked onboarded');
+    // The boot gateway work fails fast with the typed code (no Hermes in the test env): the push
+    // carries it, and the guide's state reads the same gatewayStatus. `from = 0`: the push can
+    // land before this wait is registered (it is the sidecar's first message).
+    await s.next(
+      (m) => m.msg?.view === 'gatewayState' && m.msg.error?.code === 'hermes_missing',
+      'CP-11: the gateway fails fast with hermes_missing',
+      0,
+    );
+    const from = s.out.length;
+    s.send({ type: 'menu', id: 'setup' });
+    await s.next((m) => m.type === 'onboarding', 'CP-11: the tour still opens on demand', from);
     const st = await hello(s);
-    assert.equal(st.step, 0, 'CP-11: setup starts at step 0');
+    assert.equal(st.step, 0, 'CP-11: the tour starts at step 0');
     assert.equal(st.voiceMode, 'classic', 'CP-11: Classic until Live is picked');
+    // R12: the guide's Agent step reads the hermes field — no sign-in cards, no connected block.
+    assert.equal('oauth' in st, false, 'CP-11: no sign-in cards in the guide state');
+    assert.equal('apikey' in st, false, 'CP-11: no key cards in the guide state');
+    assert.equal('connected' in st, false, 'CP-11: no connected block in the guide state');
+    assert.equal(st.hermes.found, false, 'CP-11: no Hermes binary in the test env');
+    assert.equal(st.hermes.version, null);
+    assert.equal(st.hermes.gateway.connected, false);
+    assert.equal(
+      st.hermes.gateway.error?.code,
+      'hermes_missing',
+      'CP-11: the gateway failed fast, with the typed code',
+    );
     s.send({ type: 'ob_step', step: 3 });
     s.send({ type: 'ob_voicemode', mode: 'live' });
     const live = await s.next(
@@ -128,14 +177,25 @@ try {
     await s.stop();
 
     const again = start();
-    await again.next((m) => m.type === 'onboarding', 'CP-11: setup reopens while unfinished');
+    await settle(600);
+    assert.ok(
+      !again.out.some((m) => m.type === 'onboarding'),
+      'CP-11: a restart does not reopen the guide (W6 removed the unfinished-setup gate)',
+    );
+    again.send({ type: 'menu', id: 'setup' });
+    await again.next((m) => m.type === 'onboarding', 'CP-11: the tour reopens on demand');
     const back = await hello(again);
-    assert.equal(back.step, 3, 'CP-11: a restart resumes at onboardStep');
+    assert.equal(back.step, 3, 'CP-11: the tour resumes at onboardStep');
     assert.equal(back.voiceMode, 'live', 'CP-11: the Live pick survives a restart');
     again.send({ type: 'ob_voicemode', mode: 'classic' });
     await again.next((m) => isState(m) && m.msg.voiceMode === 'classic', 'CP-11: back to Classic');
     again.send({ type: 'ob_done' });
-    const c = await saved((x) => x.onboarded === true, 'CP-11: finishing sets onboarded');
+    // The predicate waits for ob_done's own write: onboarded is already true (W6 marked it at
+    // first run), so `onboarded === true` alone would resolve on the stale file before the flush.
+    const c = await saved(
+      (x) => x.onboarded === true && x.onboardStep === 0,
+      'CP-11: finishing resets the step',
+    );
     assert.equal(c.onboarded, true, 'CP-11: finishing sets onboarded');
     assert.equal(c.onboardStep, 0, 'CP-11: and resets the step');
     assert.ok(c.setupVersion >= 1, 'CP-11: and records the setup version');
@@ -147,7 +207,7 @@ try {
     await settle(800);
     assert.ok(
       !done.out.some((m) => m.type === 'onboarding'),
-      'CP-11: a finished install does not reopen setup',
+      'CP-11: a finished install does not reopen the guide',
     );
     await done.stop();
   }
@@ -175,80 +235,53 @@ try {
     await s.stop();
   }
 
-  // CP-12 happy path: a pasted AI key is saved to the key store (auth.json), the provider shows as connected,
-  // and the key itself never appears in what the sidecar prints, its logs or its config.
+  // CP-12 happy path (R11): the guide's sign-in handlers are gone — a pasted key or a login request is ignored,
+  // nothing is saved to the key store, and the fixture itself never appears in what the sidecar prints.
   {
     const s = start();
+    await s.next(
+      (m) => m.msg?.view === 'gatewayState' && m.msg.error?.code === 'hermes_missing',
+      'CP-12: the gateway fails fast with hermes_missing',
+      0,
+    );
     const st = await hello(s);
-    const card = st.apikey.find((p) => p.id === 'anthropic');
-    assert.ok(card && !card.connected, 'CP-12: Anthropic has a key card, not connected yet');
+    assert.equal('oauth' in st, false, 'CP-12: the guide state carries no sign-in cards');
+    assert.equal('apikey' in st, false, 'CP-12: the guide state carries no key cards');
+    assert.equal('connected' in st, false, 'CP-12: the guide state carries no connected block');
+    assert.equal(st.hermes.found, false, 'CP-12: the hermes field reports the (absent) binary');
+    assert.equal(st.hermes.gateway.error?.code, 'hermes_missing');
     const from = s.out.length;
     s.send({ type: 'ob_apikey', provider: 'anthropic', key: `  ${FAKE_KEY}  ` });
-    const done = await s.next(
-      (m) => m.type === 'onboard' && m.msg?.kind === 'login',
-      'CP-12: key login result',
-      from,
-    );
-    assert.equal(done.msg.phase, 'done', `CP-12: a good key is accepted (${done.msg.error ?? ''})`);
-    assert.equal(done.msg.provider, 'anthropic');
-    const after = await s.next(
-      (m) => isState(m) && m.msg.apikey.find((p) => p.id === 'anthropic')?.connected,
-      'CP-12: connected in state',
-      from,
-    );
+    s.send({ type: 'ob_login', provider: 'anthropic' });
+    s.send({ type: 'ob_login_cancel' });
+    await settle(700);
     assert.ok(
-      after.msg.apikey.find((p) => p.id === 'anthropic').connected,
-      'CP-12: the provider shows as connected',
+      !s.out
+        .slice(from)
+        .some((m) => m.type === 'onboard' && (m.msg?.kind === 'login' || m.msg?.kind === 'fish')),
+      'CP-12: the removed sign-in handlers answer with nothing',
     );
-    await settle();
     const authFile = path.join(home, '.gg', 'auth.json');
-    const stored = fs.readFileSync(authFile, 'utf8');
-    assert.ok(stored.includes(FAKE_KEY), 'CP-12: the key is in the key store');
-    assert.ok(!stored.includes(`  ${FAKE_KEY}`), 'CP-12: trimmed before saving');
-    if (process.platform !== 'win32')
-      assert.equal(fs.statSync(authFile).mode & 0o077, 0, 'CP-12: the key store is owner-only');
+    assert.ok(
+      !fs.existsSync(authFile) || !fs.readFileSync(authFile, 'utf8').includes(FAKE_KEY),
+      'CP-12: a pasted key saves nothing now',
+    );
     s.send({ type: 'ob_closed' });
     await settle();
     await s.stop();
-
-    const again = start();
-    const back = await hello(again);
     assert.ok(
-      back.apikey.find((p) => p.id === 'anthropic').connected,
-      'CP-12: still connected after a restart',
+      !s.raw.includes(FAKE_KEY) && !s.err.includes(FAKE_KEY),
+      'CP-12: the pasted fixture is not printed',
     );
-    await again.stop();
-
-    const leaks = [
-      ['stdout', s.raw],
-      ['stderr', s.err],
-      ['restart stdout', again.raw],
-      ['restart stderr', again.err],
-    ];
-    const walk = (d) =>
-      fs.existsSync(d)
-        ? fs
-            .readdirSync(d, { withFileTypes: true })
-            .flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]))
-        : [];
-    for (const f of walk(data)) leaks.push([path.relative(home, f), fs.readFileSync(f, 'latin1')]);
-    for (const [where, text] of leaks)
-      assert.ok(!text.includes(FAKE_KEY), `CP-12: no key in ${where}`);
   }
 
-  // CP-12 failure path: an empty key saves nothing, and a voice key that can't be one is refused before any
-  // check or save, with a fix-it message and nothing written to the key store or printed.
+  // CP-12 failure path (K2 kept): a voice key that can't be one is refused before any check or save, with a
+  // fix-it message and nothing written to the key store or printed.
   {
     const s = start();
     await hello(s);
-    const before = fs.readFileSync(path.join(home, '.gg', 'auth.json'), 'utf8');
-    s.send({ type: 'ob_apikey', provider: 'openai', key: '   ' });
-    await settle(500);
-    assert.equal(
-      fs.readFileSync(path.join(home, '.gg', 'auth.json'), 'utf8'),
-      before,
-      'CP-12: a blank key saves nothing',
-    );
+    const authFile = path.join(home, '.gg', 'auth.json');
+    const before = fs.existsSync(authFile) ? fs.readFileSync(authFile, 'utf8') : '';
     const BAD = 'bad key with spaces';
     const from = s.out.length;
     s.send({ type: 'ob_geminikey', key: BAD });
@@ -263,6 +296,11 @@ try {
       'CP-12: a malformed key gets a fix-it message',
     );
     await settle();
+    assert.equal(
+      fs.existsSync(authFile) ? fs.readFileSync(authFile, 'utf8') : '',
+      before,
+      'CP-12: a refused key writes nothing to the key store',
+    );
     const secretsFile = path.join(data, 'VoiceAssistantsData', 'Data', 'test-secrets.json');
     assert.ok(
       !fs.existsSync(secretsFile) || !fs.readFileSync(secretsFile, 'utf8').includes(BAD),
@@ -275,7 +313,95 @@ try {
       'CP-12: a refused key is not printed either',
     );
   }
+
+  // W1/R2 (vm): the voice loop's not-ready note and the legacy {provider:'app'} normalization are the
+  // sidekick's own, so they are extracted from source and run against stubs — no spawn, no CLI.
+  {
+    const src = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
+
+    // W1: readyAgent without Hermes returns the install-Hermes note (and still opens the Model page).
+    const at = src.indexOf('async function readyAgent()');
+    const noteAt = src.indexOf('I opened the Model page.', at);
+    assert.ok(at >= 0 && noteAt > at, 'readyAgent carries the install-Hermes note');
+    const ifEnd = src.indexOf('\n  }\n', noteAt);
+    const readySlice = src.slice(at, ifEnd + 5) + '\n  return "continued";\n}\n';
+    const runReady = async (error) => {
+      const opened = [];
+      const sandbox = {
+        resumed: Promise.resolve(),
+        voiceKeysLoaded: Promise.resolve(),
+        refreshAuth: async () => {},
+        effectiveBackend: async () => null,
+        ensureModel: () => false,
+        openPanel: (t) => opened.push(t),
+        gatewayStatus: { connected: false, baseUrl: null, error, at: 0 },
+        config: {},
+      };
+      vm.createContext(sandbox);
+      vm.runInContext(readySlice, sandbox);
+      const note = await vm.runInContext('readyAgent()', sandbox);
+      return { note, opened };
+    };
+    const a = await runReady({
+      code: 'hermes_missing',
+      message:
+        'Hermes is not installed on this computer. Install it from hermes-agent.nousresearch.com/docs, then refresh.',
+    });
+    assert.match(
+      a.note,
+      /^Hermes isn't installed\/connected yet — Hermes is not installed on this computer/,
+      'W1: the note is install-Hermes, never "Sign in to an AI provider"',
+    );
+    assert.ok(a.note.includes('I opened the Model page.'), 'W1: the note says where it opened');
+    assert.deepEqual(a.opened, ['model'], 'W1: the Model page still opens');
+    const b = await runReady(null);
+    assert.match(
+      b.note,
+      /Hermes is not installed on this computer\. Install it from hermes-agent\.nousresearch\.com\/docs/,
+      'W1: with no recorded failure, the note falls back to the install copy',
+    );
+
+    // R2: a legacy {provider:'app'} pick reads as auto — Hermes when installed, else null — no crash.
+    const ebAt = src.indexOf('async function effectiveBackend()');
+    const ebEnd = src.indexOf('\n}\n', ebAt) + 3;
+    const ebSlice = src.slice(ebAt, ebEnd);
+    const runBackend = async (backend, hermesFound) => {
+      const sandbox = {
+        config: { agentBackend: backend, hermesProfile: 'p1' },
+        hermesAvailable: async () => hermesFound,
+      };
+      vm.createContext(sandbox);
+      vm.runInContext(ebSlice, sandbox);
+      const result = await vm.runInContext('effectiveBackend()', sandbox);
+      // JSON round-trip: the vm realm's object prototypes differ from the host's, and
+      // deepStrictEqual compares prototypes.
+      return JSON.parse(JSON.stringify(result));
+    };
+    assert.deepEqual(
+      await runBackend({ provider: 'app' }, true),
+      { provider: 'hermes', model: null, profile: 'p1' },
+      'R2: legacy {provider:"app"} reads as auto: Hermes when installed',
+    );
+    assert.equal(
+      await runBackend({ provider: 'app' }, false),
+      null,
+      'R2: legacy app with no Hermes reads as null',
+    );
+    assert.deepEqual(
+      await runBackend(null, true),
+      { provider: 'hermes', model: null, profile: 'p1' },
+      'R2: no pick means Hermes when installed',
+    );
+    assert.deepEqual(
+      await runBackend({ provider: 'hermes', model: 'm1' }, false),
+      { provider: 'hermes', model: 'm1', profile: 'p1' },
+      'R2: the hermes pick is explicit',
+    );
+    assert.equal(await runBackend(null, false), null, 'R2: no Hermes, no pick: null');
+  }
 } finally {
   fs.rmSync(home, { recursive: true, force: true });
 }
-console.log('cp11-12-sidecar: CP-11 onboarding flow and CP-12 pasted keys ok');
+console.log(
+  'cp11-12-sidecar: W6 first-run panel, the optional tour, R11/R12 guide state and W1/R2 notes ok',
+);

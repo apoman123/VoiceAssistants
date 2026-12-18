@@ -1,6 +1,7 @@
 // CP-11 / CP-12, setup guide side: the real onboarding/index.html + onboarding.js run in a linkedom DOM inside
 // node:vm, with a fake Tauri invoke that records every message the guide sends the sidecar, and the sidecar's
-// replies played back through window.__onboard. No browser, no app, no network, no real keys. Run: npm test
+// replies played back through window.__onboard. Covers the onboarding walk, the Hermes-only Agent step and
+// the Replies voice keys. No browser, no app, no network, no real keys. Run: npm test
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -131,7 +132,8 @@ function openGuide({ pick = null, brainAuto = true } = {}) {
     steps: () => sent.filter((m) => m.type === 'ob_step').map((m) => m.step),
   };
 }
-// What the sidecar's obState() sends (the fields the guide reads).
+// What the sidecar's obState() sends (the fields the guide reads). hermes is the Agent step's wire:
+// { found, version, gateway: { connected, baseUrl, error } }, error being { code, message } or null.
 const state = (over = {}) => ({
   kind: 'state',
   platform: 'darwin',
@@ -156,22 +158,19 @@ const state = (over = {}) => ({
     summon: 'Control+Alt+KeyS',
     snap: 'Control+Alt+KeyA',
   },
-  connected: null,
+  hermes: {
+    found: true,
+    version: '0.23.0',
+    gateway: { connected: true, baseUrl: 'http://hermes.local', error: null },
+  },
   voiceModel: null,
   brain: { root: null, desktop: '/Users/sam/Desktop/Sam OS' },
-  oauth: [
-    { id: 'anthropic', name: 'Claude', company: 'Anthropic', connected: false },
-    { id: 'openai', name: 'ChatGPT', company: 'OpenAI', connected: false },
-  ],
-  apikey: [
-    ['anthropic', 'Anthropic'],
-    ['openai', 'OpenAI'],
-    ['gemini', 'Gemini'],
-    ['deepseek', 'DeepSeek'],
-  ].map(([id, name]) => ({ id, name, connected: false, link: `https://example.com/${id}` })),
   ...over,
 });
-const FAKE_KEY = 'sk-cp12-GUIDE-0123456789abcdef';
+
+// The install copy the Agent step shows when Hermes is missing — word for word, as the guide states it.
+const INSTALL =
+  'Hermes is not installed on this computer. Install it from hermes-agent.nousresearch.com/docs, then refresh.';
 
 // CP-11 happy path: the guide says hello, opens on the saved step, and walks forward one step at a time to the end;
 // each step is reported (ob_step) in order, and Done sends ob_done then hands over to the app (onboarding_finish).
@@ -191,7 +190,7 @@ const FAKE_KEY = 'sk-cp12-GUIDE-0123456789abcdef';
     'step-welcome',
     'step-perms',
     'step-brain',
-    'step-ai',
+    'step-agent',
     'step-voice',
     'step-demo',
     'step-keys',
@@ -214,43 +213,28 @@ const FAKE_KEY = 'sk-cp12-GUIDE-0123456789abcdef';
     [{ type: 'ob_brain', choice: 'desktop' }],
     'CP-11: going straight through makes the default second brain',
   );
+  for (const dead of ['ob_login', 'ob_login_cancel', 'ob_apikey'])
+    assert.ok(!g.sent.some((m) => m.type === dead), `CP-11: the guide never sends ${dead}`);
   await tick();
   assert.ok(g.calls.indexOf('onboarding_finish') > -1, 'CP-11: and hands over to the app');
 }
 
-// CP-11 resume + Classic/Live: a saved step reopens there; picking Live saves it (ob_voicemode) and shows only
-// the Gemini key box; Classic shows the sign-in cards again.
+// CP-11 resume: a saved step reopens there; Back walks to the step before and forward returns. A step
+// past the end (an older, longer guide) opens the last step, not a blank page.
 {
   const g = openGuide();
   await tick();
   g.reply(state({ step: 3 }));
   await tick();
-  assert.deepEqual(g.visible(), ['step-ai'], 'CP-11: resumes at the saved step (Connect AI)');
+  assert.deepEqual(g.visible(), ['step-agent'], 'CP-11: resumes at the saved step (Agent)');
   assert.deepEqual(g.steps(), [3], 'CP-11: without replaying the earlier steps');
-  assert.equal(g.$('providers').hidden, false, 'CP-11: Classic shows the sign-in cards');
-  const pick = (name) =>
-    [...g.$('ai-version').querySelectorAll('button')].find((b) => b.textContent.startsWith(name));
-  pick('Live').onclick();
-  assert.deepEqual(
-    g.sent.at(-1),
-    { type: 'ob_voicemode', mode: 'live' },
-    'CP-11: the Live pick is saved',
-  );
-  g.reply(state({ step: 3, voiceMode: 'live' }));
-  await tick();
-  assert.equal(g.$('key-form').hidden, false, 'CP-11: Live shows the key box');
-  assert.match(g.$('key-label').textContent, /Gemini/, 'CP-11: for a Gemini key');
-  assert.ok(
-    g.$('providers').hidden && g.$('key-providers').hidden && g.$('key-toggle').hidden,
-    'CP-11: and nothing else',
-  );
-  assert.equal(g.$('next').disabled, true, 'CP-11: Live is not ready without a Gemini key');
-  pick('Classic').onclick();
-  assert.deepEqual(g.sent.at(-1), { type: 'ob_voicemode', mode: 'classic' });
-  assert.equal(g.$('providers').hidden, false, 'CP-11: back to the sign-in cards');
-  assert.equal(g.$('key-form').hidden, true);
+  g.click('back');
+  await tick(5);
+  assert.deepEqual(g.visible(), ['step-brain'], 'CP-11: Back walks to Not a chatbot');
+  g.click('next');
+  await tick(5);
+  assert.deepEqual(g.visible(), ['step-agent'], 'CP-11: and forward returns to the Agent');
 
-  // A step past the end (an older, longer guide) opens the last step, not a blank page.
   const h = openGuide();
   await tick();
   h.reply(state({ step: 42 }));
@@ -258,105 +242,163 @@ const FAKE_KEY = 'sk-cp12-GUIDE-0123456789abcdef';
   assert.deepEqual(h.visible(), ['step-find'], 'CP-11: an out-of-range saved step is clamped');
 }
 
-// CP-12 happy path: Live's Gemini key box sends the pasted key (trimmed) as ob_apikey, the field is cleared,
-// the sidecar's done reply turns it connected and unlocks Continue; the key is never logged by the guide.
+// The Connect AI step is gone for good: no 'ai' entry in the step list, no sign-in cards or key fields
+// in the page, and no trace of the removed ob_login / ob_login_cancel / ob_apikey actions.
+{
+  const src = fs.readFileSync(new URL('onboarding.js', ROOT), 'utf8');
+  assert.ok(!/name: 'ai',/.test(src), "the step list has no 'ai' step");
+  assert.ok(!/ob_login|ob_apikey/.test(src), 'the guide has no removed login or key actions');
+  const g = openGuide();
+  await tick();
+  assert.equal(g.$('step-ai'), null, 'the Connect AI section is gone from the page');
+  for (const id of [
+    'providers',
+    'key-providers',
+    'key-form',
+    'key-input',
+    'key-save',
+    'key-label',
+    'key-link',
+    'key-toggle',
+    'login-error',
+    'ai-version',
+    'ai-lead',
+  ])
+    assert.equal(g.$(id), null, `#${id} went with the step`);
+}
+
+// The Agent step renders obState().hermes: the version and a lit gateway when connected; the install
+// copy with a Retry when Hermes is missing — not found, or the gateway said hermes_missing; any other
+// gateway error shows the sidecar's own words, verbatim. Retry re-probes with ob_hello, and the fresh
+// state re-renders the step.
+{
+  const retryIn = (x) =>
+    [...x.$('agent-rows').querySelectorAll('button')].find((b) => b.textContent === 'Retry');
+
+  // Found and connected: the version, the light, Continue unlocked.
+  const g = openGuide();
+  await tick();
+  g.reply(state({ step: 3 }));
+  await tick();
+  assert.deepEqual(g.visible(), ['step-agent'], 'the Agent step is step 3');
+  assert.match(g.$('agent-lead').textContent, /0\.23\.0/, 'the found version shows');
+  assert.ok(g.$('agent-rows').textContent.includes('Found'), 'Hermes shows as found');
+  assert.ok(g.$('agent-rows').textContent.includes('Connected'), 'the gateway light is on');
+  assert.equal(g.$('agent-error').hidden, true, 'no error line');
+  assert.equal(g.$('next').disabled, false, 'connected: Continue unlocks');
+
+  // Not found: the install copy, word for word, with a Retry that re-probes.
+  const m = openGuide();
+  await tick();
+  m.reply(
+    state({
+      step: 3,
+      hermes: {
+        found: false,
+        version: null,
+        gateway: { connected: false, baseUrl: null, error: null },
+      },
+    }),
+  );
+  await tick();
+  assert.equal(m.$('agent-lead').textContent, INSTALL, 'the install copy shows verbatim');
+  assert.equal(m.$('next').disabled, true, 'missing Hermes: Continue waits');
+  assert.ok(retryIn(m), 'Retry offers the way out');
+  retryIn(m).onclick();
+  assert.deepEqual(m.sent.at(-1), { type: 'ob_hello' }, 'Retry re-probes with ob_hello');
+  // The sidecar answers with a fresh state, and the step re-renders on it.
+  m.reply(state({ step: 3 }));
+  await tick();
+  assert.match(m.$('agent-lead').textContent, /0\.23\.0/, 'the fresh state re-renders the step');
+  assert.equal(m.$('next').disabled, false, 'and Continue unlocks');
+
+  // The gateway reporting hermes_missing reads the same as not being found.
+  const h = openGuide();
+  await tick();
+  h.reply(
+    state({
+      step: 3,
+      hermes: {
+        found: true,
+        version: '0.23.0',
+        gateway: {
+          connected: false,
+          baseUrl: null,
+          error: { code: 'hermes_missing', message: 'hermes was not found' },
+        },
+      },
+    }),
+  );
+  await tick();
+  assert.equal(h.$('agent-lead').textContent, INSTALL, 'hermes_missing shows the install copy');
+  assert.equal(h.$('agent-error').hidden, true, 'not the sidecar message');
+  assert.ok(retryIn(h), 'with its Retry');
+
+  // Any other gateway error: the sidecar's own words, verbatim — never parsed.
+  const why = 'The dashboard is not a Hermes server (no session token).';
+  const e = openGuide();
+  await tick();
+  e.reply(
+    state({
+      step: 3,
+      hermes: {
+        found: true,
+        version: '0.23.0',
+        gateway: {
+          connected: false,
+          baseUrl: null,
+          error: { code: 'token_missing', message: why },
+        },
+      },
+    }),
+  );
+  await tick();
+  assert.equal(e.$('agent-error').textContent, why, 'the sidecar message shows verbatim');
+  assert.equal(e.$('next').disabled, true, 'gateway down: Continue waits');
+  assert.ok(retryIn(e), 'with its Retry');
+}
+
+// The intro chat's no-brain line is install-Hermes copy, not sign-in copy.
 {
   const g = openGuide();
   await tick();
-  g.reply(state({ step: 3, voiceMode: 'live' }));
+  g.reply(state({ step: 7 }));
   await tick();
-  g.$('key-input').value = `  ${FAKE_KEY}  `;
-  g.submit('key-form');
+  assert.deepEqual(g.visible(), ['step-chat'], 'the chat is step 7');
+  g.reply({ kind: 'chat_state', status: 'no_model' });
+  await tick(5);
+  assert.match(g.$('chat-lead').textContent, /Install Hermes/, 'the no_model line installs Hermes');
+  assert.ok(
+    !/Connect an AI account/.test(g.$('chat-lead').textContent),
+    'and not the old sign-in line',
+  );
+}
+
+// K2: the Replies step's voice keys are untouched — picking Voice without a key opens the Fish field,
+// the affiliate link is still there, and the key saves as ob_fishkey.
+{
+  const g = openGuide();
+  await tick();
+  g.reply(state({ step: 4 }));
+  await tick();
+  assert.deepEqual(g.visible(), ['step-voice'], 'Replies is step 4');
+  const voice = [...g.$('replies').querySelectorAll('button')].find((b) =>
+    b.textContent.startsWith('Voice'),
+  );
+  voice.onclick();
+  await tick(5);
+  assert.equal(g.$('fish-form').hidden, false, 'voice without a key opens the key field');
+  assert.ok(g.$('fish-link').textContent.includes('affiliate'), 'the key link is still there');
+  g.$('fish-input').value = 'fish-key-fixture';
+  g.submit('fish-form');
   assert.deepEqual(
     g.sent.at(-1),
-    { type: 'ob_apikey', provider: 'gemini', key: FAKE_KEY },
-    'CP-12: the pasted key goes to the sidecar trimmed',
+    { type: 'ob_fishkey', key: 'fish-key-fixture' },
+    'the voice key still saves as ob_fishkey',
   );
-  assert.equal(g.$('key-input').value, '', 'CP-12: and is cleared from the field');
-  assert.equal(g.$('key-save').disabled, true, 'CP-12: Save waits while the key is checked');
-  g.reply({ kind: 'login', provider: 'gemini', phase: 'done' });
-  g.reply(
-    state({
-      step: 3,
-      voiceMode: 'live',
-      geminiKey: true,
-      apikey: state().apikey.map((p) => ({ ...p, connected: p.id === 'gemini' })),
-    }),
-  );
-  await tick();
-  assert.equal(g.$('login-error').hidden, true, 'CP-12: no error');
-  assert.match(g.$('key-label').textContent, /Gemini is connected/, 'CP-12: shows as connected');
-  assert.equal(g.$('next').disabled, false, 'CP-12: Continue unlocks');
-
-  // Classic: Use an API key instead, pick a provider, paste.
-  const c = openGuide();
-  await tick();
-  c.reply(state({ step: 3 }));
-  await tick();
-  c.click('key-toggle');
-  assert.equal(c.$('key-providers').hidden, false, 'CP-12: the key cards show');
-  [...c.$('key-providers').querySelectorAll('button')]
-    .find((b) => b.textContent.startsWith('DeepSeek'))
-    .onclick();
-  c.$('key-input').value = FAKE_KEY;
-  c.submit('key-form');
-  assert.deepEqual(
-    c.sent.at(-1),
-    { type: 'ob_apikey', provider: 'deepseek', key: FAKE_KEY },
-    'CP-12: Classic sends the picked provider',
-  );
-  c.reply({ kind: 'login', provider: 'deepseek', phase: 'done' });
-  c.reply(
-    state({
-      step: 3,
-      connected: { provider: 'DeepSeek', model: 'A model' },
-      apikey: state().apikey.map((p) => ({ ...p, connected: p.id === 'deepseek' })),
-    }),
-  );
-  await tick();
-  assert.equal(c.$('next').disabled, false, 'CP-12: connected, Continue unlocks');
-  for (const x of [g, c])
-    assert.ok(!x.logs.some((l) => l.includes(FAKE_KEY)), 'CP-12: the guide never logs the key');
-  for (const x of [g, c])
-    assert.ok(
-      !x.doc.documentElement.outerHTML.includes(FAKE_KEY),
-      'CP-12: nor leaves it in the page',
-    );
+  assert.equal(g.$('fish-input').value, '', 'and the field is cleared');
 }
 
-// CP-12 failure path: a bad key shows the sidecar's "That key didn't work" error, Save comes back, the step stays
-// locked; a blank key sends nothing; a stale reply for another provider is ignored.
-{
-  const g = openGuide();
-  await tick();
-  g.reply(state({ step: 3, voiceMode: 'live' }));
-  await tick();
-  const before = g.sent.length;
-  g.$('key-input').value = '   ';
-  g.submit('key-form');
-  assert.equal(g.sent.length, before, 'CP-12: a blank key sends nothing');
-  g.$('key-input').value = 'bad';
-  g.submit('key-form');
-  g.reply({ kind: 'login', provider: 'openai', phase: 'done' });
-  await tick();
-  assert.equal(g.$('key-save').disabled, true, 'CP-12: a reply for another provider is ignored');
-  g.reply({
-    kind: 'login',
-    provider: 'gemini',
-    phase: 'error',
-    error: "That key didn't work. Copy it again from aistudio.google.com and retry.",
-  });
-  await tick();
-  assert.equal(g.$('login-error').hidden, false, 'CP-12: the error shows');
-  assert.match(
-    g.$('login-error').textContent,
-    /That key didn't work/,
-    "CP-12: in the sidecar's words",
-  );
-  assert.equal(g.$('key-save').disabled, false, 'CP-12: Save is back for another try');
-  assert.equal(g.$('next').disabled, true, 'CP-12: still not connected');
-  assert.ok(!g.logs.some((l) => l.includes('bad')), 'CP-12: the bad key is not logged');
-}
 // Your second brain: just before Find me. Create one on the Desktop is picked by default (where it goes shown),
 // and Continue makes it (ob_brain), waiting for the sidecar before moving on.
 {
@@ -467,4 +509,4 @@ const FAKE_KEY = 'sk-cp12-GUIDE-0123456789abcdef';
   assert.match(h.$('brain-folder').textContent, /\/Users\/sam\/Notes/, 'with its folder');
   assert.equal(h.$('next').disabled, false);
 }
-console.log('cp11-12-guide: CP-11 onboarding flow and CP-12 pasted keys ok');
+console.log('cp11-12-guide: CP-11 onboarding flow, the Agent step and the voice keys ok');

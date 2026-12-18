@@ -12,8 +12,10 @@ import vm from 'node:vm';
 const src = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
 const start = src.indexOf('function gatewayRpcReply(');
 assert.ok(start >= 0, 'gatewayRpcReply exists in sidekick.mjs');
-const end = src.indexOf('ensureHermesServer({ log:', start);
-assert.ok(end > start, 'the handler slice terminates at the boot call');
+// Phase 2: the boot path moved into bringUpHermesGateway() — end the slice just before that
+// declaration so the cut lands between two complete top-level functions, never inside one.
+const end = src.indexOf('function bringUpHermesGateway(', start);
+assert.ok(end > start, 'the handler slice terminates before bringUpHermesGateway');
 const handlerSrc = src.slice(start, end);
 
 // vm-realm objects fail strict deepEqual on prototypes alone: compare JSON shapes instead.
@@ -32,6 +34,9 @@ const makeSandbox = ({ gateway = null } = {}) => {
     };
   const sandbox = {
     hermesGateway: gateway,
+    // Phase 2: the not-connected guard reads the recorded failure's copy from gatewayStatus;
+    // with error null it answers the bare 'gateway not connected' fallback.
+    gatewayStatus: { connected: false, baseUrl: null, error: null },
     gatewayLogs: ok({ file: 'agent', lines: ['l1'] }),
     // gatewaySessionActivity returns {processes, subagents} raw — the branch passes it through.
     gatewaySessionActivity: async () => ({ processes: [], subagents: [] }),

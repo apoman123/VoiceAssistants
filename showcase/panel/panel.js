@@ -29,8 +29,6 @@
     key: null,
     kind: {},
     arm: null,
-    add: { label: '', url: '', key: '', images: false },
-    addSent: null,
     pg: {},
     per: {},
     base: {},
@@ -552,11 +550,7 @@
     const now = $('now');
     now.replaceChildren(
       el('b', { textContent: s.text }),
-      state.model
-        ? ` · ${state.model.name}`
-        : s.state === 'off'
-          ? ' · Sign in on the Model page'
-          : '',
+      state.model ? ` · ${state.model.name}` : s.state === 'off' ? ' · Install Hermes' : '',
     );
     now.title = now.textContent;
     $('ver').textContent = `v${state.version}`;
@@ -566,8 +560,8 @@
     $('title').textContent = prof ? prof[0].toUpperCase() + prof.slice(1) : 'Jarvis';
     updateButton();
     react();
-    // The sidebar marks a page that needs you: no account to answer with.
-    mark('model', s.state === 'off' ? 'not signed in' : null);
+    // The sidebar marks a page that needs you: no agent installed to answer with.
+    mark('model', s.state === 'off' ? 'not installed' : null);
   }
   // One button for updates, updated in place (not rebuilt) so it keeps focus: Check for updates, then Update to x
   // (it downloads, installs and restarts), then Done. "Up to date" shows for a few seconds after a check.
@@ -896,6 +890,11 @@
       recentList(),
     ].flat();
   }
+  // The gateway Retry (the Home card's): gateway.retry re-probes detection and re-runs the
+  // connect; the outcome rides the next gatewayState/state push. The console's strip sends the
+  // same ask (agents-console.js sendGatewayRetry).
+  const retryGateway = () =>
+    send({ type: 'hermes_gateway', method: 'gateway.retry', echo: 'gwtretry' });
   // The Hermes card on Home: the app's one agent at a glance — whether its gateway is running,
   // which profile and model answer the chat, and the recent sessions across every profile.
   /** The Home page's Hermes card: gateway state, the active profile/model and recent sessions. */
@@ -912,6 +911,18 @@
           className: 'empty',
           textContent: b.hint ?? 'Hermes is not installed on this computer.',
         }),
+        // The gateway's typed hermes_missing failure: one actionable Retry — a machine that just
+        // installed Hermes recovers here without reopening the panel.
+        state.gateway?.error?.code === 'hermes_missing'
+          ? el(
+              'div',
+              { className: 'links' },
+              btn('Retry', retryGateway, {
+                k: 'home-gw-retry',
+                aria: 'Look for Hermes again and reconnect the gateway',
+              }),
+            )
+          : null,
       );
     const status = !b
       ? 'Detecting the agents on this computer…'
@@ -4701,161 +4712,12 @@
     );
   }
 
-  /** A Sign in link for a provider, disabled while a sign-in runs. */
-  const signIn = (p) =>
-    link('Sign in', () => act(`login:${p.id}`), {
-      k: `login:${p.id}`,
-      aria: `Sign in to ${p.label}`,
-      disabled: !!state.loggingIn,
-    });
-  /** A Connect link for a local server. */
-  const connect = (s) =>
-    link('Connect', () => act(`local:connect:${s.id}`), {
-      k: `local:connect:${s.id}`,
-      aria: `Connect ${s.label}`,
-    });
-  /** An Add key / Cancel link toggling the provider's key field. */
-  const addKey = (p) =>
-    link(ui.key === p.id ? 'Cancel' : 'Add key', () => toggleKey(p.id), {
-      k: `addkey:${p.id}`,
-      aria: `Add ${p.label} API key`,
-    });
-
-  // A connected account's key: replace it (saving under the same kind overwrites it), or add one next to a sign-in.
-  /** A Change key / Add key / Cancel link for a connected account's key. */
-  const changeKey = (p) =>
-    link(
-      ui.key === p.id ? 'Cancel' : p.keySaved ? 'Change key' : 'Add key',
-      () => toggleKey(p.id),
-      { k: `addkey:${p.id}`, aria: `${p.keySaved ? 'Change the' : 'Add a'} ${p.label} API key` },
-    );
-
   // Settings, one page per concern.
   const SIZE_TIPS = {
     default: 'My full size.',
     small: 'Half my size, so I take less of your screen.',
     cursor: 'I become a little arrow pointer, like your cursor.',
   };
-  // The runnable models, one optgroup per signed-in provider, values 'provider:modelId'; `current` is the selected one ('' for none).
-  /** One optgroup per signed-in provider of runnable models, values 'provider:modelId'. */
-  const modelOptgroups = (current) =>
-    state.providers
-      .filter((p) => p.on)
-      .map((p) =>
-        el(
-          'optgroup',
-          { label: p.label },
-          p.models.map((m) =>
-            el('option', {
-              value: `${p.id}:${m.id}`,
-              textContent: m.name,
-              selected: `${p.id}:${m.id}` === current,
-            }),
-          ),
-        ),
-      );
-  // The model a 'provider:modelId' names (undefined when it isn't listed), and its display name (the raw id when it isn't).
-  /** The model a 'provider:modelId' names, undefined when it isn't listed. */
-  const findModel = (v) => {
-    const i = v.indexOf(':');
-    return i < 0
-      ? undefined
-      : state.providers
-          .find((p) => p.id === v.slice(0, i))
-          ?.models.find((x) => x.id === v.slice(i + 1));
-  };
-  /** A model's display name, the raw value when it isn't listed. */
-  const modelName = (v) => findModel(v)?.name ?? v;
-  // A model select with a first option `first` (value ''), for the value `current`; onpick gets the select element.
-  /** A model select with a first option, for the value current. */
-  const modelSelect = (aria, k, current, first, onpick) =>
-    el(
-      'span',
-      { className: 'px field select' },
-      el(
-        'select',
-        { 'aria-label': aria, 'data-k': k, on: { change: (e) => onpick(e.target) } },
-        el('option', { value: '', textContent: first, selected: !current }),
-        modelOptgroups(current),
-      ),
-    );
-  // Effort: how hard a model thinks before it answers. A model's `levels` are the thinking levels it supports (none: it
-  // can't think). The stops are Off, then those levels; the automatic value ('') starts at the app default, 'low'.
-  const EFFORT_NAMES = {
-    off: 'Off',
-    low: 'Low',
-    medium: 'Medium',
-    high: 'High',
-    xhigh: 'Extra',
-    max: 'Max',
-    ultra: 'Ultra',
-  };
-  const EFFORT_HINT = 'Higher is smarter but slower.';
-  /** The slider's stops for a model: Off plus its thinking levels, null when it can't think. */
-  const effortStops = (m) =>
-    m?.levels?.length ? ['off', ...m.levels.filter((x) => x !== 'off')] : null;
-  // Where a slider starts: the slot's level when its model has it, else low, else the model's lowest level.
-  /** The slider's starting index: the slot's level when the model has it, else low, else the lowest. */
-  const effortStart = (stops, v) =>
-    stops.indexOf(stops.includes(v) ? v : stops.includes('low') ? 'low' : stops[1]);
-  // Max and Ultra can take a minute before the first word (GPT-6.2 Sol on Max: 37-52 s), so the hint says so.
-  /** The slider hint: Max and Ultra warn that answers can take a minute. */
-  const effortNote = (level) =>
-    level === 'max' || level === 'ultra' ? 'Much slower: answers can take a minute.' : EFFORT_HINT;
-  /** The standard effort hint paragraph. */
-  const effortHint = () => el('p', { className: 'why wrap effort-hint', textContent: EFFORT_HINT });
-  // The Effort slider for a slot ('default', a job kind, 'backup1' or 'backup2') running `value` ('provider:modelId').
-  // Nothing when no model is chosen; a note when the model can't think. hint: show the explanation under it.
-  /** The Effort slider for a slot running a model; null when none chosen, a note when it can't think. */
-  function effortRow(slot, value, hint = false) {
-    const m = findModel(value);
-    if (!m) return null;
-    const stops = effortStops(m);
-    if (!stops)
-      return el('p', { className: 'effort-none', textContent: "This model doesn't think." });
-    const ticks = el(
-      'div',
-      { className: 'effort-ticks', 'aria-hidden': 'true' },
-      stops.map((s, i) => {
-        const t = el('span', { textContent: EFFORT_NAMES[s] ?? s });
-        t.style.setProperty('--i', i);
-        return t;
-      }),
-    );
-    ticks.style.setProperty('--n', stops.length);
-    // Moving the thumb (input) highlights its stop; letting go (change) sends it.
-    const hintEl = hint ? effortHint() : null;
-    /** Highlights stop i: its tick, the thumb position and the aria value. */
-    const show = (i) => {
-      if (hintEl) hintEl.textContent = effortNote(stops[i]);
-      range.style.setProperty('--p', i / (stops.length - 1));
-      range.setAttribute('aria-valuetext', EFFORT_NAMES[stops[i]] ?? stops[i]);
-      [...ticks.children].forEach((t, j) => t.classList.toggle('on', j === i));
-    };
-    const range = el('input', {
-      type: 'range',
-      className: 'effort-range',
-      min: 0,
-      max: stops.length - 1,
-      step: 1,
-      value: effortStart(stops, state.efforts?.[slot] ?? ''),
-      'data-k': `effort_${slot}`,
-      'aria-label': `Effort for ${m.name}`,
-      on: {
-        input: (e) => show(Number(e.target.value)),
-        change: (e) => act(`effort_${slot}:${stops[Number(e.target.value)]}`),
-      },
-    });
-    show(Number(range.value));
-    return el(
-      'div',
-      { className: 'effort' },
-      el('p', { className: 'sub', textContent: 'Effort' }),
-      range,
-      ticks,
-      hintEl,
-    );
-  }
   /** The Model page: the Hermes pick, the gateway's profile roster, the provider keys and the gateway's own settings. */
   function modelPage() {
     // The Model page is the Hermes pick, the roster behind it, the keys and the settings: which
@@ -4870,8 +4732,8 @@
     return [hermesGroup(), profilesGroup(), envKeysGroup(), gatewaySettingsGroup()];
   }
   // The Hermes tab on the Model page: this app is the Hermes agent's interface — the profile it
-  // answers as and the model it runs on, with the way back to the app's own models. Both lists
-  // ride the detection snapshot: profiles from the CLI, models from its catalog cache.
+  // answers as and the model it runs on. Both lists ride the detection snapshot: profiles from
+  // the CLI, models from its catalog cache.
   /** The Hermes tab: the profile pick, the model pick and the current-backend status line. */
   function hermesGroup() {
     const b = (state.agents ?? []).find((x) => x.id === 'hermes');
@@ -4982,417 +4844,14 @@
             ),
           )
         : null,
-      on
-        ? link('Back to app models', () => act('agentbackend:app'), {
-            k: 'hermes-app-models',
-            aria: "Run the chat on the app's own models again",
-          })
-        : null,
       cur
         ? el('p', {
             className: 'why',
             role: 'status',
-            textContent:
-              cur.provider === 'app'
-                ? "The chat runs on the app's own models."
-                : `The chat runs through Hermes${cur.model ? ` on ${cur.model}` : ''}${
-                    cur.profile ? ` as the ${cur.profile} profile` : ''
-                  } now${cur.auto ? " — the default: this app is that agent's interface" : ''}.`,
+            textContent: `The chat runs through Hermes${cur.model ? ` on ${cur.model}` : ''}${
+              cur.profile ? ` as the ${cur.profile} profile` : ''
+            } now${cur.auto ? " — the default: this app is that agent's interface" : ''}.`,
           })
-        : null,
-    );
-  }
-  // Hybrid models: a fast default for chatting, and the jobs that switch to a model picked here, then back. Shown once
-  // an account is signed in. Each job's value is '' (the default model) or 'provider:modelId'.
-  /** The hybrid models group: a master switch and a model pick per job kind. */
-  function hybridGroup() {
-    const h = state.hybrid;
-    if (!h || !state.providers.some((p) => p.on)) return null;
-    // The master switch: off leaves only the title, description and switch; on shows the job rows as well.
-    const on = !!h.on;
-    return el(
-      'div',
-      { className: 'group' },
-      el(
-        'div',
-        { className: 'ghead' },
-        el('p', { className: 'wrap', textContent: 'A different model for each kind of job.' }),
-        on && h.active
-          ? el('p', {
-              className: 'why',
-              role: 'status',
-              textContent: `Using ${modelName(h.active)} for this job`,
-            })
-          : null,
-      ),
-      toggle(
-        'Use hybrid models',
-        'Or name one: "use Opus for this".',
-        on,
-        () => act('hybrid'),
-        'hybrid',
-      ),
-      on
-        ? el(
-            'div',
-            { className: 'setting' },
-            el('span', { id: 'lbl-heavyall' }, 'Set all jobs to'),
-            modelSelect('Set all jobs to', 'heavyall', '', 'Choose…', (sel) => {
-              if (sel.value) {
-                act(`heavyall:${sel.value}`);
-                sel.value = '';
-              }
-            }),
-          )
-        : null,
-      on
-        ? h.jobs.map((j) =>
-            el(
-              'div',
-              { className: 'slot' },
-              el(
-                'div',
-                { className: 'setting' },
-                el('span', { id: `lbl-heavy-${j.kind}` }, j.label),
-                modelSelect(
-                  `${j.label} model`,
-                  `heavy_${j.kind}`,
-                  j.value,
-                  'Default model',
-                  (sel) => act(`heavy_${j.kind}:${sel.value}`),
-                ),
-              ),
-              j.value ? effortRow(j.kind, j.value) : null,
-            ),
-          )
-        : null,
-    );
-  }
-  // If a limit is reached: up to two backup models, tried in order when a model hits its limit. Shown once an account
-  // is signed in. state.fallbacks.slots are the first and second backup ('' or 'provider:modelId').
-  /** The backup models group: up to two tried in order when a model hits its limit. */
-  function fallbackGroup() {
-    const f = state.fallbacks;
-    if (!f || !state.providers.some((p) => p.on)) return null;
-    // The master switch: off leaves only the title, description and switch; on shows the backups and their status.
-    const on = !!f.on;
-    const slots = f.slots ?? ['', ''];
-    /** Status lines for the models at their limit. */
-    const limits = (f.limited ?? []).map((x) =>
-      el('p', {
-        className: 'why',
-        role: 'status',
-        textContent: x.until
-          ? `${x.label} is at its limit until ${new Date(x.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
-          : `${x.label} is at its limit; I'll try it again soon`,
-      }),
-    );
-    const chain =
-      state.model && slots.some(Boolean)
-        ? `Order: ${[state.model.name, ...slots.filter(Boolean).map(modelName)].join(' → ')}`
-        : null;
-    /** One backup slot: its model pick and effort slider. */
-    const row = (i, label) =>
-      el(
-        'div',
-        { className: 'slot' },
-        el(
-          'div',
-          { className: 'setting' },
-          el('span', { id: `lbl-fallback-${i}` }, label),
-          modelSelect(label, `fallback_${i}`, slots[i - 1] ?? '', 'None', (sel) =>
-            act(`fallback_${i}:${sel.value}`),
-          ),
-        ),
-        slots[i - 1] ? effortRow(`backup${i}`, slots[i - 1]) : null,
-      );
-    return el(
-      'div',
-      { className: 'group' },
-      el(
-        'div',
-        { className: 'ghead' },
-        el('p', { className: 'wrap', textContent: 'Up to two, tried in order.' }),
-        on ? limits : null,
-        on && f.using
-          ? el('p', {
-              className: 'why',
-              role: 'status',
-              textContent: `Using ${modelName(f.using)} for now`,
-            })
-          : null,
-      ),
-      toggle(
-        'Use backup models',
-        'Switch when a model hits its limit.',
-        on,
-        () => act('backups'),
-        'backups',
-      ),
-      on ? row(1, 'First backup') : null,
-      on ? row(2, 'Second backup') : null,
-      on && chain ? el('p', { className: 'why wrap', textContent: chain }) : null,
-    );
-  }
-  // Subagents: specialists the chat hands background work to. Each runs on the model picked here; one with no model
-  // follows the model hybrid models set for its kind of job (when those are on), else it is not on the crew.
-  // The Codex (headless) engine for a subagent: its models, or one disabled option that says why it can't run here.
-  /** The Codex (headless) engine optgroup, or one disabled option saying why it cannot run. */
-  const codexOptgroup = (cx, current) =>
-    el(
-      'optgroup',
-      { label: 'Codex (headless)' },
-      cx?.ok
-        ? cx.models.map((m) =>
-            el('option', {
-              value: `codex:${m.id}`,
-              textContent: `${m.name} (Codex)`,
-              selected: `codex:${m.id}` === current,
-            }),
-          )
-        : [
-            el('option', {
-              value: '',
-              disabled: true,
-              textContent: `Codex unavailable: ${cx?.reason ?? 'not checked yet.'}`,
-            }),
-          ],
-    );
-  // A subagent's engine and model in one pick: a signed-in provider's model (API or Claude Code), or Codex.
-  /** A subagent's engine and model pick: a provider's models plus Codex. */
-  const crewSelect = (c, first, cx) => {
-    const sel = modelSelect(`${c.label} engine and model`, `crew_${c.id}`, c.value, first, (x) =>
-      act(`crew_${c.id}:${x.value}`),
-    );
-    sel.querySelector('select').append(codexOptgroup(cx, c.value));
-    return sel;
-  };
-  /** The subagents group: master switch, hand-off mode and each specialist pick. */
-  function subagentGroup() {
-    const sa = state.subagents;
-    if (!sa || (!state.providers.some((p) => p.on) && !sa.codex?.ok)) return null;
-    const on = !!sa.on,
-      hybridOn = !!(state.hybrid && state.hybrid.on);
-    return el(
-      'div',
-      { className: 'group' },
-      el(
-        'div',
-        { className: 'ghead' },
-        el('p', { className: 'wrap', textContent: 'Specialists I hand background work to.' }),
-      ),
-      toggle(
-        'Use subagents',
-        'Up to three at once. They report back.',
-        on,
-        () => act('subagents'),
-        'subagents',
-      ),
-      on
-        ? el(
-            'div',
-            { className: 'setting' },
-            el('span', { id: 'lbl-delegate' }, 'Hand off'),
-            picks(
-              'Hand off',
-              [
-                ['ask', 'When I ask'],
-                ['auto', 'On its own too'],
-              ],
-              sa.delegate ?? 'ask',
-              (x) => act(`delegate_${x}`),
-              'delegate',
-            ),
-          )
-        : null,
-      on
-        ? el('p', {
-            className: 'why wrap',
-            textContent:
-              sa.delegate === 'auto'
-                ? 'I also hand off long jobs myself.'
-                : 'Only when you ask for an agent.',
-          })
-        : null,
-      on
-        ? sa.crew.map((c) =>
-            el(
-              'div',
-              { className: 'slot' },
-              el(
-                'div',
-                { className: 'setting' },
-                el(
-                  'span',
-                  { id: `lbl-crew-${c.id}` },
-                  c.label,
-                  el('small', {
-                    className: 'wrap',
-                    textContent:
-                      c.via === 'hybrid' ? `${c.hint} Uses ${modelName(c.uses)}.` : c.hint,
-                  }),
-                ),
-                crewSelect(c, hybridOn ? 'Follow hybrid' : 'Off', sa.codex),
-              ),
-              c.value ? effortRow(`sub_${c.id}`, c.value) : null,
-            ),
-          )
-        : null,
-    );
-  }
-  // A local server: connected (a lit dot) or not, its address if it was added, and why its models aren't in the
-  // Model menu (not running, or none can see images). Ollama and LM Studio disconnect; added ones are removed.
-  /** A local server row: connection state, address tooltip, and Connect/Disconnect/Remove. */
-  function serverRow(x) {
-    const remove = armed(
-      x.custom ? 'Remove' : 'Disconnect',
-      'Confirm',
-      `local:remove:${x.id}`,
-      `local:remove:${x.id}`,
-      `${x.custom ? 'Remove' : 'Disconnect'} ${x.label}`,
-    );
-    return el(
-      'li',
-      { className: 'acct' },
-      el(
-        'div',
-        { className: 'setting' },
-        // An added server's address is in its name's tooltip, so every row stays one line.
-        el(
-          'span',
-          { className: 'acct-name' },
-          el(
-            'span',
-            {
-              className: 'acct-label',
-              'data-tip': x.baseUrl ?? null,
-              tabIndex: x.baseUrl ? 0 : null,
-              'aria-describedby': x.baseUrl ? `addr-${x.id}` : null,
-            },
-            x.label,
-            x.baseUrl
-              ? el('span', { className: 'sr-only', id: `addr-${x.id}`, textContent: x.baseUrl })
-              : null,
-          ),
-          x.on
-            ? el('span', {
-                className: 'led on',
-                role: 'img',
-                'aria-label': 'Connected',
-                'data-tip': 'Connected',
-              })
-            : null,
-        ),
-        el(
-          'span',
-          { className: 'row-btns' },
-          x.on
-            ? remove
-            : x.custom
-              ? el('span', { className: 'links' }, connect(x), remove)
-              : connect(x),
-        ),
-      ),
-      x.note ? el('p', { className: 'empty note', textContent: x.note }) : null,
-    );
-  }
-  // Any other OpenAI-compatible server (llama.cpp, vLLM, oMLX…): a name, its address, a key if it needs one, and
-  // whether its models can see images (most servers don't say). Saved once it answers; the sidecar says if it didn't.
-  const ADD = 'local-add';
-  /** The Add a server row: name, address, optional key and images toggle, saved once it answers. */
-  function addServerRow() {
-    const a = ui.add,
-      open = ui.key === ADD;
-    /** A text input bound to the add-form's property. */
-    const field = (id, prop, label, o = {}) =>
-      el(
-        'span',
-        { className: 'px field' },
-        el('input', {
-          id,
-          value: a[prop],
-          'aria-label': label,
-          placeholder: o.placeholder ?? label,
-          type: o.type ?? 'text',
-          autocomplete: 'off',
-          spellcheck: false,
-          maxLength: o.max ?? 200,
-          on: {
-            input: (e) => {
-              a[prop] = e.target.value;
-            },
-            keydown: (e) => {
-              if (e.key === 'Enter') save();
-              else if (e.key === 'Escape') {
-                e.stopPropagation();
-                closeKey();
-              }
-            },
-          },
-        }),
-      );
-    /** Validates name and address, then sends the new server to the sidecar. */
-    const save = () => {
-      const label = a.label.trim(),
-        url = a.url.trim();
-      if (!label) return $(`${ADD}-name`)?.focus() ?? $(`key-${ADD}`)?.focus();
-      if (!url) return $(`${ADD}-url`)?.focus();
-      ui.addSent = (state.localServers ?? []).length;
-      send({ type: 'panel_local_add', label, baseUrl: url, key: a.key.trim(), images: a.images });
-    };
-    return el(
-      'li',
-      { className: `acct${open ? ' open' : ''}` },
-      el(
-        'div',
-        { className: 'setting' },
-        el(
-          'span',
-          {
-            className: 'acct-label',
-            'data-tip': 'llama.cpp, vLLM, oMLX or any OpenAI-compatible server.',
-          },
-          'Another server',
-        ),
-        el(
-          'span',
-          { className: 'row-btns' },
-          link(open ? 'Cancel' : 'Add server', () => toggleKey(ADD), {
-            k: `addkey:${ADD}`,
-            aria: open ? 'Cancel adding a server' : 'Add a server',
-          }),
-        ),
-      ),
-      open
-        ? el(
-            'div',
-            { className: 'addserver', 'data-anim': `key-${ADD}` },
-            el(
-              'div',
-              { className: 'keyform' },
-              field(`key-${ADD}`, 'label', 'Server name', { placeholder: 'Name', max: 40 }),
-              field(`${ADD}-url`, 'url', 'Server address', {
-                placeholder: 'http://127.0.0.1:8080',
-                max: 500,
-              }),
-            ),
-            el(
-              'div',
-              { className: 'keyform' },
-              field(`${ADD}-key`, 'key', 'API key (optional)', { type: 'password', max: 1000 }),
-              btn('Save', save, { k: `save:${ADD}` }),
-            ),
-            toggle(
-              'Its models can see images',
-              "Most servers don't say, so tell me.",
-              a.images,
-              () => {
-                a.images = !a.images;
-                render(`img:${ADD}`);
-              },
-              `img:${ADD}`,
-            ),
-          )
         : null,
     );
   }
@@ -6723,6 +6182,10 @@
     if (m.kind === 'state') {
       const first = !state;
       state = m.state;
+      // G1 insurance: the state push carries the gateway's truth (panelState().gateway); seed the
+      // console with it so a panel opened after the gateway connected is correct before the next
+      // gatewayState push (the push only fires on connect/close).
+      window.AgentsConsole?.seedGateway?.(m.state?.gateway);
       if (ui.arm && !document.querySelector(`[data-k="${CSS.escape(ui.arm)}"]`)) ui.arm = null;
       render(null, first);
       if (m.state.tab) show(m.state.tab, true); // opened for a reason (asked with nothing signed in: the Model page)

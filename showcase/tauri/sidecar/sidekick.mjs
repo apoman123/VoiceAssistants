@@ -294,15 +294,7 @@ import {
   writeChord,
   writeChords,
 } from './platform.mjs';
-import {
-  openAuth,
-  accountKeys,
-  fallbackModel,
-  keyCards,
-  keyKinds,
-  seesImages,
-  signInCards,
-} from './providers.mjs';
+import { openAuth, accountKeys, fallbackModel, keyKinds, seesImages } from './providers.mjs';
 import {
   OLLAMA,
   connectLocal,
@@ -830,6 +822,58 @@ if (tts().id === 'neutts')
 // attaches to an existing one instead of spawning a second.
 let hermesGateway = null;
 
+// The gateway's state as the sidecar sees it: pushed on every change (gatewayState) and carried
+// by panelState(), so a panel opened late still reads the truth (G1) and every failure says why
+// (G2). `error` is { code, message } | null — the code is one of the typed failures
+// hermes-gateway.mjs throws (hermes_missing, serve_not_ready, token_missing, ready_timeout) and
+// the message is the user-facing copy, so the panel never shows an endless "Loading…".
+let gatewayStatus = { connected: false, baseUrl: null, error: null, at: 0 };
+
+/** Pushes the gateway state to the panel. `error`/`baseUrl` are additive to the old push shape. */
+function pushGatewayState() {
+  send({
+    type: 'panel',
+    msg: {
+      kind: 'agents',
+      view: 'gatewayState',
+      connected: gatewayStatus.connected,
+      baseUrl: gatewayStatus.baseUrl,
+      error: gatewayStatus.error,
+    },
+  });
+}
+
+/**
+ * The user-facing copy for a typed gateway failure: every state names what happened and what
+ * to do (the hermes_missing copy mirrors the registry hint, agentregistry.mjs). Failures that
+ * carry no code (a socket closed mid-handshake, a refused dial) keep their message as-is.
+ */
+function gatewayError(e) {
+  const message =
+    e?.code === 'hermes_missing'
+      ? 'Hermes is not installed on this computer. Install it from hermes-agent.nousresearch.com/docs, then refresh.'
+      : e?.code === 'serve_not_ready'
+        ? `The Hermes gateway didn't start on port ${e.port} within ${Math.round((e.timeoutMs ?? 0) / 1000)}s. Check \`hermes serve --status\`, then retry.`
+        : e?.code === 'token_missing'
+          ? `The dashboard at ${e.baseUrl} isn't a Hermes server (no session token). Another app may own that port.`
+          : e?.code === 'ready_timeout'
+            ? "The Hermes gateway didn't finish connecting within 20 s. It may be busy — retry."
+            : e?.message || 'The Hermes gateway is not connected.';
+  return { code: e?.code ?? null, message };
+}
+
+/** Records a gateway failure (typed code + copy) and pushes it; the backoff decision is
+ *  scheduleGatewayReconnect's, which stops on hermes_missing. */
+function noteGatewayFailure(e) {
+  gatewayStatus = {
+    connected: false,
+    baseUrl: e?.baseUrl ?? gatewayStatus.baseUrl,
+    error: gatewayError(e),
+    at: Date.now(),
+  };
+  pushGatewayState();
+}
+
 // The Hermes gateway is single-instance per host and gets restarted (provider/config changes,
 // updates). When its connection drops the panel would otherwise stay disconnected until the whole
 // app restarts, so reconnect on close with backoff — unless the sidecar itself is quitting.
@@ -840,14 +884,16 @@ let gatewayReconnectAttempt = 0;
 /** Schedules a delayed reconnect to the local Hermes gateway, backing off between attempts. */
 function scheduleGatewayReconnect() {
   if (gatewayWantedDown || gatewayReconnectTimer) return;
+  // hermes_missing: there is no binary to spawn and nothing to attach to, so auto-retrying
+  // would re-probe and fail on a loop forever (G3). The panel's Retry (gateway.retry) is the
+  // wake-up; transient failures keep the 2 s → 30 s backoff below.
+  if (gatewayStatus.error?.code === 'hermes_missing') return;
   const delay = Math.min(30_000, 2_000 * 2 ** gatewayReconnectAttempt);
   gatewayReconnectAttempt += 1;
   gatewayReconnectTimer = setTimeout(() => {
     gatewayReconnectTimer = null;
     if (gatewayWantedDown) return;
-    ensureHermesServer({ log: (kind, data) => logLine(kind, data) })
-      .then((baseUrl) => connectHermesGateway(baseUrl))
-      .catch(() => scheduleGatewayReconnect());
+    bringUpHermesGateway();
   }, delay);
   gatewayReconnectTimer.unref?.();
 }
@@ -876,8 +922,12 @@ async function connectHermesGateway(baseUrl) {
     }),
   );
   const onGatewayClose = () => {
-    if (hermesGateway === gw) hermesGateway = null;
-    send({ type: 'panel', msg: { kind: 'agents', view: 'gatewayState', connected: false } });
+    if (hermesGateway !== gw) return; // a newer connection already took over
+    hermesGateway = null;
+    // A dropped connection is transient, not a typed failure: the backoff retries below and
+    // the panel shows "Reconnecting…".
+    gatewayStatus = { ...gatewayStatus, connected: false, error: null, at: Date.now() };
+    pushGatewayState();
     scheduleGatewayReconnect();
   };
   gw.on('close', onGatewayClose);
@@ -891,15 +941,14 @@ async function connectHermesGateway(baseUrl) {
         client: { name: 'voiceassistants', version: VERSION, kind: 'desktop' },
       })
       .catch(() => {});
-    send({
-      type: 'panel',
-      msg: { kind: 'agents', view: 'gatewayState', connected: true, baseUrl },
-    });
+    gatewayStatus = { connected: true, baseUrl, error: null, at: Date.now() };
+    pushGatewayState();
     logLine('hermes_gateway_connected', { baseUrl });
     gatewayReconnectAttempt = 0; // a healthy connection resets the reconnect backoff
   } catch (e) {
-    logLine('hermes_gateway_connect_failed', { message: e?.message });
+    logLine('hermes_gateway_connect_failed', { message: e?.message, code: e?.code ?? null });
     if (hermesGateway === gw) hermesGateway = null;
+    noteGatewayFailure(e);
     scheduleGatewayReconnect();
   }
 }
@@ -927,6 +976,41 @@ function gatewayRpcReply(m, r, result) {
  * `respond`, or run an RPC and return its result to the panel.
  */
 async function handleHermesGateway(m) {
+  // The panel's Retry (G3): re-run the whole bring-up — presence probe, discovery/spawn,
+  // connect — and answer with the outcome. Pure dispatch: m.params is never read or logged
+  // (the config-family rule). Idempotent by construction: `hermes serve` is single-instance
+  // per host and serverProc is module-level, so a retry never double-spawns; a stale socket
+  // is closed first so the reconnect backoff cannot fire a second bring-up behind our back.
+  if (m.method === 'gateway.retry') {
+    gatewayReconnectAttempt = 0;
+    if (gatewayReconnectTimer) {
+      clearTimeout(gatewayReconnectTimer);
+      gatewayReconnectTimer = null;
+    }
+    if (hermesGateway) {
+      const stale = hermesGateway;
+      hermesGateway = null;
+      stale.close();
+    }
+    hermesCheck = null; // the presence cache is stale by definition: the user asked to look again
+    gatewayStatus = { ...gatewayStatus, error: null, at: Date.now() };
+    dropBackends();
+    refreshAgentBackends();
+    await bringUpHermesGateway();
+    // The outcome rides gatewayState pushes while this runs; the reply confirms it.
+    const ok = gatewayStatus.connected;
+    return gatewayRpcReply(
+      m,
+      ok
+        ? { ok: true }
+        : { ok: false, error: gatewayStatus.error ?? { message: 'gateway not connected' } },
+      {
+        connected: gatewayStatus.connected,
+        baseUrl: gatewayStatus.baseUrl,
+        error: gatewayStatus.error,
+      },
+    );
+  }
   if (!hermesGateway)
     return {
       type: 'panel',
@@ -934,7 +1018,13 @@ async function handleHermesGateway(m) {
         kind: 'agents',
         view: 'gatewayRpc',
         echo: m.echo ?? null,
-        error: { message: 'gateway not connected' },
+        // Extended with the recorded failure's copy when there is one, so the panel's typed
+        // error frame can show why it is down and offer Retry instead of a bare "not connected".
+        error: {
+          message: gatewayStatus.error
+            ? `gateway not connected: ${gatewayStatus.error.message}`
+            : 'gateway not connected',
+        },
       },
     };
   if (m.action === 'respond') {
@@ -1285,9 +1375,22 @@ async function handleHermesGateway(m) {
   };
 }
 
-ensureHermesServer({ log: (kind, data) => logLine(kind, data) })
-  .then((baseUrl) => connectHermesGateway(baseUrl))
-  .catch(() => scheduleGatewayReconnect());
+/**
+ * Brings the gateway up from scratch: presence probe, discovery-attach or spawn, then connect.
+ * Every failure is recorded in gatewayStatus (typed code + copy) and the backoff takes it from
+ * there — hermes_missing stops the backoff until the panel's Retry (gateway.retry) wakes it.
+ * Boot, the reconnect timer and gateway.retry all run this one path.
+ */
+function bringUpHermesGateway() {
+  return ensureHermesServer({ log: (kind, data) => logLine(kind, data) })
+    .then((baseUrl) => connectHermesGateway(baseUrl))
+    .catch((e) => {
+      noteGatewayFailure(e);
+      scheduleGatewayReconnect();
+    });
+}
+
+bringUpHermesGateway();
 // Read once, and again later if the keychain couldn't be read yet (locked at login, or its prompt unanswered): before,
 // one failed read left spoken replies off until the app restarted.
 /** Loads every service's key once, retrying while the keychain can't be read. */
@@ -2819,22 +2922,23 @@ function thinkingFor(slot, provider, model) {
   return resolveEffort(setting, supported, CHAT_THINKING) ?? undefined;
 }
 /** Whether the Hermes agent is installed here (cached briefly; the probe is a version call). */
-let hermesCheck = null; // { at, found } — the last presence probe
+let hermesCheck = null; // { at, found, version } — the last presence probe
+let hermesStatusProbing = false; // menu()'s background probe is in flight (no duplicate probes)
 async function hermesAvailable() {
   if (hermesCheck && Date.now() - hermesCheck.at < 60_000) return hermesCheck.found;
   const p = await hermesPresence({ env: process.env }).catch(() => null);
-  hermesCheck = { at: Date.now(), found: !!p?.found };
+  hermesCheck = { at: Date.now(), found: !!p?.found, version: p?.version ?? null };
   return hermesCheck.found;
 }
 /**
  * The backend the chat runs on right now: the picked agent, else Hermes when it is installed
  * (this app is Hermes' interface — the desktop pane, the phone and the voice loop all talk to
  * it), else null, the app's own model route. The profile pick rides along: it is the Hermes
- * profile the chat answers as.
+ * profile the chat answers as. A legacy {provider:'app'} pick reads as auto (the app backend
+ * is retired), so it falls through to the same Hermes-when-installed check as no pick at all.
  */
 async function effectiveBackend() {
-  const b = config.agentBackend;
-  if (b?.provider === 'app') return null;
+  const b = config.agentBackend?.provider === 'app' ? null : config.agentBackend;
   if (b?.provider === 'hermes') return { ...b, profile: b.profile ?? config.hermesProfile ?? null };
   return (await hermesAvailable())
     ? { provider: 'hermes', model: null, profile: config.hermesProfile ?? null }
@@ -3475,7 +3579,12 @@ async function readyAgent() {
   const backend = await effectiveBackend();
   if (!backend && !ensureModel()) {
     openPanel('model');
-    return 'Sign in to an AI provider first: I opened the Model page for you. Then ask me again!';
+    // The app's own model route is retired: with no Hermes here, the note says how to get one
+    // (the gateway's recorded failure copy when there is one) instead of the old sign-in line.
+    const why =
+      gatewayStatus.error?.message ??
+      'Hermes is not installed on this computer. Install it from hermes-agent.nousresearch.com/docs, then refresh.';
+    return `Hermes isn't installed/connected yet — ${why} I opened the Model page.`;
   }
   if (!backend && config.provider === 'local') {
     if (!getModel(config.model)) await syncLocal();
@@ -5165,14 +5274,25 @@ async function saveDiagnostics() {
 
 /** The right-click menu: the basics. Everything else (memory, model, settings, updates) is in the panel. */
 function menu() {
-  const current = getModel(config.model);
+  // The tray status line is Hermes-shaped (W3): the presence cache's verdict with the version
+  // and the profile pick — never "Not signed in". A cold (or expired) cache probes in the
+  // background and re-renders the menu when the verdict lands.
+  if ((!hermesCheck || Date.now() - hermesCheck.at >= 60_000) && !hermesStatusProbing) {
+    hermesStatusProbing = true;
+    hermesAvailable()
+      .then(() => menu())
+      .catch(() => {})
+      .finally(() => {
+        hermesStatusProbing = false;
+      });
+  }
   const status = busy
     ? `${lookName()} is working…`
     : loggingIn
       ? `Signing in to ${PROVIDER_LABELS[loggingIn]}…`
-      : current
-        ? `${current.name} · ${PROVIDER_LABELS[config.provider] ?? config.provider}`
-        : 'Not signed in';
+      : hermesCheck?.found
+        ? `Hermes v${hermesCheck.version ?? '?'} · ${config.hermesProfile ?? 'the active profile'}`
+        : 'Hermes not installed';
   const items = [
     { id: 'status', label: status, enabled: false },
     { sep: true },
@@ -5370,6 +5490,9 @@ async function onHermesAbilities(m) {
 function panelState() {
   const current = getModel(config.model);
   const doing = activity.doing();
+  // A legacy {provider:'app'} pick reads as auto (the app backend is retired), so the panel's
+  // view of the chat backend is hermes-or-null, like effectiveBackend.
+  const backendPick = config.agentBackend?.provider === 'app' ? null : config.agentBackend;
   return {
     version: VERSION,
     whatsNewFrom: config.whatsNewFrom ?? null,
@@ -5377,17 +5500,22 @@ function panelState() {
     // backend and the Home page's Hermes card.
     agents: backendsSnapshot() ?? [],
     chatBackend:
-      config.agentBackend?.provider === 'app'
-        ? { provider: 'app' }
-        : hermesInstalled() || config.agentBackend?.provider === 'hermes'
-          ? {
-              provider: 'hermes',
-              model: config.agentBackend?.model ?? null,
-              profile: config.hermesProfile ?? config.agentBackend?.profile ?? null,
-              auto: !config.agentBackend,
-            }
-          : null,
+      hermesInstalled() || backendPick?.provider === 'hermes'
+        ? {
+            provider: 'hermes',
+            model: backendPick?.model ?? null,
+            profile: config.hermesProfile ?? backendPick?.profile ?? null,
+            auto: !backendPick,
+          }
+        : null,
     hermesHome: homeHermes?.data ?? null,
+    // The gateway's state as the sidecar sees it (G1/G2): a panel opened late reads the truth
+    // here instead of waiting for the next push, and `error` carries the typed failure + copy.
+    gateway: {
+      connected: gatewayStatus.connected,
+      baseUrl: gatewayStatus.baseUrl,
+      error: gatewayStatus.error,
+    },
     os: MAC ? 'mac' : process.platform === 'win32' ? 'win' : LINUX ? 'linux' : 'other',
     snap: SNAP_OK,
     // Wayland: shortcuts are commands bound in the desktop's settings (bind), and there's no Cursor size.
@@ -5397,9 +5525,9 @@ function panelState() {
       ? { state: 'busy', text: doing ?? 'Thinking' }
       : loggingIn
         ? { state: 'busy', text: loginStatus || `Signing in to ${PROVIDER_LABELS[loggingIn]}` }
-        : current || config.agentBackend || hermesInstalled()
+        : hermesInstalled() || backendPick?.provider === 'hermes'
           ? { state: 'ready', text: 'Ready' }
-          : { state: 'off', text: 'Not signed in' },
+          : { state: 'off', text: 'Hermes not installed' },
     busy,
     canNew: !busy && !!session?.messages.length,
     // The type-to-ask shortcut, for the Ask button's tooltip (none on Wayland).
@@ -5440,39 +5568,6 @@ function panelState() {
           providerLabel: PROVIDER_LABELS[config.provider] ?? config.provider,
         }
       : null,
-    providers: MENU_PROVIDERS.map((p) => {
-      const meta = AUTH_PROVIDERS.find((x) => x.value === p);
-      const on = !!signedIn.get(p);
-      return {
-        id: p,
-        label: PROVIDER_LABELS[p] ?? p,
-        on,
-        method:
-          p === 'local'
-            ? 'local'
-            : OAUTH[p] && (!meta || meta.methods.includes('oauth'))
-              ? 'oauth'
-              : meta?.methods?.includes('apikey')
-                ? 'key'
-                : null,
-        key: !!meta?.methods?.includes('apikey'), // also takes an API key (Claude and ChatGPT next to their sign-in)
-        // How it's connected, for the Change key and Remove links: signed in, and/or a key saved.
-        signedIn: !!oauthOn.get(p),
-        keySaved: !!meta && apiKeyStorageKeys(p).some((k) => storedKeys.has(k)),
-        // Kimi and Xiaomi: which kind of key is being added (plan or pay-per-token).
-        kinds:
-          meta && keyKinds(meta).length > 1
-            ? keyKinds(meta).map(([id, label, billing]) => ({ id, label, billing }))
-            : null,
-        models: on
-          ? runnable(p).map((mm) => ({
-              id: mm.id,
-              name: mm.name,
-              levels: mm.supportsThinking ? levelsOf(p, mm.id) : [],
-            }))
-          : [],
-      };
-    }),
     // The Model page's local rows: each server, connected or not, and why its models aren't in the menu.
     localServers: servers().map((x) => {
       const on = storedKeys.has(`local:${x.id}`),
@@ -6146,25 +6241,22 @@ async function onMenu(id, via) {
     if (small) panelNote('A small model like this works best with Lite mode on (just below).');
     if (p === 'local') measureLocal(config.model).catch(() => {});
   } else if (id.startsWith('agentbackend:')) {
-    // The Model page's agent pick: the chat runs through that agent from the next turn on;
-    // 'app' (or the legacy 'off') forces the app's own models; nothing picked means auto —
-    // Hermes when it is installed here.
+    // The Model page's agent pick: the chat runs through Hermes from the next turn on. The app
+    // backend is retired — 'app'/'off' picks are gone — and a legacy {provider:'app'} config
+    // reads as auto at read time (effectiveBackend); nothing picked means auto: Hermes when it
+    // is installed here.
     const [, provider, ...rest] = id.split(':');
-    config.agentBackend =
-      provider === 'off' || provider === 'app'
-        ? { provider: 'app' }
-        : { provider, model: rest.join(':') || null };
+    if (provider !== 'hermes') return;
+    config.agentBackend = { provider, model: rest.join(':') || null };
     agent = null; // the next turn builds on the new backend
     agentRoute = null;
     saveConfig();
     menu();
     panel();
     say(
-      config.agentBackend.provider === 'app'
-        ? "Back to the app's own models."
-        : `The chat now runs through ${config.agentBackend.provider}${
-            config.agentBackend.model ? ` on ${config.agentBackend.model}` : ''
-          }. Ask it something, or switch back on the Model page.`,
+      `The chat now runs through Hermes${
+        config.agentBackend.model ? ` on ${config.agentBackend.model}` : ''
+      }. Ask it something, or switch it on the Model page.`,
       'happy',
     );
   } else if (id.startsWith('hermesprofile:')) {
@@ -6636,7 +6728,9 @@ const introFacts = () =>
 async function startIntro() {
   if (intro) return ob({ kind: 'chat_state', status: 'busy' });
   await refreshAuth();
-  if (!ensureModel()) return ob({ kind: 'chat_state', status: 'no_model' });
+  // The intro chat runs on the chat's backend: Hermes when it is installed (W2). `no_model`
+  // only when Hermes is absent, and the guide's copy for that is the install hint.
+  if (!(await effectiveBackend())) return ob({ kind: 'chat_state', status: 'no_model' });
   intro = { n: 0 };
   introKnown = new Set(listFacts().map((f) => f.id));
   beforeIntro = session?.messages.length ? session : null;
@@ -6701,7 +6795,6 @@ async function introAnswer(text) {
 // ---------- setup guide ----------
 /** Sends the setup guide everything it shows: platform, keys, model, voice, brain and step state. */
 function obState() {
-  const current = getModel(config.model);
   ob({
     kind: 'state',
     platform: process.platform,
@@ -6714,12 +6807,18 @@ function obState() {
     sizes: SIZES,
     step: config.onboardStep ?? 0,
     voiceMode: voiceModeOf(config), // the step-2 pick: Classic (any brain) or Live (a Gemini Live call, needs a Gemini key)
-    oauth: signInCards(Object.keys(OAUTH), (id) => oauthOn.get(id), PROVIDER_LABELS),
-    apikey: keyCards(AUTH_PROVIDERS, (id) => keyOn.get(id)),
-    connected:
-      current && signedIn.get(config.provider)
-        ? { provider: PROVIDER_LABELS[config.provider] ?? config.provider, model: current.name }
-        : null,
+    // The guide's Agent step (§2.4): what the presence probe found and the gateway's live state.
+    // The sidekick auto-wires the gateway, so the step renders detection + a Retry — never a
+    // sign-in card. Fed from the hermesCheck cache and gatewayStatus.
+    hermes: {
+      found: !!hermesCheck?.found,
+      version: hermesCheck?.version ?? null,
+      gateway: {
+        connected: gatewayStatus.connected,
+        baseUrl: gatewayStatus.baseUrl,
+        error: gatewayStatus.error,
+      },
+    },
     keys: keys(),
     actions: config.allowActions,
     login: login.supported ? login.on : null,
@@ -6833,6 +6932,15 @@ async function onGuide(m) {
     onboarding = true;
     await refreshAuth();
     await voiceKeysLoaded;
+    // The guide's Agent step re-probes (§2.4): drop the presence cache so a Retry after
+    // installing Hermes sees the truth, and wake a gateway that gave up on hermes_missing.
+    hermesCheck = null;
+    const found = await hermesAvailable();
+    if (found && !hermesGateway && gatewayStatus.error?.code === 'hermes_missing') {
+      gatewayReconnectAttempt = 0;
+      gatewayStatus = { ...gatewayStatus, error: null, at: Date.now() };
+      bringUpHermesGateway();
+    }
     obState();
   } else if (m.type === 'ob_closed') {
     onboarding = false;
@@ -6893,15 +7001,7 @@ async function onGuide(m) {
       const p = problem('key', e, { store: KEY_STORE });
       note(p.text, true, p);
     });
-  } else if (m.type === 'ob_login' && OAUTH[m.provider])
-    oauthLogin(m.provider, typeof m.id === 'string' ? m.id.slice(0, 40) : undefined);
-  else if (m.type === 'ob_login_cancel') cancelLogin(typeof m.id === 'string' ? m.id : undefined);
-  else if (m.type === 'ob_apikey')
-    apiKeyLogin(m.provider, String(m.key ?? '')).catch((e) => {
-      const p = problem('key', e, { store: KEY_STORE });
-      ob({ kind: 'login', provider: m.provider, phase: 'error', error: p.text, ...linked(p) });
-    });
-  else if (m.type === 'ob_files') ob({ kind: 'files', status: await filesStatus(!!m.request) });
+  } else if (m.type === 'ob_files') ob({ kind: 'files', status: await filesStatus(!!m.request) });
   else if (m.type === 'set_actions') {
     config.allowActions = !!m.on;
     agents.setAllow(config.allowActions);
@@ -6997,17 +7097,19 @@ const gitWorkspace = createGitWorkspace({
 // model changes the desktop chat from its next turn on. Side-effect-light (no say()/menu()) —
 // the desktop panel refreshes when it is open.
 const lanConfig = {
-  readBackend: () =>
-    config.agentBackend?.provider === 'app'
-      ? { provider: 'app' }
-      : hermesInstalled() || config.agentBackend?.provider === 'hermes'
-        ? {
-            provider: 'hermes',
-            model: config.agentBackend?.model ?? null,
-            profile: config.hermesProfile ?? config.agentBackend?.profile ?? null,
-            auto: !config.agentBackend,
-          }
-        : null,
+  // The phone sees hermes-or-null: a legacy {provider:'app'} pick reads as auto (the app
+  // backend is retired), same as effectiveBackend.
+  readBackend: () => {
+    const b = config.agentBackend?.provider === 'app' ? null : config.agentBackend;
+    return hermesInstalled() || b?.provider === 'hermes'
+      ? {
+          provider: 'hermes',
+          model: b?.model ?? null,
+          profile: config.hermesProfile ?? b?.profile ?? null,
+          auto: !b,
+        }
+      : null;
+  },
   setProfile: (name) => {
     config.hermesProfile = name || null;
     agent = null; // the next turn builds on the new profile
@@ -7755,17 +7857,13 @@ setTimeout(() => checkUpdates(), 20_000);
 setInterval(() => checkUpdates(), 6 * 3600_000);
 voiceConfig();
 refreshCodex(); // the crew's Codex slots count only once the CLI is checked, so check now, not just when the panel opens
-// First run (or setup never finished): open the guide.
-// v2 added the "Control apps" (Accessibility) permission: people who finished setup before that
-// get the guide once more, on the permissions step.
-/** The setup version people have finished; anyone older gets the guide again. */
+// First run (W6): NO guide window — the gateway auto-wires at boot and the panel opens once on
+// Home instead (the deferred-open precedent is whatsnew below). The setup guide survives as an
+// optional tour (Settings → Help, or the tray's Setup action); the v2 re-gate that re-opened it
+// for older setups is deleted with it. `onboarded` keeps its meaning — true after the first
+// launch — which is what whatsNewOnStart reads, so the mark below must run after that block.
+/** The setup version a finished guide records (ob_done). */
 const SETUP_VERSION = 2;
-if (config.onboarded && (config.setupVersion ?? 0) < SETUP_VERSION) {
-  config.onboarded = false;
-  config.onboardStep = 1;
-  saveConfig();
-}
-if (!config.onboarded) send({ type: 'onboarding' });
 // Just updated: the panel opens on What's new by itself, once, a moment after launch. whatsNewFrom (the version
 // before) marks which changes are this update's.
 {
@@ -7780,4 +7878,9 @@ if (!config.onboarded) send({ type: 'onboarding' });
     saveConfig();
   }
   if (w.open) setTimeout(() => openPanel('whatsnew'), 2500);
+}
+if (!config.onboarded) {
+  config.onboarded = true;
+  saveConfig();
+  setTimeout(() => openPanel('home'), 2500);
 }

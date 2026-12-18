@@ -1759,16 +1759,105 @@ window.AgentsConsole = (() => {
   // The latest gateway status.update message ({kind, text}), shown as a strip so the agent's live
   // status — including provider trouble that would otherwise be a silent hang — stays visible.
   let gwStatus = null;
+  // The connection's failure state: the sidecar's typed error ({code, message} | null) for the
+  // strip, whether the gateway has ever been up (a drop after a first connect is a reconnect, not
+  // a boot), and whether a real gatewayState push has arrived (after which the panel-state seed
+  // stands down — the push owns the connection state from then on).
+  let gwError = null;
+  let gwEverConnected = false;
+  let gwPushed = false;
 
-  /** The gateway status strip: the latest status.update message, or null when there is none. */
-  const gatewayStatusLine = () =>
-    gwStatus?.text
-      ? el(
+  /** The strip's copy for a typed gateway failure — the onboarding spec's table verbatim: the code
+   *  picks the sentence and the error's own figures (port, readiness budget, baseUrl) fill its
+   *  blanks; an unknown code falls back to the server's message. */
+  const gatewayErrorCopy = (err) => {
+    if (!err) return '';
+    switch (err.code) {
+      case 'hermes_missing':
+        return 'Hermes is not installed on this computer. Install it from hermes-agent.nousresearch.com/docs, then refresh.';
+      case 'serve_not_ready': {
+        const port = err.port != null ? ` on port ${err.port}` : '';
+        const within = err.timeoutMs != null ? ` within ${Math.round(err.timeoutMs / 1000)}s` : '';
+        return `The Hermes gateway didn't start${port}${within}. Check \`hermes serve --status\`, then retry.`;
+      }
+      case 'token_missing': {
+        const at = err.baseUrl ? ` at ${err.baseUrl}` : '';
+        return `The dashboard${at} isn't a Hermes server (no session token). Another app may own that port.`;
+      }
+      case 'ready_timeout':
+        return "The Hermes gateway didn't finish connecting within 20 s. It may be busy — retry.";
+      default:
+        return err.message ?? 'The Hermes gateway could not connect.';
+    }
+  };
+
+  /** The Retry on the connection strip: gateway.retry re-probes detection and re-runs the connect
+   *  (the sidecar pushes the outcome as a gatewayState); the RPC reply only confirms the dispatch. */
+  const sendGatewayRetry = () => {
+    send({ type: 'hermes_gateway', method: 'gateway.retry', echo: 'gwtretry' });
+  };
+
+  /** The gateway status strip(s): the connection state — connecting on the boot, reconnecting
+   *  after a drop, or the typed failure with its Retry — plus the latest status.update message.
+   *  Null when connected with nothing to say (the common case). Every state is concrete: never an
+   *  endless "Loading…". */
+  const gatewayStatusLine = () => {
+    const strips = [];
+    if (!gwConnected)
+      strips.push(
+        gwError
+          ? el(
+              'div',
+              {
+                class: 'hz-gateway-status',
+                'data-kind': 'error',
+                role: 'alert',
+                style: 'gap: var(--hz-space-sm)',
+              },
+              el('span', { class: 'hz-gateway-status-text', text: gatewayErrorCopy(gwError) }),
+              el('button', {
+                type: 'button',
+                class: 'px btn ghost mini',
+                'data-k': 'gw-retry',
+                text: 'Retry',
+                onclick: sendGatewayRetry,
+              }),
+            )
+          : el(
+              'div',
+              {
+                class: 'hz-gateway-status',
+                'data-kind': gwEverConnected ? 'reconnecting' : 'connecting',
+              },
+              el('span', {
+                class: 'hz-gateway-status-text',
+                text: gwEverConnected
+                  ? 'Reconnecting to the Hermes gateway…'
+                  : 'Connecting to the Hermes gateway…',
+              }),
+            ),
+      );
+    if (gwStatus?.text)
+      strips.push(
+        el(
           'div',
           { class: 'hz-gateway-status', 'data-kind': gwStatus.kind ?? '' },
           el('span', { class: 'hz-gateway-status-text', text: gwStatus.text }),
-        )
-      : null;
+        ),
+      );
+    return strips.length ? strips : null;
+  };
+
+  /** G1 insurance: seeds the connection state from panelState().gateway — panel.js calls this on
+   *  every state push. The gatewayState push only fires on connect/close, so a panel opened after
+   *  the gateway connected would otherwise sit on gwConnected=false (every REST-first ask degraded
+   *  to the CLI path, no connection strip) until the next push. */
+  const seedGateway = (gw) => {
+    if (gwPushed || !gw || typeof gw !== 'object') return;
+    gwConnected = !!gw.connected;
+    gwError = gwConnected ? null : (gw.error ?? null);
+    if (gwConnected) gwEverConnected = true;
+  };
 
   // Live activity for the open session: background processes and subagents, fetched through the
   // sidecar's session.activity composite (it resumes the listed id to a runtime id first). Refreshed
@@ -3653,8 +3742,13 @@ window.AgentsConsole = (() => {
     }
     if (m.kind !== 'agents' && m.kind !== 'hermes') return;
     if (m.view === 'gatewayState') {
+      gwPushed = true; // a real push arrived: the panel-state seed stands down from here
       const was = gwConnected;
       gwConnected = !!m.connected;
+      // The typed failure rides the push: connecting clears it, a drop carries the reason the
+      // strip shows — a drop without one is the reconnecting state.
+      gwError = gwConnected ? null : (m.error ?? null);
+      if (gwConnected) gwEverConnected = true;
       if (m.connected && !was) {
         // Reconnected: the thread list re-reads REST-first, and the open thread re-opens through
         // the gateway (its live status came back with the connection). The entry is reset first
@@ -3677,6 +3771,14 @@ window.AgentsConsole = (() => {
           openThread({ id: thread, profile: profile || undefined }, { jump: false });
         }
       }
+      renderPane();
+      return;
+    }
+    if (m.view === 'gatewayRpc' && m.echo === 'gwtretry') {
+      // The Retry answered: the sidecar re-ran detection + connect and the outcome rides the next
+      // gatewayState push; a refusal here (the bridge or the sidecar failed outright) replaces the
+      // strip's error so the Retry stays honest.
+      if (m.error) gwError = m.error;
       renderPane();
       return;
     }
@@ -4294,5 +4396,5 @@ window.AgentsConsole = (() => {
     renderPane();
   };
 
-  return { page, chatPage, onMessage, renderMarkdown };
+  return { page, chatPage, onMessage, renderMarkdown, seedGateway };
 })();
