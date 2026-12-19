@@ -185,9 +185,14 @@ export async function artifacts(msg = {}, { env, run } = {}) {
  * One user message to the agent, one reply back. With a live gateway the turn runs over it
  * (gatewayChatTurn) and streams through onDelta; otherwise onDelta (the console's chat) streams
  * through chatStream so the panel renders it live, and without onDelta the guarded chatSend answer
- * is collected in one piece (the LAN API and tests take this path).
+ * is collected in one piece (the LAN API and tests take this path). onRuntimeSession, when given
+ * and a gateway is present, is called with the turn's runtime session id as soon as the session
+ * exists (B3) — the sidekick uses it to stamp that turn's forwarded frames chat:true.
  */
-export async function chat(msg = {}, { env, run, profile: profileOpt, onDelta, gateway } = {}) {
+export async function chat(
+  msg = {},
+  { env, run, profile: profileOpt, onDelta, gateway, onRuntimeSession } = {},
+) {
   const text = typeof msg.text === 'string' ? msg.text.trim() : '';
   if (!text) throw new ProviderError('bad_request', 'Missing chat text.');
   // Phone mode keeps the CLI path, which prepends the phone-run execution instruction; with no
@@ -198,9 +203,17 @@ export async function chat(msg = {}, { env, run, profile: profileOpt, onDelta, g
       sessionId: msg.sessionId || undefined,
       onDelta,
       attachments: msg.attachments,
+      onRuntimeSession,
     });
     return { reply, sessionId };
   }
+  // B4 (G8): the CLI path has no way to stage attachments — refuse loudly instead of silently
+  // dropping them. The panel's disabled + button (A8) makes this rare; the guard makes it honest.
+  if (msg.attachments?.length)
+    throw new ProviderError(
+      'bad_request',
+      'Attachments need the Hermes gateway — reconnect and try again.',
+    );
   const call = {
     sessionId: msg.sessionId || undefined,
     text,

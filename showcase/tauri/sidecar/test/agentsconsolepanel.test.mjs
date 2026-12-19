@@ -754,9 +754,13 @@ const PROVIDERS_ANSWER = {
   const rpc = s.sent.find((m) => m.type === 'hermes_gateway' && m.method === 'approval.respond');
   assert.ok(rpc, 'clicking a choice answers via approval.respond');
   assert.equal(rpc.params.session_id, 's1');
-  assert.equal(rpc.params.prompt_id, 'pr-1');
-  assert.equal(rpc.params.execution_generation, 7);
+  // G2 (spec-chat-parity): ApprovalRespondParams is extra="forbid" — the event surface's
+  // prompt_id maps to the contract's request_id, and the fence keys prompt_id /
+  // execution_generation would be error 4000, so they never ride this RPC.
+  assert.equal(rpc.params.request_id, 'pr-1');
   assert.equal(rpc.params.choice, 'deny');
+  assert.ok(!('prompt_id' in rpc.params), 'the forbidden fence key prompt_id never rides');
+  assert.ok(!('execution_generation' in rpc.params), 'the forbidden fence key never rides');
 }
 
 // --- a request.cancel event (settled elsewhere) drops the card without answering -----------------
@@ -824,10 +828,17 @@ const PROVIDERS_ANSWER = {
     },
   });
   const texts = s.chatPane.walk().map((n) => n.textContent);
+  // The hz-task-strip (spec §4.2) replaced the old "Live activity" card: one card with labelled
+  // sections, each hidden when empty — no todos in this answer, so the Tasks section stays out.
   assert.ok(
-    texts.some((t) => /Live activity/.test(t)),
-    'the activity panel renders',
+    texts.some((t) => /Processes/.test(t)),
+    'the strip renders the Processes section',
   );
+  assert.ok(
+    texts.some((t) => /Subagents/.test(t)),
+    'the strip renders the Subagents section',
+  );
+  assert.ok(!texts.some((t) => /Tasks \d/.test(t)), 'the Tasks section stays hidden without todos');
   assert.ok(
     texts.some((t) => /npm run build/.test(t)),
     'the background process shows',
@@ -838,7 +849,9 @@ const PROVIDERS_ANSWER = {
   );
 }
 
-// --- tool calls render as a live status strip while the turn runs -------------------------------
+// --- the old tool-calls strip is gone: hz-task-strip replaced it (spec §4.2) ---------------------
+// tool.start/tool.complete no longer render a "Tool calls" surface — the task strip shows
+// Tasks/Processes/Subagents instead. The events must still not crash the pane.
 {
   const s = setup();
   s.console2.page();
@@ -856,84 +869,17 @@ const PROVIDERS_ANSWER = {
     type: 'tool.start',
     payload: { tool_id: 't1', name: 'bash', args: { command: 'ls' } },
   });
-  let texts = s.chatPane.walk().map((n) => n.textContent);
-  assert.ok(
-    texts.some((t) => /Tool calls/.test(t)),
-    'the tool strip renders',
-  );
-  assert.ok(
-    texts.some((t) => /bash/.test(t)),
-    'the tool name shows',
-  );
+  const texts = s.chatPane.walk().map((n) => n.textContent);
+  assert.ok(!texts.some((t) => /Tool calls/.test(t)), 'the old Tool calls strip does not render');
+  assert.ok(!texts.some((t) => /bash/.test(t)), 'the tool name does not leak without the strip');
   s.console2.onMessage({
     kind: 'agents',
     view: 'gatewayEvent',
     type: 'tool.complete',
     payload: { tool_id: 't1', result: 'ok' },
   });
-  texts = s.chatPane.walk().map((n) => n.textContent);
-  assert.ok(
-    texts.some((t) => /done/.test(t)),
-    'the tool flips to done',
-  );
-}
-
-// --- a long turn groups its tool calls into scannable milestone steps ---------------------------
-{
-  const s = setup();
-  s.console2.page();
-  s.console2.onMessage(PROVIDERS_ANSWER);
-  s.openChat();
-  s.console2.onMessage({
-    kind: 'agents',
-    view: 'gatewayEvent',
-    type: 'message.start',
-    payload: {},
-  });
-  // Seven calls in one turn: past MILESTONE_STEP (5), so they collapse into Step 1 / Step 2.
-  const names = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta'];
-  names.forEach((name, i) => {
-    s.console2.onMessage({
-      kind: 'agents',
-      view: 'gatewayEvent',
-      type: 'tool.start',
-      payload: { tool_id: `m${i + 1}`, name },
-    });
-  });
-  const texts = s.chatPane.walk().map((n) => n.textContent);
-  assert.ok(
-    texts.some((t) => /Tool calls \(7\)/.test(t)),
-    'the strip title counts the calls',
-  );
-  assert.ok(
-    texts.some((t) => /Step 1:/.test(t)),
-    'the first milestone renders',
-  );
-  assert.ok(
-    texts.some((t) => /Step 2:/.test(t)),
-    'the second milestone renders',
-  );
-  const step1 = texts.find((t) => /Step 1:/.test(t));
-  assert.ok(/alpha, beta/.test(step1), 'a milestone shows the first two tools of its chunk');
-  assert.ok(/\+3/.test(step1), 'a milestone tallies the tools folded past the first two');
-  // Folded names must not leak as standalone rows (the old one-row-per-tool behaviour).
-  assert.ok(!texts.some((t) => /gamma/.test(t)), 'a folded tool name does not render on its own');
-  // Erroring the last call aggregates its milestone's pill to error.
-  s.console2.onMessage({
-    kind: 'agents',
-    view: 'gatewayEvent',
-    type: 'tool.complete',
-    payload: { tool_id: 'm7', is_error: true },
-  });
   const after = s.chatPane.walk().map((n) => n.textContent);
-  assert.ok(
-    after.some((t) => /Step 2:/.test(t)),
-    'the second milestone survives the error',
-  );
-  assert.ok(
-    after.some((t) => t === 'error'),
-    'the errored call aggregates its milestone to error',
-  );
+  assert.ok(!after.some((t) => /done/.test(t)), 'the old done pill does not render');
 }
 
 // --- the + button opens the attach menu; staged items become removable chips in the tray --------

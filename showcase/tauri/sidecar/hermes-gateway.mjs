@@ -410,6 +410,9 @@ async function stageAttachments(gateway, sid, attachments) {
  *   onDelta — (chunkText) called per streamed piece, for live rendering.
  *   attachments — [{kind, path?, url?, name?}] staged with the message: images/paste queue through
  *   their attach RPCs, files/folders/urls become @reference lines (see stageAttachments).
+ *   onRuntimeSession — (runtimeSid) called as soon as the session exists (create or resume),
+ *   before attachments stage: the sidekick stamps this turn's forwarded gateway frames with the
+ *   runtime id while the turn runs (chat:true on serverRequest/gatewayEvent pushes).
  *
  * Returns:
  *   { sessionId, reply } — the session the turn ran in and its full final text.
@@ -420,7 +423,14 @@ async function stageAttachments(gateway, sid, attachments) {
  */
 export async function gatewayChatTurn(
   gateway,
-  { text, sessionId = null, onDelta = null, attachments = null, idleTimeoutMs = 120_000 } = {},
+  {
+    text,
+    sessionId = null,
+    onDelta = null,
+    attachments = null,
+    idleTimeoutMs = 120_000,
+    onRuntimeSession = null,
+  } = {},
 ) {
   // sid is the runtime id prompt.submit targets and events carry; persistent is the listed/stored
   // id handed back so the caller's thread stays resumable — runtime ids are ephemeral (they change
@@ -438,6 +448,9 @@ export async function gatewayChatTurn(
     sid = resumed.session_id || sid;
     persistent = resumed.resumed || sessionId;
   }
+  // The runtime id is known the moment the session exists: hand it to the caller before anything
+  // else runs, so frames can be attributed to this turn while it is in flight.
+  onRuntimeSession?.(sid);
   // Stage attachments now that the runtime id exists: images/paste queue through their attach RPCs,
   // files contribute an @file: ref, folders/urls an @folder:/@url: line, all prepended to the text.
   const refLines = await stageAttachments(gateway, sid, attachments);
@@ -504,7 +517,7 @@ export async function gatewayChatTurn(
 }
 
 /**
- * Live activity for one session: its background processes and subagents.
+ * Live activity for one session: its background processes, subagents, and todo list.
  *
  * process.list / subagent.list only accept a session's runtime id, while callers hold the listed
  * (stored) id from the sidebar — so resume first to translate, then query. A session that cannot be
@@ -515,28 +528,42 @@ export async function gatewayChatTurn(
  *   gateway: a connected HermesGateway.
  *   sessionId: the listed/stored session id to inspect.
  *
- * Returns: Promise<{processes: object[], subagents: object[]}>.
+ * Returns: Promise<{processes: object[], subagents: object[], todo?: object|null}> — `todo` is the
+ * resume's todo_state (G5 seed for the panel's task strip): present when the resume reported a
+ * list, null when the resume failed (clear the strip, do not seed), and absent when a healthy
+ * resume simply has no todo list.
  */
 export async function gatewaySessionActivity(gateway, sessionId) {
   if (!sessionId) return { processes: [], subagents: [] };
   let runtimeId = sessionId;
+  let todo; // undefined until the resume answers; null once it fails
+  let resumeFailed = false;
   try {
     const resumed = await gateway.send('session.resume', {
       session_id: sessionId,
       omit_messages: true,
     });
     runtimeId = resumed?.session_id || sessionId;
+    todo = resumed?.todo_state ?? null;
   } catch {
     // Not resumable — keep the id we have; the queries below just come back empty.
+    resumeFailed = true;
+    todo = null;
   }
   const [procs, subs] = await Promise.all([
     gateway.send('process.list', { session_id: runtimeId }).catch(() => null),
     gateway.send('subagent.list', { session_id: runtimeId }).catch(() => null),
   ]);
-  return {
+  const activity = {
     processes: (procs && procs.processes) || [],
     subagents: (subs && subs.subagents) || [],
   };
+  // G5/B2: the todo key rides along when the resume answered with a list, or when the resume
+  // failed — todo:null tells the panel to clear its strip instead of seeding. A healthy resume
+  // without a todo list leaves the key off, so the {processes, subagents} shape existing
+  // consumers deep-compare stays byte-identical.
+  if (resumeFailed || todo != null) activity.todo = todo;
+  return activity;
 }
 
 // ── Log viewer (REST) ────────────────────────────────────────────────────────────────────────
@@ -1233,10 +1260,34 @@ export async function sessionUsage(gateway, sessionId, { profile } = {}, { fetch
 }
 
 /**
+ * Normalizes a resume snapshot's open_requests (the gateway replays unanswered server requests
+ * on resume/reconnect, "as if they had just arrived") into the panel's frame shape:
+ * [{id, method, params}]. Entries that are not objects carrying an id and a method are dropped —
+ * the replay is best-effort and a malformed entry must not poison the restore.
+ */
+function normalizeOpenRequests(entries) {
+  if (!Array.isArray(entries)) return [];
+  const out = [];
+  for (const e of entries) {
+    if (!e || typeof e !== 'object' || e.id == null || typeof e.method !== 'string') continue;
+    out.push({
+      id: e.id,
+      method: e.method,
+      params: e.params && typeof e.params === 'object' ? e.params : {},
+    });
+  }
+  return out;
+}
+
+/**
  * Best-effort live status for an opened thread: resume (which also reports running/todo_state),
  * then session.stats on the authority surface and the process/subagent lists the separate
  * session.activity call used to fetch. Any resume failure degrades the whole block to null —
  * the thread still opens from REST; there is just no live status.
+ *
+ * The resume snapshot's pending prompts ride through too (G5/B1, additive keys): `openRequests`
+ * are re-delivered by the panel as server-request frames, `pendingApproval` renders an approval
+ * card (answered through approval.respond), and `status` seeds the connection strip.
  */
 async function sessionLive(gateway, sessionId, { profile } = {}) {
   const prof = typeof profile === 'string' && profile ? profile : null;
@@ -1252,7 +1303,13 @@ async function sessionLive(gateway, sessionId, { profile } = {}) {
     return null;
   }
   const runtimeId = reply?.session_id || sessionId;
-  const live = { running: Boolean(reply?.running), todoState: reply?.todo_state ?? null };
+  const live = {
+    running: Boolean(reply?.running),
+    todoState: reply?.todo_state ?? null,
+    openRequests: normalizeOpenRequests(reply?.open_requests),
+    pendingApproval: reply?.pending_approval ?? null,
+    status: reply?.status ?? null,
+  };
   if (gateway.sessionAuthority) {
     const stats = await gateway
       .send('session.stats', { session_id: runtimeId, ...rpcProfile })

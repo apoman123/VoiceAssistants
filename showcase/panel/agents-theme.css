@@ -225,6 +225,49 @@
   white-space: nowrap;
   color: var(--hz-muted);
 }
+/* The task-progress strip above the composer (§4.2): Tasks/Processes/Subagents sections in one
+   card — each section hides when empty and the whole card goes when all are. Rows reuse the
+   activity-row + pill vocabulary; the section label sits on the muted label tier. */
+:is(#pane-sessions, #pane-chat) .hz-task-strip {
+  display: grid;
+  gap: var(--hz-space-sm);
+}
+:is(#pane-sessions, #pane-chat) .hz-task-section {
+  display: grid;
+  gap: var(--hz-space-xs);
+  min-width: 0;
+}
+:is(#pane-sessions, #pane-chat) .hz-task-label {
+  margin: 0;
+  font: var(--hz-font-label-xs);
+  letter-spacing: var(--hz-track-label-xs);
+  color: var(--hz-muted);
+}
+:is(#pane-sessions, #pane-chat) .hz-task-marker {
+  flex: 0 0 auto;
+  font-family: var(--hz-font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--hz-secondary-text);
+}
+:is(#pane-sessions, #pane-chat) .hz-task-exit {
+  flex: 0 0 auto;
+  color: var(--hz-muted);
+}
+:is(#pane-sessions, #pane-chat) .hz-task-preview {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--hz-muted);
+}
+/* The prompt queue's waiting hint and the cancelled-not-refused note (A4/A5): one muted line
+   each, on the same note vocabulary as the rest of the transcript. */
+:is(#pane-sessions, #pane-chat) .hz-prompt-waiting,
+:is(#pane-sessions, #pane-chat) .hz-approval-cancelled {
+  color: var(--hz-muted);
+}
 /* The composer's + attach trigger and its menu (photo/file, folder, link). */
 :is(#pane-sessions, #pane-chat) .hz-attach-btn {
   flex: 0 0 auto;
@@ -244,6 +287,16 @@
 :is(#pane-sessions, #pane-chat) .hz-attach-btn:hover {
   color: var(--hz-foreground);
   background: var(--hz-state-hover);
+}
+/* G8/A8: with the gateway down the + is out of reach (the CLI fallback cannot stage
+   attachments) — dimmed like every other disabled control, and the title says why. */
+:is(#pane-sessions, #pane-chat) .hz-attach-btn:disabled {
+  opacity: var(--hz-disabled-opacity);
+  cursor: default;
+}
+:is(#pane-sessions, #pane-chat) .hz-attach-btn:disabled:hover {
+  color: var(--hz-muted);
+  background: transparent;
 }
 :is(#pane-sessions, #pane-chat) .hz-attach-menu {
   display: flex;

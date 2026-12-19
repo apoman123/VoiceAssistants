@@ -362,8 +362,10 @@ window.AgentsConsole = (() => {
       clearTimeout(voiceTimer);
       voiceTimer = null;
     }
-    // The gateway cluster rides along: no usage figure, ask or give-up timer survives.
+    // The gateway cluster rides along: no usage figure, ask or give-up timer survives, and the
+    // open thread's live strip state (activity, tasks, poll backstop) goes with it.
     clearGwUsage();
+    clearGatewayLive();
     if (gwSearchTimer) {
       clearTimeout(gwSearchTimer);
       gwSearchTimer = null;
@@ -698,6 +700,7 @@ window.AgentsConsole = (() => {
             localConv = [];
             chat.error = null;
             clearGwUsage();
+            clearGatewayLive(); // the old session's strip must not ride into the new chat (A6)
             renderPane();
             window.__jarvisTab?.('chat');
           },
@@ -1585,6 +1588,14 @@ window.AgentsConsole = (() => {
     return el(
       'div',
       { class: 'hz-attach-menu' },
+      // G8/A8: the menu stays honest while the gateway is down — the note explains the disabled
+      // + even when the menu was already open as the connection dropped.
+      gwConnected
+        ? null
+        : el('p', {
+            class: 'hz-note hz-note-error',
+            text: 'Attachments need the Hermes gateway — reconnect first',
+          }),
       opt('Photo or file', async () => {
         const p = await pickPath('pick_file', 'Attach a file or image');
         if (p)
@@ -1649,6 +1660,7 @@ window.AgentsConsole = (() => {
       draft = '';
       chat.pendingText = text;
       chat.sending = true;
+      startGatewayPoll(); // the turn is in flight: the 5 s activity backstop watches it (A6)
       chat.error = null;
       chat.execNote = '';
       chat.speakNote = '';
@@ -1701,10 +1713,14 @@ window.AgentsConsole = (() => {
         el('button', {
           type: 'button',
           class: 'hz-attach-btn',
-          title: 'Attach a file, folder or link',
+          // G8/A8: the CLI fallback cannot stage attachments, so with the gateway down the + is
+          // out of reach and says why. The disabled attribute is the gate (WKWebView-safe).
+          title: gwConnected
+            ? 'Attach a file, folder or link'
+            : 'Attachments need the Hermes gateway — reconnect first',
           'aria-label': 'Attach',
           text: '+',
-          disabled: chat.sending || undefined,
+          disabled: chat.sending || !gwConnected || undefined,
           onclick: () => {
             attachOpen = !attachOpen;
             if (!attachOpen) {
@@ -1752,10 +1768,17 @@ window.AgentsConsole = (() => {
 
   // ----- the Hermes WS gateway: connection state and the clarify/approval prompts --------------
   // The sidecar owns the one gateway connection and forwards its server requests (clarify) and
-  // *.request events (approval) here as gatewayRequest/gatewayEvent. The gateway serialises prompts
-  // per session, so one pending prompt at a time is enough.
+  // *.request events (approval) here as gatewayRequest/gatewayEvent. Prompts queue (FIFO) instead
+  // of occupying one slot: the scoped head renders, a collision waits instead of dropping, and
+  // request.cancel / approval.cancelled drop theirs (A4/G10, A5/G11).
   let gwConnected = false;
-  let gwPrompt = null;
+  let gwPrompts = []; // normalized cards awaiting an answer: [{kind, questions?|approval?, via, sessionId, chat, threadId?}]
+  // The request_ids already acked with approval.received (A3/G4) — the ack fires once per
+  // rendered approval card, so a re-render must not re-send it.
+  const gwApprovalAcked = new Set();
+  // The one-line note after approval.cancelled (A5/G11): those approvals were dropped by
+  // interrupt/reap/teardown and resolved as deny WITHOUT a user decision — the transcript says so.
+  let gwApprovalNote = null;
   // The latest gateway status.update message ({kind, text}), shown as a strip so the agent's live
   // status — including provider trouble that would otherwise be a silent hang — stays visible.
   let gwStatus = null;
@@ -1878,6 +1901,49 @@ window.AgentsConsole = (() => {
     });
   };
 
+  // The strip's Tasks section (A6/G7): the open session's todo snapshot {todos, revision} —
+  // seeded from the resume's todoState (session.open) or the activity composite, kept live by
+  // todo.updated events (revision-monotonic). Cleared on thread switch with gwActivity.
+  let gwTasks = null;
+  // Turn-in-flight tracking + the 5 s session.activity poll backstop (A6/G6): armed while a turn
+  // runs (a panel send, or the last resume's status === 'working'), stopped on complete/error/
+  // thread-switch. A failed poll keeps the last rows and the tick retries — the never-hang
+  // philosophy applied to polling: bounded, visible, never silently emptying the strip.
+  const GW_POLL_MS = 5_000;
+  let gwLiveWorking = false;
+  let gwPollTimer = null;
+
+  /** Starts the activity poll backstop (idempotent while one is armed). */
+  const startGatewayPoll = () => {
+    if (gwPollTimer !== null) return;
+    gwPollTimer = setInterval(() => {
+      if (!chat.sending && !gwLiveWorking) {
+        stopGatewayPoll();
+        return;
+      }
+      refreshGatewayActivity();
+    }, GW_POLL_MS);
+  };
+
+  /** Stops the poll backstop and clears the turn-in-flight flag. */
+  const stopGatewayPoll = () => {
+    gwLiveWorking = false;
+    if (gwPollTimer !== null) {
+      clearInterval(gwPollTimer);
+      gwPollTimer = null;
+    }
+  };
+
+  /** Clears the open session's live strip state on a thread switch (A6): activity, tasks, the
+   *  cancelled-approval note and the poll all belong to the thread left behind. The prompt queue
+   *  survives — its cards are scoped, not cleared (they surface when their session opens). */
+  const clearGatewayLive = () => {
+    gwActivity = null;
+    gwTasks = null;
+    gwApprovalNote = null;
+    stopGatewayPoll();
+  };
+
   // ----- the gateway sessions cluster: browse, search, open, usage ----------------------------
   // The sidecar composites (sessions.list/search, session.open/transcript/usage, usage.overview,
   // usage.bars) ride the same gatewayRpc envelope as the logs tail. REST is the surface-
@@ -1958,9 +2024,9 @@ window.AgentsConsole = (() => {
     thread = s.id;
     chat.error = null;
     clearGwUsage();
-    // The previous session's live activity must not ride into the new one; the gateway answer
+    // The previous session's live state must not ride into the new one (A6): the gateway answer
     // carries the fresh lists, the CLI path re-asks below.
-    gwActivity = null;
+    clearGatewayLive();
     const key = `session:${provider}:${s.id}`;
     const e = entry(key);
     if (!(e.loading || e.fetched)) {
@@ -2558,19 +2624,84 @@ window.AgentsConsole = (() => {
     return el('div', { class: 'hz-usage-models' }, plan, topup);
   };
 
+  /** The todo status markers, mirroring the server's own tool (tools/todo_tool.py:22). */
+  const TODO_MARKERS = { completed: '[x]', in_progress: '[>]', pending: '[ ]', cancelled: '[~]' };
+
+  /** A ≤90-char single-line clip for strip rows (the old process-row truncation, reused for all). */
+  const clip90 = (s) =>
+    String(s ?? '')
+      .split('\n')[0]
+      .slice(0, 90);
+
+  /** True when a gateway event belongs to the open thread: the sidekick's chat:true stamp (B3),
+   *  no session on the event, an exact match, or no real session open — the same rule the usage
+   *  ticks use, so a strip row never rides in from another session's stream. */
+  const eventScoped = (m) =>
+    m.chat === true ||
+    !m.sessionId ||
+    m.sessionId === thread ||
+    !thread ||
+    thread === 'new' ||
+    thread === 'local';
+
+  /** Folds one todo snapshot ({todos, revision} — a todo.updated event or the resume's
+   *  todoState) into the strip: revision-monotonic, a stale revision is ignored
+   *  (tool_progress.py:129-137). */
+  const foldTodoState = (t) => {
+    const todos = Array.isArray(t?.todos) ? t.todos : null;
+    if (!todos) return;
+    const revision = Number.isFinite(Number(t.revision)) ? Number(t.revision) : 0;
+    if (gwTasks && revision < (Number(gwTasks.revision) || 0)) return;
+    gwTasks = { todos, revision };
+  };
+
+  /** Mutates one strip process row by its wire process_id — which rides the wire's session_id
+   *  key (§1.3: process.list rows carry the process id under session_id). */
+  const markProcess = (processId, patch) => {
+    const id = String(processId ?? '');
+    if (!id || !gwActivity) return;
+    const row = (gwActivity.processes ?? []).find(
+      (p) => String(p.session_id ?? p.process_id ?? '') === id,
+    );
+    if (row) Object.assign(row, patch);
+  };
+
+  /** Folds one subagent.* event into the strip's rows: start adds, progress updates (goal /
+   *  tool_preview / status), complete flips to its terminal status. A terminal row drops on the
+   *  next refresh — no manual dismissal in this batch (A6/G6). */
+  const foldSubagentEvent = (type, p) => {
+    if (!gwActivity) gwActivity = { processes: [], subagents: [] };
+    const subs = gwActivity.subagents ?? (gwActivity.subagents = []);
+    const id = String(p.subagent_id ?? '');
+    let row = id ? (subs.find((sb) => String(sb.subagent_id ?? '') === id) ?? null) : null;
+    if (!row) {
+      // Only start mints a row; a progress/complete for an unknown id is the next refresh's job.
+      if (type !== 'subagent.start') return;
+      row = { subagent_id: p.subagent_id ?? null, goal: '', status: p.status ?? 'running' };
+      subs.push(row);
+    }
+    if (p.goal != null) row.goal = p.goal;
+    if (type === 'subagent.progress' && p.tool_preview != null) row.tool_preview = p.tool_preview;
+    if (p.status != null) row.status = p.status;
+    else if (type === 'subagent.complete') row.status = 'completed';
+  };
+
   /**
-   * The status panel for the open session: its background processes and subagents as compact rows,
-   * or null when there is no live activity to show (the common case — the panel stays out of the
-   * way until the agent actually has something running).
+   * The task-progress strip above the composer (§4.2): Tasks (n/m + the current in_progress item
+   * with the server's own markers), Processes (status pill + command + exit code) and Subagents
+   * (status pill + goal + tool preview). One card; each section hides when empty and the whole
+   * card is null when all three are — the panel stays out of the way until the agent actually
+   * has something running. Seeded from the open thread's live state (session.open /
+   * session.activity), kept live by the gateway events, cleared on thread switch.
    *
    * Returns: a card element, or null.
    */
-  const gatewayActivityPanel = () => {
-    if (!gwActivity) return null;
-    const processes = gwActivity.processes ?? [];
-    const subagents = gwActivity.subagents ?? [];
-    if (!processes.length && !subagents.length) return null;
-    const row = (status, text) =>
+  const gatewayTaskStrip = () => {
+    const todos = gwTasks?.todos ?? [];
+    const processes = gwActivity?.processes ?? [];
+    const subagents = gwActivity?.subagents ?? [];
+    if (!todos.length && !processes.length && !subagents.length) return null;
+    const row = (status, text, extra) =>
       el(
         'div',
         { class: 'hz-activity-row' },
@@ -2579,81 +2710,66 @@ window.AgentsConsole = (() => {
           text: status || 'active',
         }),
         el('span', { class: 'hz-activity-text', text }),
+        extra ?? null,
       );
-    return el(
-      'div',
-      { class: 'hz-card hz-gateway-activity' },
-      el('p', { class: 'hz-card-title', text: 'Live activity' }),
-      ...processes.map((p) =>
-        row(
-          p.status,
-          String(p.command ?? '')
-            .split('\n')[0]
-            .slice(0, 90) || 'background process',
+    const sections = [];
+    if (todos.length) {
+      const done = todos.filter((t) => t.status === 'completed').length;
+      const current = todos.find((t) => t.status === 'in_progress') ?? null;
+      sections.push(
+        el(
+          'div',
+          { class: 'hz-task-section', 'data-k': 'tasks' },
+          el('p', { class: 'hz-task-label', text: `Tasks ${done}/${todos.length}` }),
+          current
+            ? el(
+                'div',
+                { class: 'hz-activity-row' },
+                el('span', {
+                  class: 'hz-task-marker',
+                  text: TODO_MARKERS[current.status] ?? '[ ]',
+                }),
+                el('span', { class: 'hz-activity-text', text: clip90(current.content) }),
+              )
+            : null,
         ),
-      ),
-      ...subagents.map((s) =>
-        row(s.status, String(s.goal ?? s.subagent_id ?? 'subagent').slice(0, 90)),
-      ),
-    );
-  };
-
-  // Tool calls the current (or just-finished) turn made, in order. Cleared when a new turn starts.
-  let gwTools = []; // [{id, name, status: 'running'|'done'|'error'}]
-
-  // Long agentic turns are chunked into milestone markers of this many tool calls each, so the
-  // strip stays scannable instead of listing every single call of a long run.
-  const MILESTONE_STEP = 5;
-
-  /**
-   * The tool-activity strip: the tool calls the agent has made this turn, each with a status pill.
-   * Null until the turn actually calls a tool, so an ordinary chat stays uncluttered. Once a turn
-   * passes MILESTONE_STEP calls the calls are grouped into milestone rows (Step 1, Step 2, ...) so
-   * a long run stays scannable; each milestone shows an aggregate status and the first two tools.
-   *
-   * Returns: a card element, or null.
-   */
-  const gatewayToolActivity = () => {
-    if (!gwTools.length) return null;
-    const tone = (s) =>
-      s === 'done' ? 'hz-pill-ok' : s === 'error' ? 'hz-pill-bad' : 'hz-pill-warn';
-    const label = (s) => (s === 'done' ? 'done' : s === 'error' ? 'error' : 'running');
-    // A milestone's status is the worst status in its chunk: any error beats any running, else done.
-    const groupStatus = (list) =>
-      list.some((t) => t.status === 'error')
-        ? 'error'
-        : list.some((t) => t.status === 'running')
-          ? 'running'
-          : 'done';
-    const row = (status, text) =>
-      el(
-        'div',
-        { class: 'hz-activity-row' },
-        el('span', { class: `hz-pill ${tone(status)}`, text: label(status) }),
-        el('span', { class: 'hz-activity-text', text }),
-      );
-    if (gwTools.length > MILESTONE_STEP) {
-      const milestones = [];
-      for (let i = 0, k = 1; i < gwTools.length; i += MILESTONE_STEP, k += 1) {
-        const chunk = gwTools.slice(i, i + MILESTONE_STEP);
-        const names = chunk.map((t) => t.name);
-        const shown = names.slice(0, 2).join(', ');
-        const more = names.length > 2 ? ` +${names.length - 2}` : '';
-        milestones.push(row(groupStatus(chunk), `Step ${k}: ${shown}${more}`));
-      }
-      return el(
-        'div',
-        { class: 'hz-card hz-gateway-tools' },
-        el('p', { class: 'hz-card-title', text: `Tool calls (${gwTools.length})` }),
-        ...milestones,
       );
     }
-    return el(
-      'div',
-      { class: 'hz-card hz-gateway-tools' },
-      el('p', { class: 'hz-card-title', text: 'Tool calls' }),
-      ...gwTools.map((t) => row(t.status, t.name)),
-    );
+    if (processes.length)
+      sections.push(
+        el(
+          'div',
+          { class: 'hz-task-section', 'data-k': 'processes' },
+          el('p', { class: 'hz-task-label', text: 'Processes' }),
+          ...processes.map((p) =>
+            row(
+              p.status,
+              clip90(p.command) || 'background process',
+              p.status === 'exited' && p.exit_code != null
+                ? el('span', { class: 'hz-task-exit', text: `exit ${p.exit_code}` })
+                : null,
+            ),
+          ),
+        ),
+      );
+    if (subagents.length)
+      sections.push(
+        el(
+          'div',
+          { class: 'hz-task-section', 'data-k': 'subagents' },
+          el('p', { class: 'hz-task-label', text: 'Subagents' }),
+          ...subagents.map((sb) =>
+            row(
+              sb.status,
+              clip90(sb.goal ?? sb.subagent_id ?? 'subagent'),
+              sb.tool_preview
+                ? el('span', { class: 'hz-task-preview', text: clip90(sb.tool_preview) })
+                : null,
+            ),
+          ),
+        ),
+      );
+    return el('div', { class: 'hz-card hz-task-strip', 'data-k': 'task-strip' }, ...sections);
   };
 
   /** The clarify questions in a request, normalized to [{qid, question, choices, multiSelect}]. */
@@ -2678,12 +2794,15 @@ window.AgentsConsole = (() => {
         : p.smart_denied
           ? ['once', 'deny']
           : ['once', 'session', 'always', 'deny'],
-    promptId: p.prompt_id ?? p.request_id ?? null,
-    generation: p.execution_generation ?? null,
+    // The approval's request id: a frame's own request_id, or the event surface's prompt_id (the
+    // same id under its other name). approval.received, approval.respond and approval.cancelled
+    // all key on it (A3/A5), so the card carries one identity.
+    requestId: p.request_id ?? p.prompt_id ?? null,
     sessionId,
   });
 
-  /** The {prompt_id, execution_generation} an *.respond RPC needs, when the request carried them. */
+  /** The {prompt_id, execution_generation} a clarify.respond RPC needs, when the request carried
+   *  them. Approval RPCs never take these keys — ApprovalRespondParams is extra="forbid" (G2). */
   const promptIds = (p) => ({
     ...(p.prompt_id || p.request_id ? { prompt_id: p.prompt_id ?? p.request_id } : {}),
     ...(p.execution_generation != null ? { execution_generation: p.execution_generation } : {}),
@@ -2696,162 +2815,388 @@ window.AgentsConsole = (() => {
    * Args:
    *   m: {view:'gatewayRequest', method, params, id} or {view:'gatewayEvent', type, payload, sessionId}.
    *
-   * Returns: {kind, questions?|approval?, via} or null. `via` is how to answer: {frame:id} replies to
-   *   the server request with a JSON-RPC response; {rpc, params} calls an *.respond method.
+   * Returns: {kind, questions?|approval?, via, sessionId} or null. `via` is how to answer: {frame:id}
+   *   replies to the server request with a JSON-RPC response; {rpc, params} calls an *.respond
+   *   method with the params pre-filled to contract shape.
    */
   const normalizeGatewayPrompt = (m) => {
     const p = m.params ?? m.payload ?? {};
     const sessionId = m.sessionId ?? p.session_id ?? null;
     if (m.view === 'gatewayRequest') {
       if (m.method === 'clarify')
-        return { kind: 'clarify', questions: clarifyQuestions(p), via: { frame: m.id } };
+        return {
+          kind: 'clarify',
+          questions: clarifyQuestions(p),
+          via: { frame: m.id },
+          sessionId,
+        };
       if (m.method === 'approval')
-        return { kind: 'approval', approval: approvalInfo(p, sessionId), via: { frame: m.id } };
+        return {
+          kind: 'approval',
+          approval: approvalInfo(p, sessionId),
+          via: { frame: m.id },
+          sessionId,
+        };
       return null;
     }
     if (m.type === 'clarify.request')
       return {
         kind: 'clarify',
         questions: clarifyQuestions(p),
+        // The canonical clarify.respond fence {session_id, execution_generation, prompt_id,
+        // answer} — all four required (canonical.py:357-371); the event carries the first three.
         via: { rpc: 'clarify.respond', params: { session_id: sessionId, ...promptIds(p) } },
+        sessionId,
       };
-    if (m.type === 'approval.request')
+    if (m.type === 'approval.request') {
+      const approval = approvalInfo(p, sessionId);
       return {
         kind: 'approval',
-        approval: approvalInfo(p, sessionId),
-        via: { rpc: 'approval.respond', params: { session_id: sessionId, ...promptIds(p) } },
+        approval,
+        // ApprovalRespondParams is extra="forbid": {session_id, choice?, all?, request_id?,
+        // profile?} ONLY — the fence keys prompt_id/execution_generation are error 4000 (G2), and
+        // the event's prompt_id maps to the contract's request_id.
+        via: {
+          rpc: 'approval.respond',
+          params: {
+            session_id: sessionId,
+            ...(approval.requestId != null ? { request_id: approval.requestId } : {}),
+          },
+        },
+        sessionId,
       };
+    }
     return null;
   };
 
-  /** Answers a clarify: a frame reply settles the batch with {answers, outcome}; an RPC takes one answer. */
-  const answerClarify = (prompt, answers) => {
-    if (prompt.via.frame)
-      send({
-        type: 'hermes_gateway',
-        action: 'respond',
-        id: prompt.via.frame,
-        result: { answers, outcome: 'submitted' },
-      });
-    else
-      send({
-        type: 'hermes_gateway',
-        method: prompt.via.rpc,
-        params: { ...prompt.via.params, answer: Object.values(answers)[0] ?? '' },
-        echo: 'clarify',
-      });
-    gwPrompt = null;
-    renderPane();
+  /**
+   * Enqueues one prompt card (FIFO, A4/G10): a collision waits instead of dropping — the old
+   * single-slot check silently discarded the second ask. A frame id or approval request id already
+   * queued is a re-delivery (the resume replays open_requests "as if they had just arrived",
+   * server_requests.py:15-19) — it never double-enqueues. A new card supersedes a stale
+   * cancelled-approval note.
+   */
+  const enqueueGatewayPrompt = (prompt) => {
+    const frame = prompt.via?.frame;
+    const rid = prompt.approval?.requestId;
+    if (frame != null && gwPrompts.some((p) => p.via?.frame === frame)) return;
+    if (rid != null && gwPrompts.some((p) => p.approval?.requestId === rid)) return;
+    gwApprovalNote = null;
+    gwPrompts.push(prompt);
   };
 
-  /** Answers an approval: a frame reply carries {value}; an RPC carries {choice}. */
-  const answerApproval = (prompt, choice) => {
-    if (prompt.via.frame)
+  /** True when a queued prompt belongs on this screen (A4): the sidekick's chat:true stamp (B3),
+   *  a session/thread match (restored prompts carry the thread they were queued for), or no real
+   *  session open — nothing to scope against, so a new chat's own asks are its own. Otherwise the
+   *  card waits in the queue until its session opens (G10: prompts are never scoped out of view,
+   *  they wait for it). */
+  const promptScoped = (p) =>
+    p.chat === true ||
+    (p.threadId != null && p.threadId === thread) ||
+    (p.sessionId != null && p.sessionId === thread) ||
+    !thread ||
+    thread === 'new' ||
+    thread === 'local';
+
+  /** The queue's head that belongs on this screen (A4), or null. */
+  const scopedPrompt = () => gwPrompts.find(promptScoped) ?? null;
+
+  /** A7/G5: re-delivers a resume snapshot's pending state — live.openRequests as frames scoped to
+   *  the session being opened, live.pendingApproval as an approval card keyed on its request_id.
+   *  The frame id is gone after a reconnect, so the card answers through approval.respond
+   *  {session_id, request_id, choice} — the RPC exists for exactly this (prompt_voice.py:345). */
+  const restoreGatewayPrompts = (live, sid) => {
+    for (const o of Array.isArray(live.openRequests) ? live.openRequests : []) {
+      if (!o || o.id == null || o.method == null) continue;
+      const prompt = normalizeGatewayPrompt({
+        view: 'gatewayRequest',
+        method: o.method,
+        params: o.params ?? {},
+        id: o.id,
+      });
+      if (prompt) enqueueGatewayPrompt({ ...prompt, threadId: sid });
+    }
+    const pa = live.pendingApproval;
+    if (pa && typeof pa === 'object' && !Array.isArray(pa)) {
+      enqueueGatewayPrompt({
+        kind: 'approval',
+        approval: approvalInfo(pa, sid),
+        via: {
+          rpc: 'approval.respond',
+          params: {
+            session_id: sid,
+            ...(pa.request_id != null ? { request_id: pa.request_id } : {}),
+          },
+        },
+        sessionId: sid,
+        threadId: sid,
+      });
+    }
+  };
+
+  /**
+   * Answers a clarify. The frame path settles the batch with {answers, outcome:'submitted'} — the
+   * contract's shape (§1.1); a batch first rides a per-question clarify.lock
+   * {request_id:<frame id>, question_id, answer} so the server holds the full answer set even if
+   * the settle races (G3 — the last lock resolves the batch, prompt_voice.py:267-288). The RPC
+   * path (clarify.request events carry one question per event) takes that question's answer
+   * through the generation-fenced clarify.respond — never an arbitrary first value (G3).
+   */
+  const answerClarify = (prompt, answers) => {
+    // Empty answers (untouched questions, deselected multi-selects) do not ride.
+    const out = {};
+    for (const [k, v] of Object.entries(answers)) if (v != null && v !== '') out[k] = v;
+    if (prompt.via.frame) {
+      if (prompt.questions.length > 1)
+        for (const q of prompt.questions) {
+          const a = out[q.qid];
+          if (a == null) continue;
+          send({
+            type: 'hermes_gateway',
+            method: 'clarify.lock',
+            params: { request_id: prompt.via.frame, question_id: q.qid, answer: a },
+            echo: 'clarifylock',
+          });
+        }
       send({
         type: 'hermes_gateway',
         action: 'respond',
         id: prompt.via.frame,
-        result: { value: choice },
+        result: { answers: out, outcome: 'submitted' },
       });
-    else
+    } else {
+      const qid = prompt.questions[0]?.qid ?? null;
       send({
         type: 'hermes_gateway',
         method: prompt.via.rpc,
-        params: { ...prompt.via.params, choice },
-        echo: 'approval',
+        params: {
+          ...prompt.via.params,
+          answer: (qid != null && out[qid]) || Object.values(out)[0] || '',
+        },
+        echo: 'clarify',
       });
-    gwPrompt = null;
+    }
+    gwPrompts = gwPrompts.filter((p) => p !== prompt);
     renderPane();
   };
 
   /**
-   * The clarify/approval card the gateway is waiting on, drawn at the foot of the transcript, or null
-   * when there is none. Clarify choices are buttons (a lone question answers on click; a batch is
-   * filled then sent); approval offers the gateway's choices as buttons.
+   * Answers an approval. The frame result is {choice, all?} — the gateway reads result.choice and
+   * defaults anything else to "deny" (tui_gateway/server.py:729-731:
+   * `choice = str(result.get("choice") or "deny")`, `resolve_all = bool(result.get("all"))`), so
+   * the old {value: choice} shape silently denied every card (G1 — the critical bug this fixes).
+   * The RPC path carries only ApprovalRespondParams' keys {session_id, choice?, all?, request_id?,
+   * profile?} — extra="forbid", so a stray prompt_id/execution_generation is error 4000 (G2).
+   */
+  const answerApproval = (prompt, choice, all = false) => {
+    if (prompt.via.frame)
+      send({
+        type: 'hermes_gateway',
+        action: 'respond',
+        id: prompt.via.frame,
+        result: all ? { choice, all: true } : { choice },
+      });
+    else
+      send({
+        type: 'hermes_gateway',
+        method: prompt.via.rpc,
+        params: { ...prompt.via.params, choice, ...(all ? { all: true } : {}) },
+        echo: 'approval',
+      });
+    // An all:true answer resolves every pending approval (resolve_all), so the whole approval
+    // queue goes with it — their frames are withdrawn by request.cancel either way (§1.2).
+    gwPrompts = all
+      ? gwPrompts.filter((p) => p.kind !== 'approval')
+      : gwPrompts.filter((p) => p !== prompt);
+    renderPane();
+  };
+
+  /**
+   * The clarify/approval card the gateway is waiting on, drawn at the foot of the transcript: the
+   * queue's scoped head (A4), the "another question is waiting" hint when more are queued, and the
+   * cancelled-not-refused note when approval.cancelled dropped cards (A5). Clarify choices are
+   * buttons — a lone single-select answers on click, multi_select toggles and answers as a JSON
+   * array string of the selected labels (≥2 selections enable Send, §4.3); a batch fills, locks
+   * each answered question, then settles. Approval offers the gateway's choices as buttons
+   * answering {choice, all?} — the shape the gateway reads (tui_gateway/server.py:729-731) — plus
+   * Deny all / Allow all when a replay shows several pending approvals.
    *
-   * Returns: a card element, or null.
+   * Returns: an array of elements, or null when there is nothing to show.
    */
   const gatewayPromptCard = () => {
-    if (!gwPrompt) return null;
-    const pr = gwPrompt;
-    if (pr.kind === 'clarify') {
-      const answers = pr.answers || (pr.answers = {});
-      const single = pr.questions.length === 1;
-      const qRow = (q, i) =>
-        el(
-          'div',
-          { class: 'hz-clarify-q' },
-          el('p', { class: 'hz-card-title', text: q.question || `Question ${i + 1}` }),
+    const parts = [];
+    const pr = scopedPrompt();
+    if (pr) {
+      if (pr.kind === 'clarify') {
+        const answers = pr.answers || (pr.answers = {});
+        const sel = pr.sel || (pr.sel = {}); // qid -> selected labels, for multi_select toggles
+        const single = pr.questions.length === 1;
+        const qRow = (q, i) => {
+          const multi = q.multiSelect;
+          const chosen = multi ? (sel[q.qid] ?? (sel[q.qid] = [])) : null;
+          return el(
+            'div',
+            { class: 'hz-clarify-q' },
+            el('p', { class: 'hz-card-title', text: q.question || `Question ${i + 1}` }),
+            el(
+              'div',
+              { class: 'hz-clarify-choices' },
+              ...q.choices.map((c) =>
+                el('button', {
+                  class: `px btn ghost mini${
+                    multi
+                      ? chosen.includes(c)
+                        ? ' hz-btn-primary'
+                        : ''
+                      : answers[q.qid] === c
+                        ? ' hz-btn-primary'
+                        : ''
+                  }`,
+                  ...(multi ? { 'aria-pressed': chosen.includes(c) ? 'true' : 'false' } : {}),
+                  type: 'button',
+                  text: c,
+                  onclick: () => {
+                    if (multi) {
+                      // Toggles accumulate; the wire's answer is a JSON array string of the
+                      // selected labels (clarify_gateway.py:213-231), sent with Send.
+                      const at = chosen.indexOf(c);
+                      if (at >= 0) chosen.splice(at, 1);
+                      else chosen.push(c);
+                      answers[q.qid] = chosen.length ? JSON.stringify(chosen) : '';
+                      renderPane();
+                      return;
+                    }
+                    answers[q.qid] = c;
+                    if (single) answerClarify(pr, answers);
+                    else renderPane();
+                  },
+                }),
+              ),
+            ),
+            // The free-text field is single-select's: a multi-select answer is a label array.
+            multi
+              ? null
+              : el('input', {
+                  class: 'px input hz-clarify-input',
+                  type: 'text',
+                  placeholder: 'or type an answer…',
+                  'aria-label': q.question || 'Answer',
+                  oninput: (ev) => {
+                    answers[q.qid] = ev.target.value;
+                  },
+                  onkeydown: (ev) => {
+                    if (ev.key === 'Enter' && ev.target.value.trim()) {
+                      answers[q.qid] = ev.target.value.trim();
+                      answerClarify(pr, answers);
+                    }
+                  },
+                }),
+          );
+        };
+        // A multi-select question needs ≥2 selections before Send (§4.3).
+        const multiReady = pr.questions.every(
+          (q) => !q.multiSelect || (sel[q.qid] ?? []).length >= 2,
+        );
+        parts.push(
           el(
             'div',
-            { class: 'hz-clarify-choices' },
-            ...q.choices.map((c) =>
-              el('button', {
-                class: `px btn ghost mini${answers[q.qid] === c ? ' hz-btn-primary' : ''}`,
-                type: 'button',
-                text: c,
-                onclick: () => {
-                  answers[q.qid] = c;
-                  if (single) answerClarify(pr, answers);
-                  else renderPane();
-                },
-              }),
+            { class: 'hz-card hz-gateway-prompt hz-clarify-card' },
+            el('p', {
+              class: 'hz-card-title',
+              text: pr.questions.length > 1 ? 'The agent has questions' : 'The agent is asking',
+            }),
+            ...pr.questions.map(qRow),
+            pr.questions.length > 1 || pr.questions[0]?.multiSelect
+              ? el('button', {
+                  class: 'px btn ghost mini hz-btn-primary',
+                  type: 'button',
+                  text: 'Send answers',
+                  disabled: multiReady ? undefined : true,
+                  onclick: () => {
+                    if (!multiReady) return;
+                    answerClarify(pr, answers);
+                  },
+                })
+              : null,
+          ),
+        );
+      } else {
+        const a = pr.approval;
+        // A3/G4: tell the backend the card is on screen so its timeout clock starts — once per
+        // request_id, via the generic RPC passthrough, silent on failure (the ack is a courtesy
+        // clock-starter; a reaped session answers not_found, which is fine — R4).
+        if (a.requestId != null && a.sessionId != null && !gwApprovalAcked.has(a.requestId)) {
+          gwApprovalAcked.add(a.requestId);
+          send(
+            {
+              type: 'hermes_gateway',
+              method: 'approval.received',
+              params: { session_id: a.sessionId, request_id: a.requestId },
+            },
+            () => {},
+          );
+        }
+        // A replay showing several pending approvals offers the batch answers riding all:true (§1.2).
+        const batchApprovals = gwPrompts.filter((p) => p.kind === 'approval');
+        const allowChoice =
+          batchApprovals.length > 1
+            ? (a.choices.find((c) => c === 'always') ??
+              a.choices.find((c) => c === 'session') ??
+              a.choices.find((c) => c !== 'deny') ??
+              null)
+            : null;
+        parts.push(
+          el(
+            'div',
+            { class: 'hz-card hz-gateway-prompt hz-approval-card' },
+            el('p', { class: 'hz-card-title', text: 'Approval required' }),
+            a.description ? el('p', { class: 'hz-note', text: a.description }) : null,
+            a.command ? el('code', { class: 'hz-approval-cmd', text: a.command }) : null,
+            el(
+              'div',
+              { class: 'hz-approval-actions' },
+              ...a.choices.map((c) =>
+                el('button', {
+                  class: `px btn ghost mini${c === 'once' || c === 'deny' ? ' hz-btn-primary' : ''}`,
+                  type: 'button',
+                  text: c,
+                  onclick: () => answerApproval(pr, c),
+                }),
+              ),
+              batchApprovals.length > 1
+                ? el('button', {
+                    class: 'px btn ghost mini',
+                    type: 'button',
+                    text: 'Deny all',
+                    onclick: () => answerApproval(pr, 'deny', true),
+                  })
+                : null,
+              allowChoice
+                ? el('button', {
+                    class: 'px btn ghost mini',
+                    type: 'button',
+                    text: 'Allow all',
+                    onclick: () => answerApproval(pr, allowChoice, true),
+                  })
+                : null,
             ),
           ),
-          el('input', {
-            class: 'px input hz-clarify-input',
-            type: 'text',
-            placeholder: 'or type an answer…',
-            'aria-label': q.question || 'Answer',
-            oninput: (ev) => {
-              answers[q.qid] = ev.target.value;
-            },
-            onkeydown: (ev) => {
-              if (ev.key === 'Enter' && ev.target.value.trim()) {
-                answers[q.qid] = ev.target.value.trim();
-                answerClarify(pr, answers);
-              }
-            },
-          }),
         );
-      return el(
-        'div',
-        { class: 'hz-card hz-gateway-prompt hz-clarify-card' },
-        el('p', {
-          class: 'hz-card-title',
-          text: pr.questions.length > 1 ? 'The agent has questions' : 'The agent is asking',
-        }),
-        ...pr.questions.map(qRow),
-        pr.questions.length > 1
-          ? el('button', {
-              class: 'px btn ghost mini hz-btn-primary',
-              type: 'button',
-              text: 'Send answers',
-              onclick: () => answerClarify(pr, answers),
-            })
-          : null,
-      );
+      }
+      if (gwPrompts.length > 1)
+        parts.push(
+          el('p', { class: 'hz-note hz-prompt-waiting', text: 'Another question is waiting…' }),
+        );
     }
-    const a = pr.approval;
-    return el(
-      'div',
-      { class: 'hz-card hz-gateway-prompt hz-approval-card' },
-      el('p', { class: 'hz-card-title', text: 'Approval required' }),
-      a.description ? el('p', { class: 'hz-note', text: a.description }) : null,
-      a.command ? el('code', { class: 'hz-approval-cmd', text: a.command }) : null,
-      el(
-        'div',
-        { class: 'hz-approval-actions' },
-        ...a.choices.map((c) =>
-          el('button', {
-            class: `px btn ghost mini${c === 'once' || c === 'deny' ? ' hz-btn-primary' : ''}`,
-            type: 'button',
-            text: c,
-            onclick: () => answerApproval(pr, c),
-          }),
-        ),
-      ),
-    );
+    if (gwApprovalNote)
+      parts.push(
+        el('p', {
+          class: 'hz-note hz-approval-cancelled',
+          'data-k': 'approval-cancelled',
+          text: gwApprovalNote,
+        }),
+      );
+    return parts.length ? parts : null;
   };
 
   // The live reply bubble's text container, captured on render so streaming chunks can update it
@@ -2957,8 +3302,7 @@ window.AgentsConsole = (() => {
           chatNotes(),
           gatewayPromptCard(),
           gatewayStatusLine(),
-          gatewayActivityPanel(),
-          gatewayToolActivity(),
+          gatewayTaskStrip(),
         ),
         composerDock({ msg: chatMsg }),
       );
@@ -2980,8 +3324,7 @@ window.AgentsConsole = (() => {
           chatNotes(),
           gatewayPromptCard(),
           gatewayStatusLine(),
-          gatewayActivityPanel(),
-          gatewayToolActivity(),
+          gatewayTaskStrip(),
         ),
         composerDock({ msg: chatMsg }),
       );
@@ -3004,8 +3347,7 @@ window.AgentsConsole = (() => {
           chatNotes(),
           gatewayPromptCard(),
           gatewayStatusLine(),
-          gatewayActivityPanel(),
-          gatewayToolActivity(),
+          gatewayTaskStrip(),
         ),
       ),
       composerDock({ msg: chatMsg }),
@@ -3674,6 +4016,7 @@ window.AgentsConsole = (() => {
             localConv = [];
             chat.error = null;
             clearGwUsage();
+            clearGatewayLive(); // the old session's strip must not ride into the new chat (A6)
             renderPane();
           },
         },
@@ -3783,8 +4126,17 @@ window.AgentsConsole = (() => {
       return;
     }
     if (m.view === 'gatewayRpc' && m.echo === 'gwact') {
-      // The status panel's activity query came back: processes + subagents for the open session.
-      gwActivity = m.error ? null : (m.result ?? null);
+      // The activity composite came back: processes + subagents (+ the todo snapshot once the
+      // composite carries it) for the open session. A failed poll keeps the last rows — the
+      // strip never empties silently — and the 5 s backstop retries (§4.2, A6/G6).
+      if (!m.error) {
+        const r = m.result ?? {};
+        gwActivity = {
+          processes: Array.isArray(r.processes) ? r.processes : [],
+          subagents: Array.isArray(r.subagents) ? r.subagents : [],
+        };
+        if (r.todo && Array.isArray(r.todo.todos)) foldTodoState(r.todo);
+      }
       renderPane();
       return;
     }
@@ -3905,7 +4257,22 @@ window.AgentsConsole = (() => {
         meta: r.meta ?? null,
       };
       const live = r.live;
-      if (live) gwActivity = { processes: live.processes ?? [], subagents: live.subagents ?? [] };
+      if (live) {
+        gwActivity = {
+          processes: Array.isArray(live.processes) ? live.processes : [],
+          subagents: Array.isArray(live.subagents) ? live.subagents : [],
+        };
+        // A7/G5: the resume snapshot seeds the strip's Tasks and re-delivers what the session
+        // was waiting on — open_requests as frames, pending_approval as a card keyed on its
+        // request_id (answered via approval.respond; the frame id is gone after a reconnect).
+        if (live.todoState) foldTodoState(live.todoState);
+        restoreGatewayPrompts(live, sid);
+        // A6/G6: a resume that reports the session working keeps the poll backstop armed.
+        if (live.status === 'working') {
+          gwLiveWorking = true;
+          startGatewayPoll();
+        }
+      }
       renderPane();
       return;
     }
@@ -4090,6 +4457,9 @@ window.AgentsConsole = (() => {
       // A finished turn may have started or ended background work — refresh the activity panel —
       // and carry the authoritative final usage into the chip (payload.usage, Usage|null).
       if (m.view === 'gatewayEvent' && m.type === 'message.complete') {
+        // The turn is over: the poll backstop stops (A6/G6); the one-shot refresh below still
+        // folds in whatever background work the turn started.
+        if (!m.sessionId || m.sessionId === thread || m.chat === true) stopGatewayPoll();
         refreshGatewayActivity();
         if (!m.sessionId || m.sessionId === thread) {
           gwUsage = m.payload?.usage ?? null;
@@ -4132,52 +4502,79 @@ window.AgentsConsole = (() => {
         }
         return;
       }
-      // Tool calls stream in per turn: track them by id so the strip shows live progress.
-      if (m.view === 'gatewayEvent' && (m.type === 'tool.start' || m.type === 'tool.started')) {
+      // A6/G6/G7: the strip's liveness — event-driven first (the sidekick forwards every event;
+      // the 5 s poll is the backstop, not the primary). Scoped like the usage ticks, so another
+      // session's rows never ride into the open thread's strip.
+      if (m.view === 'gatewayEvent' && eventScoped(m)) {
         const p = m.payload ?? {};
-        const id = String(p.tool_id ?? p.id ?? '');
-        const name = String(p.name ?? p.tool_name ?? 'tool');
-        const at = gwTools.findIndex((t) => t.id === id);
-        const entry = { id, name, status: 'running' };
-        if (at >= 0) gwTools[at] = entry;
-        else gwTools.push(entry);
-        renderPane();
-        return;
-      }
-      if (
-        m.view === 'gatewayEvent' &&
-        (m.type === 'tool.complete' || m.type === 'tool.completed')
-      ) {
-        const p = m.payload ?? {};
-        const id = String(p.tool_id ?? p.id ?? '');
-        const t = gwTools.find((x) => x.id === id);
-        if (t) {
-          t.status = p.is_error || p.error ? 'error' : 'done';
+        if (m.type === 'todo.updated') {
+          // The task list changed: {todos, revision}, applied only when the revision is not stale.
+          foldTodoState(p);
           renderPane();
+          return;
         }
-        return;
-      }
-      if (m.view === 'gatewayEvent' && m.type === 'message.start') {
-        gwTools = [];
-        renderPane();
-        return;
+        if (
+          m.type === 'subagent.start' ||
+          m.type === 'subagent.progress' ||
+          m.type === 'subagent.complete'
+        ) {
+          foldSubagentEvent(m.type, p);
+          renderPane();
+          return;
+        }
+        if (m.type === 'agent.terminal.output') {
+          // The chunk text stays out of the strip (a tail view is a future surface); the row
+          // reads running while its process keeps producing.
+          markProcess(p.process_id, { status: 'running' });
+          renderPane();
+          return;
+        }
+        if (m.type === 'terminal.close') {
+          // The process ended: mark it exited now, and re-read the list (the closed row drops
+          // out on the refresh; exit_code arrives with it).
+          markProcess(p.process_id, { status: 'exited' });
+          refreshGatewayActivity();
+          renderPane();
+          return;
+        }
       }
       if (m.view === 'gatewayEvent' && m.type === 'status.update') {
         gwStatus = m.payload ?? null;
+        // A process-kind status line means background work moved: re-read the lists (§4.2).
+        if (gwStatus?.kind === 'process' && eventScoped(m)) refreshGatewayActivity();
         renderPane();
         return;
       }
       if (m.view === 'gatewayEvent' && m.type === 'request.cancel') {
-        // Settled or withdrawn elsewhere (another viewer answered, or it timed out): drop the card.
-        if (!gwPrompt || !m.payload?.id || gwPrompt.via?.frame === m.payload?.id) {
-          gwPrompt = null;
-          renderPane();
-        }
+        // Settled or withdrawn elsewhere (another viewer answered, or it timed out): drop the
+        // matching queued card — queue-aware (A5/G10). A cancel without an id drops the card on
+        // screen, as the old single-slot check did.
+        const cancelId = m.payload?.id ?? null;
+        const before = gwPrompts.length;
+        gwPrompts =
+          cancelId == null
+            ? scopedPrompt()
+              ? gwPrompts.filter((p) => p !== scopedPrompt())
+              : gwPrompts
+            : gwPrompts.filter((p) => p.via?.frame !== cancelId);
+        if (gwPrompts.length !== before) renderPane();
+        return;
+      }
+      if (m.view === 'gatewayEvent' && m.type === 'approval.cancelled') {
+        // A5/G11: pending approvals dropped by interrupt/reap/teardown resolved as deny WITHOUT
+        // a user decision — drop their cards and say so in one line, so the transcript stays
+        // honest about who decided what.
+        const ids = new Set(Array.isArray(m.payload?.request_ids) ? m.payload.request_ids : []);
+        gwPrompts = gwPrompts.filter(
+          (p) => !(p.kind === 'approval' && ids.has(p.approval?.requestId ?? '')),
+        );
+        gwApprovalNote = 'The approval was cancelled (not refused)';
+        renderPane();
         return;
       }
       const prompt = normalizeGatewayPrompt(m);
       if (prompt) {
-        gwPrompt = prompt;
+        enqueueGatewayPrompt({ ...prompt, chat: m.chat === true });
         renderPane();
       }
       return;
@@ -4212,6 +4609,7 @@ window.AgentsConsole = (() => {
       // session a brand-new chat just created, or keep a single-shot provider's conversation local.
       const sent = chat.pendingText;
       chat.sending = false;
+      stopGatewayPoll(); // the turn landed (or failed): the poll backstop stops (A6/G6)
       chat.pendingText = '';
       chat.streaming = ''; // the committed transcript carries the reply now; drop the live bubble
       if (m.error) {
@@ -4370,6 +4768,7 @@ window.AgentsConsole = (() => {
       else if (thread === m.sessionId) {
         thread = null;
         clearGwUsage();
+        clearGatewayLive(); // the closed thread's strip state goes with it (A6)
       }
       const se = entry(sessionsKey());
       se.fetched = false;

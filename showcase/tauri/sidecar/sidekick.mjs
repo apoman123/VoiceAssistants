@@ -822,6 +822,13 @@ if (tts().id === 'neutts')
 // attaches to an existing one instead of spawning a second.
 let hermesGateway = null;
 
+// B3 (G10): the runtime session id of the chat turn in flight, or null. While set, the
+// forwarders in connectHermesGateway stamp that turn's frames (gatewayEvent/gatewayRequest
+// pushes) with chat:true so the panel can scope clarify/approval cards to the open thread.
+// Armed by the agent_console chatSend wiring the moment the turn's session exists; cleared
+// when the turn settles, so a stale stamp can never outlive it.
+let chatTurnSid = null;
+
 // The gateway's state as the sidecar sees it: pushed on every change (gatewayState) and carried
 // by panelState(), so a panel opened late still reads the truth (G1) and every failure says why
 // (G2). `error` is { code, message } | null — the code is one of the typed failures
@@ -909,18 +916,19 @@ async function connectHermesGateway(baseUrl) {
     log: (kind, data) => logLine(kind, data),
   });
   hermesGateway = gw;
-  gw.on('event', (type, payload, sessionId) =>
-    send({
-      type: 'panel',
-      msg: { kind: 'agents', view: 'gatewayEvent', type, payload, sessionId },
-    }),
-  );
-  gw.on('serverRequest', (method, params, id) =>
-    send({
-      type: 'panel',
-      msg: { kind: 'agents', view: 'gatewayRequest', method, params, id },
-    }),
-  );
+  // B3 (G10): stamp the in-flight chat turn's frames so the panel can scope prompt cards to
+  // the open thread. One comparison per frame, no allocation, no logging — and a null
+  // chatTurnSid (no turn running) changes nothing: the key is simply absent, as before.
+  gw.on('event', (type, payload, sessionId) => {
+    const msg = { kind: 'agents', view: 'gatewayEvent', type, payload, sessionId };
+    if (chatTurnSid !== null && sessionId === chatTurnSid) msg.chat = true;
+    send({ type: 'panel', msg });
+  });
+  gw.on('serverRequest', (method, params, id) => {
+    const msg = { kind: 'agents', view: 'gatewayRequest', method, params, id };
+    if (chatTurnSid !== null && params?.session_id === chatTurnSid) msg.chat = true;
+    send({ type: 'panel', msg });
+  });
   const onGatewayClose = () => {
     if (hermesGateway !== gw) return; // a newer connection already took over
     hermesGateway = null;
@@ -7361,6 +7369,11 @@ createInterface({ input: process.stdin })
         view: String(m.view ?? ''),
         provider: m.provider ? String(m.provider) : null,
       });
+      // B3 (G10): a chatSend turn's runtime session id is remembered while the turn runs, so
+      // the gateway forwarders can stamp its frames chat:true; the stamp dies with the turn —
+      // only this turn's sid is cleared, so an overlapping newer turn keeps its own.
+      const chatTurn = m.view === 'chatSend';
+      let turnSid = null;
       handleAgentConsole(m, {
         phoneExec,
         git: gitWorkspace,
@@ -7371,16 +7384,22 @@ createInterface({ input: process.stdin })
         gateway: hermesGateway,
         // Streaming chat: forward each text chunk to the panel as it lands, so the reply renders
         // live instead of arriving whole when the agent's turn finishes. Only chatSend streams.
-        onDelta:
-          m.view === 'chatSend'
-            ? (delta) =>
-                send({
-                  type: 'panel',
-                  msg: { kind: 'agents', view: 'chatSend', streaming: true, delta },
-                })
-            : undefined,
+        onDelta: chatTurn
+          ? (delta) =>
+              send({
+                type: 'panel',
+                msg: { kind: 'agents', view: 'chatSend', streaming: true, delta },
+              })
+          : undefined,
+        onRuntimeSession: chatTurn
+          ? (sid) => {
+              turnSid = sid;
+              chatTurnSid = sid;
+            }
+          : undefined,
       })
         .then((r) => {
+          if (chatTurnSid === turnSid) chatTurnSid = null;
           const e = r?.msg?.error;
           logLine('agent_console_answer', {
             view: String(m.view ?? ''),
@@ -7390,7 +7409,10 @@ createInterface({ input: process.stdin })
           });
           send(r);
         })
-        .catch((e) => console.error('agent console', e));
+        .catch((e) => {
+          if (chatTurnSid === turnSid) chatTurnSid = null;
+          console.error('agent console', e);
+        });
     } else if (m.type === 'hermes_gateway') {
       // Panel-driven gateway traffic: RPC calls and clarify/approval answers. The sidecar owns
       // the WS connection; the panel steers it through here.
