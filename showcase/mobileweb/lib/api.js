@@ -1,6 +1,7 @@
 // Fetch wrapper for the desktop LAN server API.
 // - base: same origin + /api (overridable for tests / alternate mounts)
-// - Bearer token from an injected storage (sessionStorage in the browser)
+// - Bearer token from an injected storage (sessionStorage in the browser LAN
+//   shell; localStorage inside the Tauri app so pairing survives restarts)
 // - JSON error normalization: every failure becomes { code, message, status }
 // - extractTokenFromHash is PURE (no DOM) so it can be unit-tested in node.
 
@@ -62,13 +63,45 @@ export function extractTokenFromHash(input) {
   return { token: token && token !== '' ? token : null, hash };
 }
 
-/** Default storage: browser sessionStorage, degrading to an in-memory map. */
-export function defaultStorage() {
+/**
+ * True when this page runs inside the Tauri shell (the native mobile/desktop
+ * app) rather than a plain browser tab. `window.__TAURI__` alone is NOT a
+ * reliable signal (withGlobalTauri is false in the generated config), so the
+ * internals bridge and the served origin/protocol are checked instead. Pure
+ * given `win`; never throws.
+ */
+export function isTauriShell(win) {
   try {
+    if (win == null) return false;
+    if (win.__TAURI_INTERNALS__ != null) return true;
+    const loc = win.location;
+    if (loc == null) return false;
+    if (loc.protocol === 'tauri:') return true;
+    return /^https?:\/\/tauri\.localhost$/.test(String(loc.origin ?? ''));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Default storage for the pairing token + desktop URL, chosen by shell:
+ * - Tauri shell → localStorage: it survives app restarts (WebView DOM
+ *   storage), so the pairing persists and the Connect screen only appears on
+ *   first run.
+ * - Browser LAN shell → sessionStorage: closing the tab on a shared computer
+ *   should clear the pairing (deliberate, see the token-handoff note in
+ *   app.js).
+ * Degrades to an in-memory map when probing the chosen store throws (DOM
+ * storage disabled or blocked) — the failure mode is then "pairing does not
+ * persist", never a crash. `win` is injectable for tests.
+ */
+export function defaultStorage(win = globalThis.window) {
+  try {
+    const store = isTauriShell(win) ? win?.localStorage : win?.sessionStorage;
     const probe = '__hermes_probe__';
-    window.sessionStorage.setItem(probe, '1');
-    window.sessionStorage.removeItem(probe);
-    return window.sessionStorage;
+    store.setItem(probe, '1');
+    store.removeItem(probe);
+    return store;
   } catch {
     const map = new Map();
     return {

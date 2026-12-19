@@ -9,6 +9,7 @@ showcase/tauri/src-tauri/hands-win/target/
 showcase/tauri/src-tauri/binaries/
 showcase/tauri/src-tauri/vcruntime/
 showcase/tauri/src-tauri/gen/
+showcase/mobile-tauri/src-tauri/gen/
 
 # Dependencies
 node_modules/

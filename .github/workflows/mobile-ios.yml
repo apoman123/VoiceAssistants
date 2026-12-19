@@ -3,9 +3,10 @@
 # code signing via xcodebuild command-line build settings (the env-var route does not work:
 # tauri-cli forwards only TAURI*/WRY*/CARGO_*/RUST_*/TMPDIR/PATH to its xcodebuild subprocess).
 # The CLI archives and zips an unsigned Payload-style .ipa; SideStore re-signs it with the user's
-# own (free) Apple ID — see docs/MOBILE_APP_PLAN.md §9.
+# own (free) Apple ID — see sidestore/README.md.
 #
-# The frontend is showcase/mobileweb (frontendDist in tauri.conf.json points at it).
+# The frontend is showcase/mobileweb (frontendDist in tauri.conf.json points at it); see its
+# README ("Mobile builds") for the build and install docs.
 
 name: Mobile iOS
 
@@ -57,6 +58,14 @@ jobs:
       # Generates src-tauri/gen/ios (the Xcode project). --ci keeps it non-interactive.
       - name: Init the iOS project
         run: tauri ios init --ci
+
+      # ATS blocks plain-HTTP LAN fetches by default and iOS 14+ requires a local-network
+      # usage description; the shared script adds both keys to the generated Info.plist
+      # (idempotent, and deliberately NOT NSAllowsArbitraryLoads). Runs from the repo root
+      # like the other .github/scripts steps in ci.yml.
+      - name: Patch the iOS Info.plist
+        working-directory: ${{ github.workspace }}
+        run: bash .github/scripts/patch-ios-plist.sh
 
       # `--no-sign` (tauri-cli >= 2.11) skips code signing through xcodebuild command-line build
       # settings (CODE_SIGNING_ALLOWED=NO and friends) and zips an unsigned Payload-style .ipa

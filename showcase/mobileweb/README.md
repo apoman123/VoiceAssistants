@@ -81,7 +81,8 @@ semicolons, 100 columns).
 - `showcase/mobile-tauri/` — the Tauri 2 mobile app; `frontendDist` points at this directory,
   so a change here also rebuilds the apps.
 - `.github/workflows/mobile-android.yml` — debug-signed `hermes-mobile.apk` (toolchain CI).
-- `.github/workflows/mobile-ios.yml` — unsigned `hermes-mobile.ipa` on a macOS runner.
+- `.github/workflows/mobile-ios.yml` — unsigned `hermes-mobile.ipa` on a macOS runner; the CI
+  patches the regenerated Info.plist with the LAN/ATS keys (`.github/scripts/patch-ios-plist.sh`).
 - `.github/workflows/mobile-release.yml` — on a `v*` tag or a manual **Run workflow**: builds
   both, attaches `hermes-mobile.apk`, `hermes-mobile.ipa` and a generated `hermes-source.json`
   (filled from the `sidestore/hermes-source.json` template) to a GitHub release.
@@ -89,3 +90,28 @@ semicolons, 100 columns).
 Installing: sideload the debug-signed `.apk` on Android; on iOS, sideload the unsigned `.ipa`
 with **SideStore**, which re-signs it with your free Apple ID (7-day expiry — keep auto-refresh
 on). Full steps and the source JSON details: [../../sidestore/README.md](../../sidestore/README.md).
+
+### Inside the native shells
+
+The Tauri app runs this same UI in a webview, with a few differences from the browser shell:
+
+- **CORS**: the app loads its bundled copy of this folder from the webview origin
+  (`tauri.localhost`), then fetches the desktop's `http://<desktop-ip>:8742/api/...` —
+  cross-origin, and every call carries an `Authorization` header, which forces a CORS
+  preflight. The LAN server answers the preflight and allows any origin on `/api/*`
+  replies; the pairing token remains the real gate, so `*` exposes nothing to a page
+  without it. The browser shell at `/m` is same-origin and unaffected.
+- **Pairing survives restarts**: inside the app the desktop URL + token are kept in
+  `localStorage`, which persists across app kills and relaunches — the Connect screen
+  appears only on first run. The browser shell keeps `sessionStorage` on purpose: closing
+  the tab on a shared computer still clears the pairing.
+- **Web Speech**: dictation (`SpeechRecognition`) is generally unavailable in the Android
+  and iOS webviews, so the mic button stays disabled via the existing capability gate
+  (`hasDictation` in `app.js`). Read-aloud (`speechSynthesis`) works in the iOS webview
+  but not in Android's.
+- **Notifications**: the web Notification API is unavailable in both native webviews, so
+  the header toggle degrades gracefully — `lib/notify.js` reports unsupported, the
+  permission request resolves `denied`, and the toggle simply stays off (no crash, no prompt).
+- **Device testing (Android)**: the universal debug APK bundles all four ABIs with debug
+  symbols (~470 MB). Prefer a per-ABI build for a real phone — most are arm64:
+  `cargo tauri android build --apk --debug --target aarch64-linux-android`.

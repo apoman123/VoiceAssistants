@@ -6,7 +6,9 @@ import {
   DESKTOP_URL_STORAGE_KEY,
   TOKEN_STORAGE_KEY,
   createApi,
+  defaultStorage,
   extractTokenFromHash,
+  isTauriShell,
   readDesktopUrl,
   validateConnection,
 } from '../lib/api.js';
@@ -49,6 +51,29 @@ function fixtureFetch(...outcomes) {
 function makeApi(fetchFixture, storage = fakeStorage(), base = 'http://desktop.local/api') {
   const api = createApi({ fetchImpl: fetchFixture.fn, storage, base });
   return { api, storage };
+}
+
+/** A fake `window` for defaultStorage()/isTauriShell(): plain objects, no DOM. */
+function fakeWindow({
+  internals = null,
+  origin = 'http://192.168.1.5:8742',
+  protocol = 'http:',
+  localStorage: ls,
+  sessionStorage: ss,
+} = {}) {
+  const win = { location: { origin, protocol } };
+  if (internals != null) win.__TAURI_INTERNALS__ = internals;
+  if (ls !== undefined) win.localStorage = ls;
+  if (ss !== undefined) win.sessionStorage = ss;
+  return win;
+}
+
+/** A storage surface whose every operation throws (blocked DOM storage). */
+function throwingStorage() {
+  const blocked = () => {
+    throw new Error('storage blocked');
+  };
+  return { getItem: blocked, setItem: blocked, removeItem: blocked };
 }
 
 // ── Bearer header ─────────────────────────────────────────────────────
@@ -497,4 +522,106 @@ test('validateConnection rejects a non-object reply with bad_shape', async () =>
     () => validateConnection({ url: 'http://x.local:8742', token: '', fetchImpl: fx.fn }),
     (err) => err.code === 'bad_shape',
   );
+});
+
+// ── defaultStorage: shell-aware store selection (native vs browser) ────
+
+test('isTauriShell: detects the native shell by internals bridge, origin or protocol', () => {
+  assert.equal(isTauriShell(fakeWindow({ internals: {} })), true, '__TAURI_INTERNALS__ bridge');
+  assert.equal(isTauriShell(fakeWindow({ origin: 'http://tauri.localhost' })), true, 'http origin');
+  assert.equal(
+    isTauriShell(fakeWindow({ origin: 'https://tauri.localhost' })),
+    true,
+    'https origin',
+  );
+  assert.equal(
+    isTauriShell(fakeWindow({ protocol: 'tauri:', origin: 'tauri://localhost' })),
+    true,
+    'tauri: protocol',
+  );
+  // Plain browser origins are NOT the native shell...
+  assert.equal(isTauriShell(fakeWindow({ origin: 'http://192.168.1.5:8742' })), false);
+  assert.equal(isTauriShell(fakeWindow({ origin: 'https://example.com' })), false);
+  // ...and lookalike origins must not slip through the anchored match.
+  assert.equal(isTauriShell(fakeWindow({ origin: 'http://tauri.localhost.evil.example' })), false);
+  // A missing or empty window never throws and never claims to be native.
+  assert.equal(isTauriShell(null), false);
+  assert.equal(isTauriShell(undefined), false);
+  assert.equal(isTauriShell({}), false);
+});
+
+test('native shell selects localStorage; browser shell keeps sessionStorage', () => {
+  const ls = fakeStorage();
+  const ss = fakeStorage();
+  // Tauri (detected by any of the three signals) → localStorage, even when
+  // sessionStorage is present: the pairing must survive app restarts.
+  for (const win of [
+    fakeWindow({ internals: {}, localStorage: ls, sessionStorage: ss }),
+    fakeWindow({ origin: 'https://tauri.localhost', localStorage: ls, sessionStorage: ss }),
+    fakeWindow({ protocol: 'tauri:', localStorage: ls, sessionStorage: ss }),
+  ]) {
+    assert.equal(defaultStorage(win), ls);
+  }
+  // Browser LAN shell → sessionStorage (deliberate: closing the tab on a
+  // shared computer clears the pairing).
+  const browser = fakeWindow({
+    origin: 'http://192.168.1.5:8742',
+    localStorage: ls,
+    sessionStorage: ss,
+  });
+  assert.equal(defaultStorage(browser), ss);
+  // The write probe left no residue in either store.
+  assert.equal(ls._map.size, 0);
+  assert.equal(ss._map.size, 0);
+});
+
+test('pairing round-trips through localStorage and survives an app restart', () => {
+  const ls = fakeStorage();
+  const ss = fakeStorage();
+  const win = fakeWindow({ internals: {}, localStorage: ls, sessionStorage: ss });
+  const api = createApi({ fetchImpl: fixtureFetch().fn, storage: defaultStorage(win) });
+  api.setToken('secret123');
+  api.setDesktopUrl('http://192.168.1.50:8742');
+  // Both landed in localStorage, never in sessionStorage...
+  assert.equal(ls.getItem(TOKEN_STORAGE_KEY), 'secret123');
+  assert.equal(ls.getItem(DESKTOP_URL_STORAGE_KEY), 'http://192.168.1.50:8742');
+  assert.equal(ss._map.size, 0, 'sessionStorage stays untouched in the native shell');
+  // ...and a fresh client over the same persisted store — the "killed and
+  // relaunched app" — still sees the pairing.
+  const api2 = createApi({ fetchImpl: fixtureFetch().fn, storage: defaultStorage(win) });
+  assert.equal(api2.getToken(), 'secret123');
+  assert.equal(api2.getDesktopUrl(), 'http://192.168.1.50:8742');
+  api.setToken('');
+  assert.equal(ls.getItem(TOKEN_STORAGE_KEY), null);
+});
+
+test('blocked or missing storage degrades to the in-memory map (never throws)', () => {
+  /** The degrade path must round-trip values like any other store. */
+  const roundTrips = (store) => {
+    store.setItem('k', 'v');
+    assert.equal(store.getItem('k'), 'v');
+    store.removeItem('k');
+    assert.equal(store.getItem('k'), null);
+  };
+  // Both surfaces throw (private mode / blocked DOM storage), in either shell.
+  const tauriWin = fakeWindow({
+    internals: {},
+    localStorage: throwingStorage(),
+    sessionStorage: throwingStorage(),
+  });
+  const store = defaultStorage(tauriWin);
+  assert.notEqual(store, tauriWin.localStorage);
+  roundTrips(store);
+  roundTrips(
+    defaultStorage(
+      fakeWindow({ localStorage: throwingStorage(), sessionStorage: throwingStorage() }),
+    ),
+  );
+  // The chosen surface is missing entirely: the other store is NOT silently
+  // swapped in — Tauri with only sessionStorage, browser with only
+  // localStorage — both degrade to memory instead.
+  roundTrips(defaultStorage(fakeWindow({ internals: {}, sessionStorage: fakeStorage() })));
+  roundTrips(defaultStorage(fakeWindow({ localStorage: fakeStorage() })));
+  // No window at all (node tests, non-DOM embedders): still degrades safely.
+  roundTrips(defaultStorage());
 });

@@ -718,5 +718,107 @@ await lanC.close();
   await lanF.close();
 }
 
+// ---------- server G: CORS — the native shell's cross-origin preflight ----------
+{
+  // Fixture token: an obvious fake that never resembles a real key; assertions check presence
+  // and shape, never the value itself (the token-is-never-logged rule applies to tests too).
+  const corsToken = 'fixture-cors-token';
+  const callsG = [];
+  const fixtureRun = makeRun(callsG);
+  let active = 0;
+  let maxActive = 0;
+  const run = async (args) => {
+    if (!args.includes('chat')) return fixtureRun(args);
+    callsG.push(args);
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    active -= 1;
+    return CHAT_OUT;
+  };
+  const lanG = startLanServer({
+    token: corsToken,
+    hermes: { env: {}, run },
+    webDir: webRoot,
+    isLoopback: () => false, // every request looks like it came from the phone's network
+  });
+  await lanG.ready;
+  const portG = lanG.address().port;
+  const preflight = {
+    origin: 'tauri://localhost',
+    'access-control-request-method': 'GET',
+    'access-control-request-headers': 'authorization, content-type',
+  };
+  {
+    // (a) The preflight itself: 204, the full CORS header set, and no body — the token gate
+    // never sees it (a browser preflight deliberately carries no credentials).
+    const res = await request(portG, '/api/status', { method: 'OPTIONS', headers: preflight });
+    assert.equal(res.status, 204);
+    assert.equal(res.headers.get('access-control-allow-origin'), '*');
+    assert.equal(res.headers.get('access-control-allow-methods'), 'GET, HEAD, POST, OPTIONS');
+    assert.equal(
+      res.headers.get('access-control-allow-headers'),
+      'authorization, content-type, accept',
+    );
+    assert.equal(res.headers.get('access-control-max-age'), '600');
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(await res.text(), '', 'a 204 preflight carries no body');
+  }
+  {
+    // (b) Auth is unchanged by CORS: off loopback, a GET without the token is still a 401.
+    const res = await request(portG, '/api/status');
+    assert.equal(res.status, 401);
+    assert.equal((await res.json()).error.code, 'unauthorized');
+    assert.equal(res.headers.get('access-control-allow-origin'), '*', 'even the 401 is readable');
+  }
+  {
+    // (c) With the fixture token the same call answers 200 and the ACAO header rides along.
+    const res = await request(portG, '/api/status', {
+      headers: { authorization: `Bearer ${corsToken}` },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('access-control-allow-origin'), '*');
+    assert.equal((await res.json()).ok, true);
+  }
+  {
+    // (d) Chat after a successful preflight: still validated at the edge, still serialized.
+    const pre = await request(portG, '/api/hermes/chat', {
+      method: 'OPTIONS',
+      headers: { ...preflight, 'access-control-request-method': 'POST' },
+    });
+    assert.equal(pre.status, 204);
+    await pre.text();
+    const post = (body) =>
+      request(portG, '/api/hermes/chat', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${corsToken}` },
+        body: JSON.stringify(body),
+      });
+    const bad = await post({ text: '   ' });
+    assert.equal(bad.status, 400, 'validation is untouched by the preflight');
+    const [r1, r2] = await Promise.all([post({ text: 'one' }), post({ text: 'two' })]);
+    assert.equal((await r1.json()).reply, 'pong');
+    assert.equal((await r2.json()).reply, 'pong');
+    assert.equal(maxActive, 1, 'two concurrent chats still never run the agent at once');
+  }
+  {
+    // (e) CORS does not widen writes: a POST outside the allowlist is still a 405, with full
+    // preflight headers or without any.
+    let res = await request(portG, '/api/hermes/profiles', {
+      method: 'POST',
+      headers: {
+        ...preflight,
+        'access-control-request-method': 'POST',
+        authorization: `Bearer ${corsToken}`,
+      },
+    });
+    assert.equal(res.status, 405);
+    assert.equal((await res.json()).error.code, 'method_not_allowed');
+    res = await request(portG, '/api/hermes/profiles', { method: 'POST' });
+    assert.equal(res.status, 405, 'and without any preflight headers either');
+  }
+  await lanG.close();
+}
+
 fs.rmSync(tmpParent, { recursive: true, force: true });
 console.log('lan tests: passed');

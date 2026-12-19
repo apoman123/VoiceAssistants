@@ -108,6 +108,12 @@ jobs:
       - name: Init the iOS project
         run: tauri ios init --ci
 
+      # Same Info.plist patch as mobile-ios.yml (ATS local networking + usage description,
+      # idempotent, shared script — deliberately NOT NSAllowsArbitraryLoads).
+      - name: Patch the iOS Info.plist
+        working-directory: ${{ github.workspace }}
+        run: bash .github/scripts/patch-ios-plist.sh
+
       - name: Build the unsigned IPA
         run: tauri ios build --ci --no-sign
 

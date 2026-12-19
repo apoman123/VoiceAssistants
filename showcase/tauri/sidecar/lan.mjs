@@ -160,10 +160,12 @@ export const isLoopbackRequest = (req) => {
   return LOOPBACK.has(addr) || addr.startsWith('::ffff:127.');
 };
 
-/** Send one JSON body with a status; HEAD gets the headers only. */
+/** Send one JSON body with a status; HEAD gets the headers only. The ACAO header lets the
+ * cross-origin native shell read the reply; the pairing token (not the origin) is the real gate. */
 const sendJson = (req, res, status, body) => {
   const data = JSON.stringify(body);
   res.writeHead(status, {
+    'access-control-allow-origin': '*',
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(data),
     'cache-control': 'no-store',
@@ -751,6 +753,25 @@ export function startLanServer(opts = {}) {
       query = url.searchParams;
     } catch {
       return sendError(req, res, 400, 'bad_path');
+    }
+    // CORS preflight for the native Tauri shell: its webview origin (tauri.localhost / tauri://)
+    // is cross-origin to http://<desktop-ip>:<port>, and every API call carries an Authorization
+    // and/or Content-Type header, so the browser sends an OPTIONS preflight first. Answer it here,
+    // before the method gate below (which would otherwise 405 it). Security rationale: the Bearer
+    // token check further down still gates every non-loopback /api/* call, so `ACAO: *` lets an
+    // arbitrary web page *reach* the server but read nothing without the 32-hex pairing token,
+    // which is handed out exactly once via the panel QR (lancontrol.mjs) and never logged. The
+    // write allowlist is untouched — OPTIONS handling is added above it, and no new POST routes
+    // appear. Loopback stays token-exempt, so desktop-local tooling and the tests are unaffected.
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, {
+        'access-control-allow-origin': '*',
+        'access-control-allow-methods': 'GET, HEAD, POST, OPTIONS',
+        'access-control-allow-headers': 'authorization, content-type, accept',
+        'access-control-max-age': '600',
+        'cache-control': 'no-store',
+      });
+      return res.end();
     }
     // Read-only everywhere except the write paths: the chat routes, the session delete/rename
     // writes, and the exec-job relay.
