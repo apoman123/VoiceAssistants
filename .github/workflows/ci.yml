@@ -125,8 +125,8 @@ jobs:
         if: runner.os == 'Windows'
         run: src-tauri/binaries/voiceassistants-hands-x86_64-pc-windows-msvc.exe --smoke
 
-      # The debug app starts under a virtual X screen, moves the old-layout sidekick.json into VoiceAssistants/Data, starts its
-      # sidecar (its "start" log line, in VoiceAssistants/Data/logs) and keeps running; a
+      # The debug app starts under a virtual X screen, moves the old-layout sidekick.json into VoiceAssistantsData/Data, starts its
+      # sidecar (its "start" log line, in VoiceAssistantsData/Data/logs) and keeps running; a
       # second launch with --summon reaches it (single instance over D-Bus) and the overlay reports its click areas.
       - name: Smoke test the Linux app
         if: runner.os == 'Linux'
@@ -142,7 +142,7 @@ jobs:
           for _ in $(seq 60); do
             sleep 1
             kill -0 $pid 2>/dev/null || break
-            if grep -qs ' start ' "$VOICEASSISTANTS_DATA_DIR"/VoiceAssistants/Data/logs/*.log; then started=true; break; fi
+            if grep -qs ' start ' "$VOICEASSISTANTS_DATA_DIR"/VoiceAssistantsData/Data/logs/*.log; then started=true; break; fi
           done
           shaped=false
           if $started; then
@@ -157,7 +157,7 @@ jobs:
           alive=false; kill -0 $pid 2>/dev/null && alive=true
           kill $pid 2>/dev/null
           if ! { $started && $alive && $shaped; }; then
-            tail -40 "$RUNNER_TEMP/app.log"; tail -40 "$HOME/VoiceAssistants/Data/logs/sidekick.log" "$VOICEASSISTANTS_DATA_DIR"/VoiceAssistants/Data/logs/*.log 2>/dev/null
+            tail -40 "$RUNNER_TEMP/app.log"; tail -40 "$VOICEASSISTANTS_DATA_DIR"/VoiceAssistantsData/Data/logs/sidekick.log 2>/dev/null
             echo "VoiceAssistants didn't start properly (sidecar started: $started, still running: $alive, VoiceAssistants on screen: $shaped)"; exit 1
           fi
           echo "VoiceAssistants started its sidecar and showed VoiceAssistants (pid $pid)"
@@ -172,7 +172,7 @@ jobs:
           $data = Join-Path $env:RUNNER_TEMP 'voiceassistants-data'
           $env:VOICEASSISTANTS_DATA_DIR = $data
           $p = Start-Process -FilePath src-tauri/target/debug/voiceassistants.exe -PassThru
-          $logs = Join-Path $data 'VoiceAssistants/Data/logs'
+          $logs = Join-Path $data 'VoiceAssistantsData/Data/logs'
           $started = $false
           for ($i = 0; $i -lt 60; $i++) {
             Start-Sleep -Seconds 1
@@ -182,7 +182,7 @@ jobs:
           $alive = -not $p.HasExited
           if ($alive) { taskkill /PID $p.Id /T /F | Out-Null }
           if (-not ($started -and $alive)) {
-            Get-Content (Join-Path $env:USERPROFILE 'VoiceAssistants/Data/logs/sidekick.log') -ErrorAction SilentlyContinue | Select-Object -Last 40
+            Get-Content (Join-Path $data 'VoiceAssistantsData/Data/logs/sidekick.log') -ErrorAction SilentlyContinue | Select-Object -Last 40
             throw "VoiceAssistants didn't start its sidecar (started: $started, still running: $alive)"
           }
           "VoiceAssistants started its sidecar (pid $($p.Id))"
