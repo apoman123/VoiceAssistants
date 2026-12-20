@@ -4157,7 +4157,7 @@
     );
   };
   // ------------------------------------------------------ settings: the gateway's own config
-  // The Model page's settings half: a curated five-field subset of the gateway's own config file,
+  // The Settings page's settings half: a curated five-field subset of the gateway's config file,
   // read and written over the sidecar's /api/config composites (config.get / config.setField).
   // The read is a projection — the sidecar extracts only the allowlisted dotted paths, so the raw
   // (NOT redacted) config never reaches the panel — and the write is a single-leaf deep merge, one
@@ -4207,10 +4207,9 @@
     if (L?.fetching) L.stale = true;
     cfgAskList(true);
   };
-  /** The Model page's settings read that isn't held yet — called while the page draws. The
-   *  opening pass carries the env ask alone and the roster ask follows it one tick later (the
-   *  wire contracts the env and roster tests pin), so the settings read is scheduled one tick
-   *  behind the roster's: tick 0 belongs to the roster ask, the settings ask to the tick after. */
+  /** The Settings page's settings read that isn't held yet — called while the page draws. The
+   *  opening pass is a pure draw: the read is scheduled one tick behind it (the deferred-first-
+   *  read shape the settings tests pin), so the group's loading state covers the opening draw. */
   const ensureGatewaySettings = () => {
     const L = cfgUI.get;
     if (!L) {
@@ -4227,12 +4226,12 @@
     if (L.profile !== hermesProfileName()) return cfgAskList(true); // the pick moved: re-read
     if (!L.error && (!L.fetched || L.stale)) cfgAskList();
   };
-  /** True when this message belongs to the Model page: one of the config echoes. */
+  /** True when this message belongs to the Settings page: one of the config echoes. */
   const cfgHandles = (m) =>
     m.kind === 'agents' && m.view === 'gatewayRpc' && CFG_ECHOES.has(m.echo);
   /** A pick the gateway no longer knows (404): the re-read is the way back to the truth. */
   const cfgIsStale = (err) => err.code === 'not_found' || err.code === 'rest_not_found';
-  /** Folds one settings answer into the Model page's state, then redraws. */
+  /** Folds one settings answer into the Settings page's state, then redraws. */
   function cfgOnMessage(m) {
     const err = m.error ?? null;
     if (m.echo === 'gwcfg.get') {
@@ -4461,7 +4460,7 @@
       S?.key === key ? cfgEditor(row) : null,
     );
   };
-  /** The Model page's Gateway settings group: the curated fields of the gateway's own config
+  /** The Settings page's Gateway settings group: the curated fields of the gateway's own config
    *  file — one row per field with its value, the customized chip, the hint and the inline
    *  editor — plus the loading / error states and the restart-lag note at the foot; never a
    *  dead group. */
@@ -4493,7 +4492,7 @@
     }
     return group(
       'Gateway settings',
-      "What the gateway itself is configured with, from its config file on the gateway computer. The profile and model picks above are this app's overrides.",
+      "What the gateway itself is configured with, from its config file on the gateway computer. The profile and model picks on the Model page are this app's overrides.",
       L?.fetched && !L?.error ? customized || null : null,
       ...kids,
       el('p', {
@@ -4718,18 +4717,16 @@
     small: 'Half my size, so I take less of your screen.',
     cursor: 'I become a little arrow pointer, like your cursor.',
   };
-  /** The Model page: the Hermes pick, the gateway's profile roster, the provider keys and the gateway's own settings. */
+  /** The Model page: the Hermes pick, the gateway's profile roster and the provider keys. */
   function modelPage() {
-    // The Model page is the Hermes pick, the roster behind it, the keys and the settings: which
-    // profile answers the chat, which model it runs on inside that profile, every profile on the
-    // gateway computer, the provider API keys that profile's gateway stores, and the few gateway
-    // settings the app exposes from the gateway's config file. No tabs — this app is the Hermes
-    // agent's interface, so there is one agent to configure, its models come from the catalog, and
-    // its keys live in the profile's .env.
+    // The Model page is the Hermes pick and the roster behind it: which profile answers the chat,
+    // which model it runs on inside that profile, every profile on the gateway computer and the
+    // provider API keys that profile's gateway stores. The gateway's own settings live on the
+    // Settings page. No tabs — this app is the Hermes agent's interface, so there is one agent to
+    // configure, its models come from the catalog, and its keys live in the profile's .env.
     ensureEnvKeys(); // read the provider keys only when the held list is not fresh for this profile
     ensureProfiles(); // read the roster only when the held list is not fresh (the roster is global)
-    ensureGatewaySettings(); // read them only when the held list is not fresh (profile-scoped)
-    return [hermesGroup(), profilesGroup(), envKeysGroup(), gatewaySettingsGroup()];
+    return [hermesGroup(), profilesGroup(), envKeysGroup()];
   }
   // The Hermes tab on the Model page: this app is the Hermes agent's interface — the profile it
   // answers as and the model it runs on. Both lists ride the detection snapshot: profiles from
@@ -5658,7 +5655,9 @@
       ),
     ];
   }
+  /** The Settings page: the General group, the gateway's own settings and Help. */
   function generalPage() {
+    ensureGatewaySettings(); // read them only when the held list is not fresh for this profile
     return [
       group(
         'General',
@@ -5765,6 +5764,9 @@
             )
           : null,
       ),
+      // The gateway's own settings (they moved here from the Model page): the curated fields of
+      // its config file, read and written over the gateway bridge.
+      gatewaySettingsGroup(),
       // Help (it was on the About page): the setup guide, the logs and a diagnostics file to send.
       group(
         'Help',
@@ -6217,7 +6219,7 @@
     else if (profilesHandles(m))
       profilesOnMessage(m); // the Model page's profiles traffic — never the console's
     else if (cfgHandles(m))
-      cfgOnMessage(m); // the Model page's gateway-settings traffic — never the console's
+      cfgOnMessage(m); // the Settings page's gateway-settings traffic — never the console's
     else if (m.kind === 'agents' || m.kind === 'hermes' || m.kind === 'lan')
       window.AgentsConsole?.onMessage(m);
     else if (m.kind === 'copied' && m.which === 'problem')

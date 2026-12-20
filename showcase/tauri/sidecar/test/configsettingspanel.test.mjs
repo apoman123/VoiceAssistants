@@ -1,7 +1,7 @@
-// The Model page's Gateway settings group (showcase/panel/panel.js) under a fake DOM and a fake
+// The Settings page's Gateway settings group (showcase/panel/panel.js) under a fake DOM and a fake
 // Tauri bridge: the wire contract (config.get / config.setField — exact method/params/echo), the
-// deferred first read (the opening pass carries the env ask alone, the roster follows one tick
-// later, the settings read the tick after — the wire contracts the env and roster tests pin),
+// deferred first read (the Settings page's opening pass is a pure draw and the read goes out one
+// tick later — and the Model page never reads the settings at all),
 // the five rows with their values, hints and customized chips, the restart-lag hint line, the
 // per-type edit flows (select / text / number — prefilled, dirty-gated Save, Cancel discards,
 // invalid drafts refused locally with ZERO sends), the success note + forced refetch, the
@@ -14,7 +14,7 @@ import vm from 'node:vm';
 
 const code = fs.readFileSync(new URL('../../../panel/panel.js', import.meta.url), 'utf8');
 
-// --- the fake DOM: enough of it for the panel IIFE to boot and the Model page to draw ----------
+// --- the fake DOM: enough of it for the panel IIFE to boot and the Settings page to draw -------
 /** One fake element: props, listeners, attributes, children and the text walk assertions use. */
 const fakeNode = (tag, body) => {
   const classes = new Set();
@@ -103,7 +103,7 @@ const fakeNode = (tag, body) => {
   return node;
 };
 
-// The state the sidecar sends: enough for head(), Home and the Model page to draw. The chat
+// The state the sidecar sends: enough for head(), Home and the settings pages to draw. The chat
 // answers as 'edith', so the settings read carries that profile.
 const STATE = {
   version: '9.9.9',
@@ -190,7 +190,10 @@ const setup = () => {
   };
   const body = fakeNode('div', null);
   const side = fakeNode('nav', body);
-  const pane = () => node('pane-model');
+  // The pane the tests walk: the Settings page by default (the group lives there now); the Model
+  // page when a block checks what the move left behind.
+  let paneId = 'pane-settings';
+  const pane = () => node(paneId);
   const sandbox = {
     console,
     document: {
@@ -290,8 +293,15 @@ const setup = () => {
         }
       }
     },
-    /** Opens the panel with state, then the Model page. */
-    openModel() {
+    /** Opens the panel with state, then the Settings page — where the group lives now. */
+    openSettings() {
+      paneId = 'pane-settings';
+      win.__panel({ kind: 'state', state: STATE });
+      win.__jarvisTab('settings');
+    },
+    /** Opens the panel with state, then the Model page (what the move left behind). */
+    openModelTab() {
+      paneId = 'pane-model';
       win.__panel({ kind: 'state', state: STATE });
       win.__jarvisTab('model');
     },
@@ -303,11 +313,10 @@ const withFields = (s, fields = FIELDS) =>
     method: 'config.get',
     result: { fields: fields.map((f) => ({ ...f })) },
   });
-/** Opens the Model page and lets the deferred asks go: the roster on its tick, the settings
- *  read on the tick after (tick 0 belongs to the roster — the roster tests pin exactly two asks
- *  after the opening flush). */
+/** Opens the Settings page and lets the deferred settings read go: the opening pass is a pure
+ *  draw and the read is scheduled one tick behind it. */
 const openFlushed = (s) => {
-  s.openModel();
+  s.openSettings();
   s.fireTimers(1);
 };
 /** One row's value cell text. */
@@ -326,33 +335,15 @@ const chipOf = (s, key) =>
 const selectedOf = (s, key) =>
   s.byK(`cfg-input-${key}`)?.children.find((o) => o.selected)?.value ?? null;
 
-// --- the wire contract: the deferred read, the exact asks, the untouched sections --------------
+// --- the wire contract: the deferred read, the exact asks, the Model page left alone -----------
 {
   const s = setup();
-  s.openModel();
-  // The opening pass carries the env ask alone (the contract the env tests pin).
+  s.openSettings();
+  // The Settings page's opening pass is a pure draw: the settings read is scheduled, not sent.
   const sync = s.sent.filter((m) => m.type === 'hermes_gateway');
-  assert.equal(sync.length, 1, 'the Models page draw sends the env ask synchronously');
-  assert.deepEqual(s.plain(sync[0]), {
-    type: 'hermes_gateway',
-    method: 'env.list',
-    params: { profile: 'edith' },
-    echo: 'gwenv.list',
-  });
-  assert.ok(s.byK('hermesprofile'), "the Hermes group's profile pick still renders");
+  assert.equal(sync.length, 0, 'the Settings page draw sends no gateway ask synchronously');
   assert.match(s.text(), /Reading the gateway settings…/, 'the loading state shows on the draw');
-  // The roster ask owns tick 0 (the contract the roster tests pin: exactly two asks there)…
-  s.fireTimers(0);
-  const afterTick = s.sent.filter((m) => m.type === 'hermes_gateway');
-  assert.equal(afterTick.length, 2, 'the roster ask follows on the next tick');
-  assert.deepEqual(s.plain(afterTick[1]), {
-    type: 'hermes_gateway',
-    method: 'profiles.list',
-    params: {},
-    echo: 'gwprof.list',
-  });
-  assert.equal(s.gw('config.get').length, 0, 'the settings read does not crowd tick 0');
-  // …and the settings read goes out on the tick after, with the picked profile.
+  // The read goes out one tick later, with the picked profile.
   s.fireTimers(1);
   assert.deepEqual(s.plain(s.gw('config.get').at(-1)), {
     type: 'hermes_gateway',
@@ -360,10 +351,16 @@ const selectedOf = (s, key) =>
     params: { profile: 'edith' },
     echo: 'gwcfg.get',
   });
-  // The hermesGroup select still dispatches the switch flow unchanged.
+  // The hermesGroup select (which stays on the Model page) dispatches the switch flow unchanged.
+  s.openModelTab();
   s.pick('hermesprofile', 'work');
   const menus = s.sent.filter((m) => m.type === 'menu' && m.id === 'hermesprofile:work');
   assert.equal(menus.length, 1, 'the pick still dispatches the switch flow');
+  // The move's other half: the Model page never reads the gateway settings anymore.
+  const s2 = setup();
+  s2.openModelTab();
+  s2.fireTimers(1);
+  assert.equal(s2.gw('config.get').length, 0, 'the Model page no longer reads the settings');
 }
 
 // --- the rows: order, values, chips, the count badge, the hints, the foot note -------------------
@@ -652,7 +649,7 @@ const selectedOf = (s, key) =>
 // --- the states: loading, the typed error + Retry, the pick-move re-read, not-connected ---------
 {
   const s = setup();
-  s.openModel();
+  s.openSettings();
   assert.match(s.text(), /Reading the gateway settings…/);
   s.fireTimers(1);
   s.reply('gwcfg.get', {
@@ -704,7 +701,7 @@ const selectedOf = (s, key) =>
   assert.equal(s.gw('config.get').length, 3, 'the re-read goes out once the older read lands');
 }
 
-// --- the Model page owns its echoes: AgentsConsole never sees them -------------------------------
+// --- the Settings page owns its echoes: AgentsConsole never sees them -----------------------------
 {
   const s = setup();
   openFlushed(s);
@@ -718,7 +715,7 @@ const selectedOf = (s, key) =>
     method: 'config.setField',
     result: { key: 'timezone', value: 'UTC' },
   });
-  assert.equal(seen.length, 0, 'gwcfg.* echoes stay with the Model page');
+  assert.equal(seen.length, 0, 'gwcfg.* echoes stay with the Settings page');
   s.win.__panel({
     kind: 'agents',
     view: 'gatewayRpc',
