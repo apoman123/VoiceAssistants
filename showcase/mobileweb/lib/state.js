@@ -16,6 +16,12 @@ export const VIEWS = [
   'settings',
   'whatsnew',
   'more',
+  // The desktop panel's four settings pages (wave-2 ports; app.js resolves their
+  // view modules dynamically until each agent's file lands).
+  'appearance',
+  'speaking',
+  'listening',
+  'shortcuts',
 ];
 export const DEFAULT_VIEW = 'home';
 

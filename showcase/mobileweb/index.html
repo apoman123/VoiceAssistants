@@ -7,13 +7,28 @@
       content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
     />
     <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#0d1015" />
+    <meta name="theme-color" content="#051214" />
+    <!-- An empty data-URI icon: the shell has no favicon yet, and without this every
+         load spends a request on /favicon.ico (a 404 on the sidecar origin). -->
+    <link rel="icon" href="data:," />
     <title>Hermes</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
     <div class="app">
       <header class="app-header">
+        <!-- The desktop sidebar's phone mirror: ☰ opens the drawer (app.js wires it). -->
+        <button
+          class="nav-menu"
+          id="nav-menu"
+          type="button"
+          aria-expanded="false"
+          aria-controls="nav-drawer"
+          aria-label="Open the page menu"
+          title="All pages"
+        >
+          ☰
+        </button>
         <h1 class="app-title" id="app-title">Hermes</h1>
         <div class="app-header-right">
           <span class="app-status" id="app-status" role="status" aria-live="polite"></span>
@@ -30,22 +45,48 @@
         </div>
       </header>
 
+      <!-- The drawer: every desktop destination (panel order) + the phone-only routes.
+           The router lights the exact page (aria-current); a tap navigates + closes. -->
+      <div class="nav-backdrop" id="nav-backdrop" aria-hidden="true"></div>
+      <nav class="nav-drawer" id="nav-drawer" aria-label="Pages">
+        <p class="drawer-group-label">Pages</p>
+        <a class="drawer-link" data-view="home" href="#/home">Home</a>
+        <a class="drawer-link" data-view="memory" href="#/memory">Memory</a>
+        <a class="drawer-link" data-view="abilities" href="#/abilities">Abilities</a>
+        <a class="drawer-link" data-view="model" href="#/model">Model</a>
+        <a class="drawer-link" data-view="appearance" href="#/appearance">Appearance</a>
+        <a class="drawer-link" data-view="speaking" href="#/speaking">Speaking</a>
+        <a class="drawer-link" data-view="listening" href="#/listening">Listening</a>
+        <a class="drawer-link" data-view="shortcuts" href="#/shortcuts">Shortcuts</a>
+        <a class="drawer-link" data-view="settings" href="#/settings">Settings</a>
+        <a class="drawer-link" data-view="sessions" href="#/sessions">Sessions</a>
+        <a class="drawer-link" data-view="chat" href="#/chat">Chat</a>
+        <a class="drawer-link" data-view="whatsnew" href="#/whatsnew">What's new</a>
+        <p class="drawer-group-label">This phone</p>
+        <a class="drawer-link" data-view="profiles" href="#/profiles">Profiles</a>
+        <a class="drawer-link" data-view="cron" href="#/cron">Cron</a>
+        <a class="drawer-link" data-view="connect" href="#/connect">Connect</a>
+        <a class="drawer-link" data-view="status" href="#/status">Status</a>
+      </nav>
+
       <main class="app-main" id="app-main" tabindex="-1">
         <!-- Views render here. -->
       </main>
 
+      <!-- The bottom bar keeps the four highest-traffic destinations; the drawer
+           (☰) carries all sixteen. Current page: accent + 2px underline. -->
       <nav class="tab-bar" aria-label="Sections">
         <a class="tab" href="#/home" data-view="home">
           <span class="tab-glyph" aria-hidden="true">🏠</span>
           <span class="tab-label">Home</span>
         </a>
         <a class="tab" href="#/sessions" data-view="sessions">
-          <span class="tab-glyph" aria-hidden="true">💬</span>
+          <span class="tab-glyph" aria-hidden="true">📜</span>
           <span class="tab-label">Sessions</span>
         </a>
-        <a class="tab" href="#/profiles" data-view="profiles">
-          <span class="tab-glyph" aria-hidden="true">◐</span>
-          <span class="tab-label">Profiles</span>
+        <a class="tab" href="#/chat" data-view="chat">
+          <span class="tab-glyph" aria-hidden="true">💬</span>
+          <span class="tab-label">Chat</span>
         </a>
         <a class="tab" href="#/more" data-view="more">
           <span class="tab-glyph" aria-hidden="true">⋯</span>

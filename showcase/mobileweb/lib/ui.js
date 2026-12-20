@@ -85,3 +85,8 @@ export function kvRow(label, value) {
 export function isUnauthorized(err) {
   return err != null && (err.code === 'unauthorized' || err.status === 401);
 }
+
+/** The ‹ back link every detail view shows. */
+export function backButton(href) {
+  return el('a', { class: 'back-btn', href, 'aria-label': 'Back', text: '‹' });
+}

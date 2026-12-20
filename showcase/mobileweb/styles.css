@@ -1,85 +1,137 @@
-/* Hermes mobile web — dark palette ported from the desktop design system.
+/* Hermes mobile web — the desktop LED-panel design language, ported.
  *
- * Token values were resolved from the desktop app's DARK theme:
- *   - seeds + dark knobs: hermes-agent/apps/shared/src/theme-presets.ts
- *     (THEME_PRESET_PALETTES.nous.darkColors) and
- *     hermes-agent/apps/desktop/src/styles.css (:root.dark block)
- *   - derived --ui-* tokens: same file's :root color-mix() formulas,
- *     resolved to flat values (premultiplied-alpha sRGB mix, verified
- *     against Chromium's color-mix output).
- * Same custom-property names as desktop; values are the dark ones.
+ * Palette + type: showcase/onboarding/onboarding.css (:root — --bg/--panel/--ink/
+ * --accent/--line/--mono), the console tiers + status colors: showcase/panel/
+ * agents-theme.css (--hz-*), the geometry + component patterns: showcase/panel/
+ * panel.css. Measured at 400×600 against the deployed CSS (THEME.md §2).
  *
- * Design principles (apps/desktop/DESIGN.md): flat not boxed — group with
- * whitespace and single hairlines; tokens over literals; borderless
- * elevation (shadow-nous + stroke-nous) for floating surfaces only.
+ * The legacy --ui-* token names are kept (existing class rules reference them) and
+ * re-pointed onto the desktop palette; new code uses the desktop names directly.
+ * Design principles (desktop DESIGN.md): flat not boxed — group with whitespace and
+ * single hairlines; tokens over literals; elevation (shadow-nous) for floating
+ * surfaces only; dashed --line separators; the pixel notch (.px) on nav frames.
  */
 
 :root {
   color-scheme: dark;
 
-  /* ── Seeds (nous darkColors) ─────────────────────────────────────── */
-  --theme-foreground: #e6edf3;
-  --theme-primary: #4a84fe;
-  --theme-midground: #4a84fe;
-  --theme-background-seed: #0d1117;
-  --theme-card-seed: #010409;
-  --theme-bubble-seed: #07162c;
-  --theme-neutral-chrome: #0d0d0e;
-  --theme-neutral-sidebar: #0a0a0b;
-  --theme-neutral-card: #161618;
+  /* ── Desktop LED palette (onboarding.css :root — the source of truth) ── */
+  --bg: #051214;
+  --panel: #071a1c;
+  --ink: #e8fffa;
+  --ink-2: #b4d8d1;
+  --ink-3: #8ab8b0;
+  --accent: #78ffe2;
+  --accent-hi: #a8ffed;
+  --accent-lo: #5ce6c9;
+  --accent-ink: #032722;
+  --line: #1d4a48;
+  --line-hi: #2f7c74;
+  --line-hot: #4fbfa9;
+  --danger: #ffb4a8;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --display: 'Doto', ui-monospace, monospace;
+  --mono:
+    'Martian Mono', 'VoiceAssistants Arabic', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  /* The pixel frame's stepped-corner clip (onboarding .px, --s: 2px). */
+  --px-notch: polygon(
+    4px 0,
+    calc(100% - 4px) 0,
+    calc(100% - 4px) 2px,
+    calc(100% - 2px) 2px,
+    calc(100% - 2px) 4px,
+    100% 4px,
+    100% calc(100% - 4px),
+    calc(100% - 2px) calc(100% - 4px),
+    calc(100% - 2px) calc(100% - 2px),
+    calc(100% - 4px) calc(100% - 2px),
+    calc(100% - 4px) 100%,
+    4px 100%,
+    4px calc(100% - 2px),
+    2px calc(100% - 2px),
+    2px calc(100% - 4px),
+    0 calc(100% - 4px),
+    0 4px,
+    2px 4px,
+    2px 2px,
+    4px 2px
+  );
 
-  /* ── Surfaces (resolved color-mix chains, dark knobs) ────────────── */
-  --ui-base: #e6edf3;
-  --ui-accent: #4a84fe;
-  --ui-accent-secondary: #4a84fe;
-  --ui-warm: #4a84fe;
-  --ui-bg-chrome: #0d1015;
-  --ui-bg-sidebar: #010409;
-  --ui-bg-editor: #0e0f12;
-  --ui-bg-elevated: #16181d;
-  --ui-bg-card: rgba(150, 183, 249, 0.078);
-  --ui-bg-primary: rgba(128, 168, 250, 0.244);
-  --ui-bg-secondary: rgba(130, 170, 250, 0.172);
-  --ui-bg-tertiary: rgba(131, 170, 250, 0.126);
-  --ui-bg-quaternary: rgba(141, 177, 249, 0.088);
-  --ui-bg-quinary: rgba(151, 184, 249, 0.059);
-  --ui-chat-bubble-background: #0f1621;
-  --ui-widget-surface-background: #0c0d10;
-  --ui-inline-code-background: rgba(255, 255, 255, 0.07);
-  --ui-inline-code-foreground: rgba(255, 255, 255, 0.88);
-  --ui-selection-background: rgba(255, 210, 74, 0.38);
+  /* ── Console tiers (agents-theme.css --hz-*, remapped onto the LED palette) ── */
+  --chrome: #0b2527;
+  --surface: color-mix(in srgb, var(--panel) 96%, var(--ink) 4%);
+  --surface-high: color-mix(in srgb, var(--panel) 90%, var(--ink-2) 10%);
+  --surface-highest: color-mix(in srgb, var(--panel) 82%, var(--ink-2) 18%);
+  --accent-soft: color-mix(in srgb, var(--accent) 15%, var(--panel));
+  --primary-container: color-mix(in srgb, var(--accent) 16%, var(--panel));
+  --secondary-container: color-mix(in srgb, var(--accent) 10%, var(--panel));
+  --on-status: color-mix(in srgb, var(--bg) 88%, var(--accent));
+  --green: #3ddc97;
+  --red: #ff6b81;
+  --yellow: #e6b45c;
+  --warm: #e0a08c;
+  --purple: #b3a9e8;
+  --info: #4da8ff;
+  --danger-container: color-mix(in srgb, var(--red) 14%, var(--panel));
+  --success-container: color-mix(in srgb, var(--green) 12%, var(--panel));
+  --warning-container: color-mix(in srgb, var(--yellow) 12%, var(--panel));
+  --state-hover: color-mix(in srgb, var(--ink) 8%, transparent);
+  --state-press: color-mix(in srgb, var(--ink) 12%, transparent);
+  --row-hover: color-mix(in srgb, var(--accent) 7%, transparent);
+  --disabled-opacity: 0.38;
 
-  /* ── Interaction fills ───────────────────────────────────────────── */
-  --ui-row-hover-background: rgba(139, 176, 249, 0.069);
-  --ui-row-active-background: rgba(131, 170, 250, 0.126);
-  --ui-control-hover-background: rgba(134, 172, 250, 0.098);
-  --ui-control-active-background: rgba(131, 170, 250, 0.126);
-  --chrome-action-hover: rgba(134, 172, 250, 0.098);
+  /* ── Legacy --ui-* names: kept working, re-pointed onto the palette ────── */
+  --ui-base: var(--ink);
+  --ui-accent: var(--accent);
+  --ui-accent-secondary: var(--accent-lo);
+  --ui-warm: var(--accent);
+  --ui-bg-chrome: var(--bg);
+  --ui-bg-sidebar: var(--panel);
+  --ui-bg-editor: var(--panel);
+  --ui-bg-elevated: var(--surface-high);
+  --ui-bg-card: var(--surface-high);
+  --ui-bg-primary: var(--primary-container);
+  --ui-bg-secondary: var(--secondary-container);
+  --ui-bg-tertiary: var(--accent-soft);
+  --ui-bg-quaternary: color-mix(in srgb, var(--ink) 7%, transparent);
+  --ui-bg-quinary: color-mix(in srgb, var(--ink) 5%, transparent);
+  --ui-chat-bubble-background: var(--surface);
+  --ui-widget-surface-background: var(--surface);
+  --ui-inline-code-background: color-mix(in srgb, var(--ink) 7%, transparent);
+  --ui-inline-code-foreground: color-mix(in srgb, var(--ink) 88%, transparent);
+  --ui-selection-background: color-mix(in srgb, var(--accent) 38%, transparent);
 
-  /* ── Text hierarchy ──────────────────────────────────────────────── */
-  --ui-text-primary: rgba(230, 237, 243, 0.94);
-  --ui-text-secondary: rgba(230, 237, 243, 0.74);
-  --ui-text-tertiary: rgba(230, 237, 243, 0.54);
-  --ui-text-quaternary: rgba(230, 237, 243, 0.36);
+  /* ── Interaction fills ───────────────────────────────────────────────── */
+  --ui-row-hover-background: var(--row-hover);
+  --ui-row-active-background: var(--state-press);
+  --ui-control-hover-background: var(--state-hover);
+  --ui-control-active-background: var(--state-press);
+  --chrome-action-hover: var(--state-hover);
 
-  /* ── Hairlines (descending strength) ─────────────────────────────── */
-  --ui-stroke-primary: rgba(112, 157, 251, 0.316);
-  --ui-stroke-secondary: rgba(116, 160, 251, 0.219);
-  --ui-stroke-tertiary: rgba(122, 165, 251, 0.145);
-  --ui-stroke-quaternary: rgba(124, 166, 250, 0.088);
+  /* ── Text hierarchy ──────────────────────────────────────────────────── */
+  --ui-text-primary: var(--ink);
+  --ui-text-secondary: var(--ink-2);
+  --ui-text-tertiary: var(--ink-3);
+  --ui-text-quaternary: color-mix(in srgb, var(--ink-3) 72%, transparent);
 
-  /* ── Semantic palette (dark overrides where desktop defines them) ── */
-  --ui-red: #e75e78;
-  --ui-orange: #db704b;
-  --ui-yellow: #c08532;
-  --ui-green: #55a583;
-  --ui-cyan: #6f9ba6;
-  --ui-blue: #0053fd;
-  --ui-purple: #9e94d5;
-  --dt-destructive: #f85149;
-  --dt-destructive-foreground: #ffffff;
+  /* ── Hairlines (descending strength; the desktop dashes its --line) ──── */
+  --ui-stroke-primary: var(--line-hi);
+  --ui-stroke-secondary: color-mix(in srgb, var(--line-hi) 75%, transparent);
+  --ui-stroke-tertiary: var(--line);
+  --ui-stroke-quaternary: color-mix(in srgb, var(--line) 70%, transparent);
 
-  /* ── Elevation (verbatim from desktop :root) ─────────────────────── */
+  /* ── Semantic palette (the desktop's brand-fixed status colors) ──────── */
+  --ui-red: var(--red);
+  --ui-orange: var(--warm);
+  --ui-yellow: var(--yellow);
+  --ui-green: var(--green);
+  --ui-cyan: var(--info);
+  --ui-blue: var(--info);
+  --ui-purple: var(--purple);
+  --dt-destructive: var(--danger);
+  --dt-destructive-foreground: var(--accent-ink);
+
+  /* ── Elevation (verbatim from desktop :root; floating layers only) ───── */
   --shadow-nous:
     0 0.125rem 0.25rem -0.125rem color-mix(in srgb, #000 7%, transparent),
     0 0.5rem 0.75rem -0.375rem color-mix(in srgb, #000 6%, transparent),
@@ -87,25 +139,26 @@
     0 2.25rem 3rem -1.75rem color-mix(in srgb, #000 0%, transparent);
   --stroke-nous: color-mix(in srgb, currentColor 3%, transparent);
 
-  /* ── Type & metrics (desktop :root values) ───────────────────────── */
-  --dt-font-sans:
-    'Segoe WPC', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui,
-    sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji', emoji;
-  --dt-font-mono:
-    'JetBrains Mono', 'Cascadia Code', 'Cascadia Mono', 'DejaVu Sans Mono', 'Liberation Mono',
-    'Noto Sans Mono', 'Noto Mono', 'SF Mono', ui-monospace, Menlo, Consolas, monospace,
-    'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji', emoji;
+  /* ── Type & metrics ──────────────────────────────────────────────────── */
+  /* The desktop is monospace everywhere (the brand --mono face); --dt-font-sans
+     keeps its name and carries the same stack. The brand woff2 files are not
+     vendored here (outside F1's ownership) — the stacks fall back to the system
+     mono faces until they are. */
+  --dt-font-sans: var(--mono);
+  --dt-font-mono: var(--mono);
+  --dt-font-display: var(--display);
   --dt-base-size: 1rem;
   --dt-line-height: 1.5;
-  --radius-sm: 0.5rem;
-  --radius-md: 0.625rem;
-  --radius-lg: 0.75rem;
+  --radius-xs: 0.25rem; /* 4px — agents-theme --hz-radius-xs */
+  --radius-sm: 0.5rem; /* 8px — --hz-radius-sm */
+  --radius-md: 0.75rem; /* 12px — --hz-radius-md */
+  --radius-lg: 1rem; /* 16px — --hz-radius-lg */
 
   /* Mobile layout metrics. */
   --tab-bar-height: 3.5rem;
   --header-height: 3.25rem;
   --touch-target: 2.75rem; /* 44px minimum */
-  --page-inset-x: 1rem;
+  --page-inset-x: 1rem; /* = the desktop's --gut: 16px */
 }
 
 * {
@@ -119,10 +172,15 @@ body {
 }
 
 body {
-  background: var(--ui-bg-chrome);
-  color: var(--ui-text-primary);
+  background:
+    radial-gradient(520px 420px at 150px 330px, rgba(40, 170, 150, 0.16), transparent 70%),
+    radial-gradient(circle at 50% 50%, rgba(80, 210, 190, 0.09) 0.9px, transparent 1.3px) 0 0 / 8px
+      8px,
+    var(--bg);
+  color: var(--ink);
   font-family: var(--dt-font-sans);
   font-size: var(--dt-base-size);
+  font-stretch: 87.5%; /* the desktop body's compression of the brand face */
   line-height: var(--dt-line-height);
   -webkit-font-smoothing: antialiased;
   overscroll-behavior-y: none;
@@ -1489,4 +1547,641 @@ body {
 
 .ability-note[data-tone='error'] {
   color: var(--ui-red);
+}
+
+/* ══ F1: the desktop LED theme port — component overrides ═══════════════
+   Later in the file than the base rules, so these win at equal specificity.
+   Every value here is a token from :root (THEME.md §1); the geometry mirrors
+   the desktop panel measured at 400×600 (THEME.md §2). */
+
+/* Keyboard focus: the accent ring the desktop draws on focused controls. */
+:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  outline-offset: 2px;
+}
+
+/* ── Header: the desktop .head row — dashed --line edge, display-face title ── */
+.app-header {
+  background: var(--bg);
+  border-bottom: 1px dashed var(--line);
+}
+
+.app-title {
+  font-family: var(--display);
+  font-size: 1.25rem; /* the desktop h1 is 22px/900 Doto; one step down fits the phone header */
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  color: var(--ink);
+}
+
+.nav-menu {
+  min-width: var(--touch-target);
+  min-height: var(--touch-target);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--ink-2);
+  font-size: 1.25rem;
+  line-height: 1;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.nav-menu:active,
+body.nav-open .nav-menu {
+  color: var(--accent);
+  background: var(--state-hover);
+}
+
+/* ── The drawer: the desktop sidebar's phone mirror (THEME.md §2) ─────────
+   Same list, same order, same item styling — pixel-notch links (the .px frame),
+   2px gaps, dashed container edge, accent current page on the #0a2a28 fill —
+   with 44px touch targets and a 13px label (one step up from the desktop's
+   12px, which a finger needs). */
+.nav-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  background: rgba(2, 8, 9, 0.66);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms var(--ease);
+}
+
+body.nav-open .nav-backdrop {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.nav-drawer {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 40;
+  width: min(68vw, 15rem);
+  padding: calc(env(safe-area-inset-top, 0px) + 0.75rem) 0.625rem
+    calc(env(safe-area-inset-bottom, 0px) + 0.75rem) calc(env(safe-area-inset-left, 0px) + 0.625rem);
+  display: grid;
+  gap: 2px; /* the desktop .nav gap */
+  align-content: start;
+  background: var(--panel);
+  border-right: 1px dashed var(--line); /* the desktop .side edge */
+  overflow-y: auto;
+  transform: translateX(calc(-100% - 1rem));
+  transition: transform 200ms var(--ease);
+}
+
+body.nav-open .nav-drawer {
+  transform: none;
+}
+
+.drawer-group-label {
+  margin: 0.75rem 0 0.25rem;
+  padding: 0 0.5rem;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.drawer-group-label:first-child {
+  margin-top: 0;
+}
+
+.drawer-link {
+  --bc: transparent;
+  --fill: transparent;
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  min-height: var(--touch-target); /* 44px — the desktop's 32px, touch-sized */
+  padding: 0.4375rem 0.5rem; /* the desktop .navi's 7px 8px */
+  background: var(--bc);
+  clip-path: var(--px-notch);
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.25;
+  text-decoration: none;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+  transition: color 120ms steps(2, end);
+}
+
+.drawer-link::before {
+  content: '';
+  position: absolute;
+  inset: 2px; /* the desktop .px frame width */
+  z-index: -1;
+  background: var(--fill);
+  clip-path: var(--px-notch);
+}
+
+.drawer-link:active {
+  color: var(--ink);
+  --fill: color-mix(in srgb, var(--accent) 5%, transparent);
+}
+
+.drawer-link[aria-current='page'] {
+  color: var(--accent);
+  font-weight: 700;
+  --fill: #0a2a28; /* the desktop .navi current-page fill, verbatim */
+  --bc: var(--accent);
+}
+
+/* ── Bottom tab bar: the desktop .tab pattern — mono, accent current page ── */
+.tab-bar {
+  background: var(--panel);
+  border-top: 1px dashed var(--line);
+}
+
+.tab {
+  font-family: var(--mono);
+  letter-spacing: 0.02em;
+}
+
+.tab[aria-current='page'] {
+  color: var(--accent);
+  font-weight: 700;
+  box-shadow: inset 0 -2px 0 var(--accent); /* the desktop tab's 2px underline */
+}
+
+/* ── Cards + rows: flat --panel card, dashed --line separators (.item) ───── */
+.group {
+  background: var(--panel);
+  border: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+  border-radius: var(--radius-md);
+}
+
+.row {
+  border-bottom: 1px dashed var(--line);
+}
+
+.row:last-child {
+  border-bottom: 0;
+}
+
+.row:active,
+.row:hover {
+  background: var(--row-hover);
+}
+
+/* ── Section heads: the desktop .sub label (mono 700, uppercase, tracked) ── */
+.view-heading h2 {
+  font-family: var(--mono);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--ink-3);
+}
+
+.detail-title {
+  font-family: var(--mono);
+}
+
+/* ── Chips: solid LED fills with dark on-status text (.wn-kind / .hz-pill) ── */
+.chip {
+  border-radius: var(--radius-sm);
+  font-family: var(--mono);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  background: var(--surface-highest);
+  color: var(--ink-3);
+}
+
+.chip[data-tone='accent'] {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.chip[data-tone='green'] {
+  background: var(--green);
+  color: var(--on-status);
+}
+
+.chip[data-tone='red'] {
+  background: var(--red);
+  color: var(--on-status);
+}
+
+.chip[data-tone='yellow'] {
+  background: var(--yellow);
+  color: var(--on-status);
+}
+
+/* ── Selectable chips: outlined pills, pressed = primary-container (.hz-rail) ── */
+.filter-chip {
+  border: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+  font-family: var(--mono);
+  letter-spacing: 0.02em;
+}
+
+.filter-chip[aria-pressed='true'] {
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  background: var(--primary-container);
+}
+
+/* ── Buttons: the desktop ghost/tonal buttons, mono, 44px ─────────────────── */
+.state-action {
+  min-height: var(--touch-target);
+  border: 1px solid color-mix(in srgb, var(--line-hi) 60%, transparent);
+  background: var(--secondary-container);
+  color: var(--ink);
+  font-family: var(--mono);
+  letter-spacing: 0.02em;
+}
+
+.state-action:active {
+  background: var(--primary-container);
+}
+
+.new-chat-btn {
+  min-height: 2.5rem;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--secondary-container);
+  color: var(--ink);
+  font-family: var(--mono);
+  letter-spacing: 0.02em;
+}
+
+.ability-btn,
+.prompt-choice {
+  font-family: var(--mono);
+}
+
+/* ── Bubbles: user = solid accent (.hz-bubble-user), assistant = flat card ── */
+.bubble {
+  max-width: 80%; /* the desktop ChatBubbleStyle's ~78%, a touch wider for phones */
+  border-radius: var(--radius-lg);
+}
+
+.bubble[data-role='user'] {
+  align-self: flex-end;
+  background: var(--accent);
+  color: var(--accent-ink);
+  border: none;
+  border-radius: var(--radius-lg) var(--radius-lg) var(--radius-xs) var(--radius-lg);
+}
+
+.bubble[data-role='user'] .bubble-role,
+.bubble[data-role='user'] .bubble-time {
+  color: color-mix(in srgb, var(--accent-ink) 72%, transparent);
+}
+
+.bubble[data-role='assistant'] {
+  align-self: flex-start;
+  background: var(--surface-high);
+  border: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+}
+
+.bubble-body {
+  font-size: 0.9375rem; /* the desktop bubble prose step (15px) */
+}
+
+/* ── Composer: surface inputs with the accent focus border (.hz-composer) ── */
+.search-field,
+.composer-input,
+.prompt-input,
+.chat-profile-select,
+.composer-perm-select,
+.composer-mic {
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--line-hi) 35%, transparent);
+}
+
+.search-field:focus,
+.composer-input:focus,
+.prompt-input:focus,
+.chat-profile-select:focus,
+.composer-perm-select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.composer-dock {
+  background: var(--bg);
+  border-top: 1px dashed var(--line);
+}
+
+.composer-send {
+  min-height: var(--touch-target);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-family: var(--mono);
+  font-weight: 600;
+}
+
+.composer-send:disabled {
+  opacity: var(--disabled-opacity);
+}
+
+.composer-input:disabled {
+  opacity: var(--disabled-opacity);
+}
+
+.composer-mic.listening {
+  border-color: var(--red);
+  background: color-mix(in srgb, var(--red) 18%, var(--surface-high));
+}
+
+.mode-btn {
+  min-height: 2.25rem;
+  border: 1px solid var(--line-hi);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--mono);
+}
+
+.mode-btn.active {
+  background: var(--primary-container);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  color: var(--ink);
+}
+
+/* ── Prompt cards: the accent-soft gateway-prompt treatment (.hz-gateway-prompt) ── */
+.prompt-card {
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: var(--radius-md);
+}
+
+.prompt-choice {
+  border: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+  border-radius: 999px;
+}
+
+.prompt-choice.on {
+  background: var(--primary-container);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  color: var(--ink);
+}
+
+.prompt-send {
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+/* ── Notes + states: hairline boxes on the panel; the spinner is the accent ring ── */
+.warn-note,
+.chat-error,
+.chat-exec-note,
+.chat-lost-note,
+.cron-note,
+.ability-note,
+.prompt-note {
+  border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  background: color-mix(in srgb, var(--panel) 80%, transparent);
+}
+
+.spinner {
+  width: 2.5rem;
+  height: 2.5rem;
+  border: 3px solid color-mix(in srgb, var(--accent) 20%, transparent);
+  border-top-color: var(--accent);
+}
+
+/* ── Connect view: the QR scanner + its button row ─────────────────────────── */
+.connect-buttons {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.qr-scan {
+  display: grid;
+  gap: 0.5rem;
+  justify-items: start;
+}
+
+.qr-video {
+  width: 100%;
+  max-width: 16rem;
+  aspect-ratio: 1;
+  object-fit: cover;
+  background: #000;
+  border: 1px solid color-mix(in srgb, var(--line-hi) 60%, transparent);
+  border-radius: var(--radius-md);
+}
+
+.qr-scan-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+/* ══ W1: theme reconciliation — the early-landed views' missing rules ══════
+   Speaking / Shortcuts / Memory / What's new landed before THEME.md existed and
+   rode inline styles under desktop-derived names; these rules give those names
+   their token-based styling (THEME.md 'Additions'). Later in the file than the
+   base rules, so they win at equal specificity. */
+
+/* Paragraph note under a heading (THEME.md §3 'Notes' — home + memory + whatsnew). */
+.view-note {
+  margin: 0 0 0.75rem;
+  font-size: 0.8125rem;
+  color: var(--ink-3);
+}
+
+/* Screen-reader-only text (the What's new fresh-row line). */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Memory tab strip (the desktop's tabRow): a scrollable rail of pill tabs — it
+   scrolls inside itself at 400px, never the page. */
+.mem-tabs {
+  display: flex;
+  gap: 0.375rem;
+  overflow-x: auto;
+  margin-bottom: 0.75rem;
+  padding-bottom: 0.125rem;
+}
+
+.mem-tab {
+  flex: none;
+  min-height: var(--touch-target);
+  padding: 0.25rem 0.75rem;
+  border: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+  border-radius: 999px;
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 0.8125rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.mem-tab[aria-selected='true'] {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  background: var(--primary-container);
+}
+
+/* The MEMORY.md pre (the desktop's .hmem-text): the file as it is — mono,
+   wrapping, scrollable — inside its .group card. */
+.mem-file {
+  margin: 0;
+  padding: 0.875rem;
+  max-height: 50vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+/* An overdue commitment's when line (the desktop's small.late). */
+.row-meta.row-late {
+  color: var(--red);
+}
+
+/* The pager footer: a fact about the whole list left ('N open', Forget
+   everything), the '‹ n / m ›' pager right — the desktop's foot(). */
+.pfoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+}
+
+.usage {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.pager {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex: none;
+}
+
+.pager-btn {
+  min-width: 2.75rem;
+  min-height: var(--touch-target);
+  border: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 1rem;
+  cursor: pointer;
+}
+
+.pager-btn:active {
+  background: var(--state-press);
+}
+
+.pager-btn:disabled {
+  opacity: var(--disabled-opacity);
+  cursor: default;
+}
+
+.pnum {
+  font-size: 0.75rem;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* What's new rows (the desktop's li.item.wn): top-aligned so the kind chip sits
+   by the title; the lit (fresh) row rides the sidebar's current-page tint; the
+   title wraps instead of ellipsizing at 400px. */
+.wn-row {
+  align-items: flex-start;
+}
+
+.wn-row.wn-fresh {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.wn-row .row-title {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.wn-date {
+  display: block;
+  margin-top: 0.125rem;
+  font-size: 0.75rem;
+  line-height: 1.3;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.wn-text {
+  display: block;
+  margin-top: 0.25rem;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+/* The kind chip is uppercase like the desktop's .wn-kind (NEW / IMPROVED / …). */
+.wn-row .chip {
+  text-transform: uppercase;
+}
+
+/* A chip mid-write dims like every other disabled control. */
+.filter-chip:disabled {
+  opacity: var(--disabled-opacity);
+}
+
+/* The small row actions (memory's Forget/Done/Drop/Keep, abilities' row verbs)
+   reach the 44px floor like every other interactive element (§4.2 — they have no
+   ::before tap extension); the token rises to 48px under coarse pointers with no
+   extra rule. */
+.ability-btn {
+  min-height: var(--touch-target);
+}
+
+/* ── Reduced motion: the drawer snaps instead of sliding (the desktop's rule) ── */
+@media (prefers-reduced-motion: reduce) {
+  .nav-drawer,
+  .nav-backdrop {
+    transition: none;
+  }
+}
+
+/* ── Touch targets: the desktop's 32px navi and 24-30px buttons are a parity gap on a
+     phone (parity spec §6.8), so every coarse-pointer target grows to the 48px floor
+     the desktop console already uses for its Agents controls (agents-theme.css:1841). */
+@media (pointer: coarse) {
+  :root {
+    --touch-target: 3rem; /* 48px */
+  }
+
+  .filter-chip,
+  .pager-btn,
+  .nav-menu,
+  .tab,
+  .drawer-link,
+  .chat-profile-select,
+  .chat-mode-btn,
+  .mode-btn,
+  .new-chat-btn {
+    min-height: var(--touch-target);
+  }
 }

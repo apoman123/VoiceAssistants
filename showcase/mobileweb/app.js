@@ -1,5 +1,5 @@
-// Hermes mobile web — app entry.
-// Hash routing (#/sessions #/profiles #/cron #/status) renders the four console views over the
+// Hermes mobile web — app entry: the shell (header, nav drawer, tab bar, hash router,
+// token absorb, voice + notify wiring, exec claim loop). The views render over the
 // desktop LAN API; the pairing token travels in the URL fragment and is absorbed on load.
 
 import { createApi, extractTokenFromHash, validateConnection } from './lib/api.js';
@@ -14,15 +14,10 @@ import {
   cronNeedsConfirm,
 } from './lib/cronform.js';
 import { relativeTime, formatSchedule, truncate } from './lib/format.js';
-import { extractPhoneRunBlocks, formatExecFeedback, runPhoneSandbox } from './lib/phoneexec.js';
+import { formatExecFeedback, runPhoneSandbox } from './lib/phoneexec.js';
 import { createNotifier } from './lib/notify.js';
-import {
-  DEFAULT_PERMISSION_MODE,
-  PERMISSION_MODE_OPTIONS,
-  execNeedsApproval,
-  normalizeMode,
-} from './lib/perm.js';
-import { createDictation, hasDictation, speakText } from './lib/voice.js';
+import { DEFAULT_PERMISSION_MODE, normalizeMode } from './lib/perm.js';
+import { createDictation } from './lib/voice.js';
 import { render as renderHome } from './views/home.js';
 import { render as renderMemory } from './views/memory.js';
 import { render as renderModel } from './views/model.js';
@@ -31,16 +26,25 @@ import { render as renderSettings } from './views/settings.js';
 import { render as renderWhatsnew } from './views/whatsnew.js';
 import { render as renderMore } from './views/more.js';
 import {
-  applyChatReply,
+  attachShell as attachChatShell,
+  approveRun,
+  getComposerInput,
+  loadChatProfiles,
+  render as renderChatView,
+  setStreamBodyNode,
+} from './views/chat.js';
+import {
+  attachShell as attachSessionsShell,
+  render as renderSessionsView,
+  resetSessionDetailMode,
+} from './views/sessions.js';
+import {
   buildHash,
   DEFAULT_VIEW,
-  filterSessions,
   initialViewState,
   normalizeError,
   parseHash,
   reduceViews,
-  sessionProfiles,
-  sortSessionsByUpdated,
   VIEWS,
 } from './lib/state.js';
 
@@ -144,19 +148,19 @@ const state = {
   voice: { listening: false, error: null },
   // Transient note while the phone runs the agent's snippets ({ key, text } | null).
   execNote: null,
-  // Connect view (native pairing): the form's in-progress values + validation phase.
-  connect: { url: '', token: '', phase: 'idle', error: null },
+  // Connect view (native pairing): the form's in-progress values + validation phase,
+  // plus the QR scanner's transient state (qr.phase: 'idle' | 'scanning' | 'error').
+  connect: {
+    url: '',
+    token: '',
+    phase: 'idle',
+    error: null,
+    qr: { phase: 'idle', error: null, note: null },
+  },
 };
 
 /** Monotonic render counter: a render commits only while its sequence is still the newest. */
 let renderSeq = 0;
-
-/**
- * The live streaming bubble's body node, captured at render-commit time so delta frames
- * can update it in place (§3.3) — a full pane rebuild per chunk is what made desktop
- * streaming jank. Null whenever the committed view holds no pending bubble.
- */
-let streamBodyNode = null;
 
 /**
  * Transient UI for one open cron detail: { id, confirm, note, busy }. The two-step
@@ -185,17 +189,16 @@ const notifier = createNotifier({
   storage: window.sessionStorage,
 });
 
-/** The composer input currently on screen, so dictation can append its transcript. */
-let composerInput = null;
-
-/** The one dictation session; its transcript lands in the composer draft. */
+/** The one dictation session; its transcript lands in the composer draft (views/chat.js
+ *  mounts the field; the shell reads it back through getComposerInput()). */
 const dictation = createDictation({
   Recognition: window.SpeechRecognition ?? window.webkitSpeechRecognition,
   lang: window.navigator?.language || 'en-US',
   onResult: (text) => {
     state.voice.listening = false;
-    if (composerInput) {
-      composerInput.value = composerInput.value ? `${composerInput.value} ${text}` : text;
+    const input = getComposerInput();
+    if (input) {
+      input.value = input.value ? `${input.value} ${text}` : text;
     }
     render();
   },
@@ -232,6 +235,37 @@ $notify?.addEventListener('click', async () => {
 });
 refreshNotifyToggle();
 
+// ── Nav drawer (the desktop sidebar's phone mirror) ────────────────────
+// The desktop panel keeps a 148px sidebar of page links at every window size (measured
+// at 400×600 — see THEME.md); a phone mirrors that list as an overlay drawer behind the
+// header's ☰ button. The backdrop, a destination tap and Escape all close it.
+
+/** The ☰ header button, the drawer and its backdrop (null when the page predates them). */
+const $menu = document.getElementById('nav-menu');
+const $drawer = document.getElementById('nav-drawer');
+const $backdrop = document.getElementById('nav-backdrop');
+
+/** Whether the drawer is open right now. */
+function drawerOpen() {
+  return document.body.classList.contains('nav-open');
+}
+
+/** Opens or closes the drawer; the menu button's aria-expanded follows. */
+function setDrawer(open) {
+  document.body.classList.toggle('nav-open', open);
+  $menu?.setAttribute('aria-expanded', String(open));
+}
+
+$menu?.addEventListener('click', () => setDrawer(!drawerOpen()));
+$backdrop?.addEventListener('click', () => setDrawer(false));
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && drawerOpen()) setDrawer(false);
+});
+// Tapping a destination navigates (the drawer links are hash links) — close behind it.
+$drawer?.addEventListener('click', (event) => {
+  if (event.target instanceof Element && event.target.closest('a')) setDrawer(false);
+});
+
 /** Reset a view's phase and re-render so its fetch runs again. */
 function retryView(view) {
   setViewState(view, { type: 'reset' });
@@ -253,6 +287,10 @@ const VIEW_TITLES = {
   settings: 'Settings',
   whatsnew: "What's new",
   more: 'More',
+  appearance: 'Appearance',
+  speaking: 'Speaking',
+  listening: 'Listening',
+  shortcuts: 'Shortcuts',
 };
 
 /** Applies one reducer action to a view's state machine (lib/state.js). */
@@ -429,12 +467,51 @@ async function renderConnect() {
         el('span', { text: 'Pairing token' }),
         tokenInput,
       ),
-      el('button', {
-        class: 'state-action',
-        type: 'button',
-        text: 'Connect',
-        onclick: () => doConnect(urlInput, tokenInput),
-      }),
+      el(
+        'div',
+        { class: 'connect-buttons' },
+        el('button', {
+          class: 'state-action',
+          type: 'button',
+          style: 'margin-top: 0',
+          text: 'Connect',
+          onclick: () => doConnect(urlInput, tokenInput),
+        }),
+        el('button', {
+          class: 'state-action',
+          type: 'button',
+          style: 'margin-top: 0',
+          text: 'Scan QR',
+          'aria-label': 'Scan the desktop pairing QR code',
+          title: 'Scan the pairing QR the desktop shows',
+          onclick: () => startQrScan(urlInput, tokenInput),
+        }),
+      ),
+      c.qr.phase === 'scanning' && qrVideo != null
+        ? el(
+            'div',
+            { class: 'qr-scan', role: 'group', 'aria-label': 'QR scanner' },
+            qrVideo,
+            el(
+              'div',
+              { class: 'qr-scan-actions' },
+              el('button', {
+                class: 'state-action',
+                type: 'button',
+                style: 'margin-top: 0',
+                text: 'Stop scanning',
+                onclick: () => {
+                  stopQrScan();
+                  render();
+                },
+              }),
+            ),
+          )
+        : null,
+      c.qr.note != null ? el('div', { class: 'warn-note', text: c.qr.note }) : null,
+      c.qr.phase === 'error' && c.qr.error != null
+        ? el('div', { class: 'chat-error', text: c.qr.error })
+        : null,
     ),
     c.phase === 'error' && c.error != null
       ? errorBlock(c.error, () => doConnect(urlInput, tokenInput))
@@ -446,1370 +523,111 @@ async function renderConnect() {
   );
 }
 
-// ── Sessions view ─────────────────────────────────────────────────────
+// ── Connect view: QR scan (lib/qscan.js — the Q1 contract) ────────────
 
-/** Sessions view: search, profile filters and the merged recent list; a param opens the detail view. */
-async function renderSessions(param) {
-  if (param != null) return renderSessionDetail(param);
+/** The scanner's transient handles: the video node + the live scanner, or null at rest. */
+let qrVideo = null;
+let qrScanner = null;
 
-  const view = state.views.sessions;
-  if (view.phase === 'loading' || view.phase === 'idle') {
-    setViewState('sessions', { type: 'load' });
-    try {
-      // No profile filter: the desktop merges every profile's sessions, newest first.
-      const body = await api.sessions({ limit: 100 });
-      state.sessionsWarnings = body.warnings ?? [];
-      setViewState('sessions', { type: 'ready', data: body.sessions ?? [] });
-    } catch (err) {
-      setViewState('sessions', { type: 'error', error: err });
-    }
-  }
-  const st = state.views.sessions;
-  if (st.phase === 'error') return errorBlock(st.error, () => retryView('sessions'));
-  if (st.phase !== 'ready') return loadingBlock();
-
-  const all = st.data ?? [];
-  const profiles = sessionProfiles(all);
-  const visible = sortSessionsByUpdated(
-    filterSessions(all, { query: state.filters.query, profile: state.filters.profile }),
-  );
-
-  const search = el('input', {
-    class: 'search-field',
-    type: 'search',
-    placeholder: 'Search sessions…',
-    value: state.filters.query,
-    'aria-label': 'Search sessions',
-    oninput: (e) => {
-      state.filters.query = e.target.value;
-      render();
-    },
-  });
-
-  const chips = profiles.length
-    ? el(
-        'div',
-        { class: 'filter-chips' },
-        el('button', {
-          class: 'filter-chip',
-          type: 'button',
-          'aria-pressed': state.filters.profile == null,
-          onclick: () => {
-            state.filters.profile = null;
-            render();
-          },
-          text: 'All',
-        }),
-        ...profiles.map((p) =>
-          el('button', {
-            class: 'filter-chip',
-            type: 'button',
-            'aria-pressed': state.filters.profile === p,
-            onclick: () => {
-              state.filters.profile = state.filters.profile === p ? null : p;
-              render();
-            },
-            text: p,
-          }),
-        ),
-      )
-    : null;
-
-  const warnings = state.sessionsWarnings?.length
-    ? el('div', {
-        class: 'warn-note',
-        text: `Some profiles could not be read: ${state.sessionsWarnings.join(', ')}`,
-      })
-    : null;
-
-  if (all.length === 0) {
-    return el(
-      'div',
-      {},
-      search,
-      warnings,
-      emptyBlock('No sessions yet', 'Send your first message and the conversation shows up here.'),
-      el('a', { class: 'new-chat-btn', href: '#/chat', text: 'New chat' }),
-    );
-  }
-
-  const rows = visible.map((s) =>
-    el(
-      'a',
-      { class: 'row', href: buildHash('sessions', s.id) },
-      el(
-        'span',
-        { class: 'row-main' },
-        el('span', { class: 'row-title', text: s.title ?? truncate(s.id ?? '(untitled)', 40) }),
-        el('span', {
-          class: 'row-meta',
-          // The CLI's own fields: which profile holds the session, its source and last activity.
-          text: [s.profile, s.source, s.lastActive].filter(Boolean).join(' · '),
-        }),
-      ),
-    ),
-  );
-
-  return el(
-    'div',
-    {},
-    search,
-    chips,
-    warnings,
-    el(
-      'div',
-      { class: 'view-heading' },
-      el(
-        'span',
-        { class: 'view-heading-left' },
-        el('h2', { text: 'Recent' }),
-        el('span', { class: 'count-pill', text: `${visible.length}` }),
-      ),
-      el('a', { class: 'new-chat-btn', href: '#/chat', text: 'New chat' }),
-    ),
-    rows.length > 0
-      ? group(...rows)
-      : emptyBlock('No matches', 'No sessions match the current search or filter.'),
-  );
-}
-
-/**
- * Transient UI state for the session detail's Rename/Delete actions:
- * `{ id, mode: 'rename' | 'delete', draft, note, busy }`, or null when neither form is open.
- * Scoped to one session id — reset when another session renders or the route leaves the detail —
- * and WebView-safe: the forms render inline instead of using window.prompt / window.confirm.
- */
-let sessionDetailMode = null;
-
-/** Session transcript view: the cached export of one session's messages. */
-async function renderSessionDetail(id) {
-  // The rename/delete UI is transient and belongs to one open session: drop it when another renders.
-  if (sessionDetailMode != null && sessionDetailMode.id !== id) sessionDetailMode = null;
-  const key = `session:${id}`;
-  if (state.sessionCache?.key !== key || state.sessionCache?.phase !== 'ready') {
-    state.sessionCache = { key, phase: 'loading' };
-    try {
-      const body = await api.session(id);
-      state.sessionCache = { key, phase: 'ready', body };
-    } catch (err) {
-      state.sessionCache = { key, phase: 'error', err };
-    }
-  }
-  const cache = state.sessionCache;
-  if (cache.key !== key) return loadingBlock();
-  if (cache.phase === 'loading') return loadingBlock('Loading transcript…');
-  if (cache.phase === 'error') {
-    if (isUnauthorized(cache.err)) return errorBlock(cache.err, null);
-    if (cache.err?.code === 'http_404' || cache.err?.status === 404) {
-      return el(
-        'div',
-        {},
-        el(
-          'div',
-          { class: 'detail-head' },
-          backButton('#/sessions'),
-          el('h2', { class: 'detail-title', text: 'Session not found' }),
-        ),
-        emptyBlock('This session is gone', 'It may have been deleted or expired.'),
-      );
-    }
-    return errorBlock(cache.err, () => {
-      state.sessionCache = null;
-      render();
-    });
-  }
-
-  const { session, messages } = cache.body;
-  // D1 (§11): rehydrate this session's open prompts once per mount; sendChat forces a
-  // re-read after every done frame. The read is best effort and repaints on arrival.
-  const promptSid = session?.id ?? id;
-  if (state.prompts.restoredFor !== promptSid) void restorePrompts(key, promptSid);
-  const head = el(
-    'div',
-    { class: 'detail-head' },
-    backButton('#/sessions'),
-    el('h2', {
-      class: 'detail-title',
-      text: session?.title ?? truncate(session?.id ?? 'Session', 48),
-    }),
-  );
-
-  const bubbles = (Array.isArray(messages) ? messages : []).map((m) =>
-    el(
-      'div',
-      { class: 'bubble', 'data-role': m.role ?? 'assistant' },
-      el('span', { class: 'bubble-role', text: m.role ?? 'message' }),
-      el('div', { class: 'bubble-body', text: m.text ?? '' }),
-      m.role !== 'user' && String(m.text ?? '').trim() !== ''
-        ? el('button', {
-            class: 'bubble-speak',
-            type: 'button',
-            'aria-label': 'Read aloud',
-            title: 'Read aloud',
-            text: '🔊',
-            onclick: () => speakText(m.text, { synth: window.speechSynthesis }),
-          })
-        : null,
-      m.at ? el('span', { class: 'bubble-time', text: relativeTime(m.at) }) : null,
-    ),
-  );
-
-  // The Hermes-style composer: keep talking in this session (the CLI resumes it by id).
-  const bar = chatBar({
-    key,
-    placeholder: 'Message the agent…',
-    onSend: (text) =>
-      sendChat({ key, sessionId: session?.id ?? id, profile: session?.profile ?? null, text }),
-  });
-  return el(
-    'div',
-    { class: 'chat-page' },
-    head,
-    sessionActionsRow(id, session),
-    el(
-      'div',
-      { class: 'thread' },
-      ...bubbles,
-      messages.length === 0
-        ? emptyBlock('No messages', 'This session has no recorded messages — say hello below.')
-        : null,
-      chatPendingBubble(key),
-    ),
-    promptCards(key, promptSid),
-    chatStreamNote(key),
-    chatErrorNote(key),
-    execNote(),
-    bar,
-  );
-}
-
-// ── Session detail: rename & delete ───────────────────────────────────
-
-/**
- * The compact action row under the session header: Rename and Delete at rest, or the inline
- * form the user opened. Everything renders through el() — WKWebView has no window.prompt and
- * no window.confirm worth trusting, so both flows happen inline.
- */
-function sessionActionsRow(id, session) {
-  const mode = sessionDetailMode;
-  if (mode != null && mode.id === id) {
-    if (mode.mode === 'rename') return sessionRenameForm(id, session, mode);
-    if (mode.mode === 'delete') return sessionDeletePrompt(id, session, mode);
-  }
-  return el(
-    'div',
-    { style: 'display: flex; gap: 0.5rem' },
-    el('button', {
-      class: 'state-action',
-      type: 'button',
-      style: 'margin-top: 0',
-      text: 'Rename',
-      'aria-label': 'Rename session',
-      onclick: () => openSessionRename(id, session),
-    }),
-    el('button', {
-      class: 'state-action',
-      type: 'button',
-      style: 'margin-top: 0; color: var(--ui-red)',
-      text: 'Delete',
-      'aria-label': 'Delete session',
-      onclick: () => openSessionDelete(id),
-    }),
-  );
-}
-
-/** Opens the inline rename form, pre-filled with the session's current title. */
-function openSessionRename(id, session) {
-  sessionDetailMode = { id, mode: 'rename', draft: session?.title ?? '', note: null, busy: false };
-  render();
-}
-
-/** Opens the inline delete confirmation for this session. */
-function openSessionDelete(id) {
-  sessionDetailMode = { id, mode: 'delete', draft: '', note: null, busy: false };
-  render();
-}
-
-/** Hides whichever inline form is open. */
-function closeSessionDetailMode() {
-  sessionDetailMode = null;
-  render();
-}
-
-/** The inline note inside the forms: a soft warning (empty title) or a red API error. */
-function sessionModeNote(mode) {
-  if (mode.note == null) return null;
-  return el('div', {
-    class: mode.note.tone === 'error' ? 'chat-error' : 'warn-note',
-    style: 'margin: 0',
-    text: mode.note.text,
-  });
-}
-
-/** The inline rename form: a pre-filled title field with Save and Cancel. */
-function sessionRenameForm(id, session, mode) {
-  return el(
-    'div',
-    { class: 'group', style: 'padding: 0.875rem; display: grid; gap: 0.75rem' },
-    el(
-      'label',
-      { style: 'display: grid; gap: 0.25rem' },
-      el('span', { text: 'Rename session' }),
-      el('input', {
-        class: 'search-field',
-        type: 'text',
-        value: mode.draft ?? '',
-        placeholder: 'Session title',
-        'aria-label': 'Session title',
-        autocomplete: 'off',
-        oninput: (e) => {
-          mode.draft = e.target.value;
-        },
-        onkeydown: (e) => {
-          if (e.key === 'Enter' && !e.isComposing) {
-            e.preventDefault();
-            saveSessionRename(id, session);
-          }
-        },
-      }),
-    ),
-    sessionModeNote(mode),
-    el(
-      'div',
-      { style: 'display: flex; gap: 0.5rem' },
-      el('button', {
-        class: 'state-action',
-        type: 'button',
-        style: 'margin-top: 0',
-        text: mode.busy ? 'Saving…' : 'Save',
-        disabled: mode.busy || undefined,
-        onclick: () => saveSessionRename(id, session),
-      }),
-      el('button', {
-        class: 'state-action',
-        type: 'button',
-        style: 'margin-top: 0',
-        text: 'Cancel',
-        disabled: mode.busy || undefined,
-        onclick: closeSessionDetailMode,
-      }),
-    ),
-  );
-}
-
-/** The inline delete confirmation: the question with Delete and Cancel. */
-function sessionDeletePrompt(id, session, mode) {
-  return el(
-    'div',
-    { class: 'group', style: 'padding: 0.875rem; display: grid; gap: 0.75rem' },
-    el('div', { text: 'Delete this session?' }),
-    sessionModeNote(mode),
-    el(
-      'div',
-      { style: 'display: flex; gap: 0.5rem' },
-      el('button', {
-        class: 'state-action',
-        type: 'button',
-        style: 'margin-top: 0; color: var(--ui-red)',
-        text: mode.busy ? 'Deleting…' : 'Delete',
-        disabled: mode.busy || undefined,
-        onclick: () => deleteSessionNow(id, session),
-      }),
-      el('button', {
-        class: 'state-action',
-        type: 'button',
-        style: 'margin-top: 0',
-        text: 'Cancel',
-        disabled: mode.busy || undefined,
-        onclick: closeSessionDetailMode,
-      }),
-    ),
-  );
-}
-
-/**
- * Saves the inline rename: trims the draft, posts it through the API, then drops the transcript
- * cache and the sessions list cache so both re-fetch (the detail shows the new title, and the
- * list shows it too when the user goes back).
- */
-async function saveSessionRename(id, session) {
-  const mode = sessionDetailMode;
-  if (mode == null || mode.id !== id || mode.mode !== 'rename' || mode.busy) return;
-  const title = String(mode.draft ?? '').trim();
-  if (title === '') {
-    mode.note = { text: 'Enter a title first.', tone: 'warn' };
-    render();
-    return;
-  }
-  mode.busy = true;
-  mode.note = null;
-  render();
+/** Stops the scanner (best effort) and resets the Connect view's qr state to idle. */
+function stopQrScan() {
   try {
-    await api.renameSession(id, title, session?.profile ?? null);
-    // Drop this session's transcript (and the list cache) so both re-fetch with the new title —
-    // but only while they still hold this session, in case the user navigated elsewhere meanwhile.
-    if (state.sessionCache?.key === `session:${id}`) state.sessionCache = null;
-    setViewState('sessions', { type: 'reset' });
-    if (sessionDetailMode === mode) sessionDetailMode = null;
-    render();
-  } catch (err) {
-    if (sessionDetailMode !== mode) return; // the user left this form while the save was in flight
-    mode.busy = false;
-    mode.note = { text: normalizeError(err).message, tone: 'error' };
-    render();
-  }
-}
-
-/**
- * Deletes the confirmed session, then returns to the sessions list — but only while the user is
- * still on this session's detail, so a slow delete never yanks them off another view.
- */
-async function deleteSessionNow(id, session) {
-  const mode = sessionDetailMode;
-  if (mode == null || mode.id !== id || mode.mode !== 'delete' || mode.busy) return;
-  mode.busy = true;
-  mode.note = null;
-  render();
-  try {
-    await api.deleteSession(id, session?.profile ?? null);
-    if (state.sessionCache?.key === `session:${id}`) state.sessionCache = null;
-    setViewState('sessions', { type: 'reset' });
-    if (sessionDetailMode === mode) sessionDetailMode = null;
-    const route = parseHash(window.location.hash);
-    if (route.view === 'sessions' && route.param === id) {
-      window.location.hash = buildHash('sessions'); // the hashchange listener renders the list
-    } else {
-      render(); // the user moved on meanwhile: refresh whatever view they are on now
-    }
-  } catch (err) {
-    if (sessionDetailMode !== mode) return; // the user left this form while the delete was in flight
-    mode.busy = false;
-    mode.note = { text: normalizeError(err).message, tone: 'error' };
-    render();
-  }
-}
-
-// ── Chat (text input) ─────────────────────────────────────────────────
-
-/**
- * The "thinking" bubble shown while a chat message is in flight for this view's key.
- * Once deltas land it becomes the live streaming bubble (§3.3): its body carries the
- * accumulated text and render() captures that node so delta frames can patch it in
- * place — a full pane rebuild per chunk is what made desktop streaming jank.
- */
-function chatPendingBubble(key) {
-  if (state.chat.key !== key || !state.chat.sending) return null;
-  const stream = state.chat.stream;
-  const live =
-    stream != null && typeof stream.text === 'string' && stream.text !== '' ? stream.text : null;
-  return el(
-    'div',
-    {
-      class: `bubble pending${live != null ? ' streaming' : ''}`,
-      'data-role': 'assistant',
-    },
-    el('span', { class: 'bubble-role', text: 'assistant' }),
-    el('div', { class: 'bubble-body', text: live ?? 'Thinking…' }),
-  );
-}
-
-/** The inline error note for a failed chat send, tied to the view's key. */
-function chatErrorNote(key) {
-  if (state.chat.key !== key || state.chat.error == null) return null;
-  return el('div', { class: 'chat-error', text: state.chat.error.message });
-}
-
-/**
- * The dead-stream note (§3.4): the connection dropped without a terminal frame, so the
- * reply may still land server-side. An honest note with a link to the session — never
- * an automatic retry (the turn may already be recorded there).
- */
-function chatStreamNote(key) {
-  if (state.chat.key !== key || state.chat.note == null) return null;
-  return el(
-    'div',
-    { class: 'chat-lost-note' },
-    'Connection lost. The reply may still arrive — ',
-    el('a', { href: state.chat.note.href ?? '#/sessions', text: 'open the session.' }),
-  );
-}
-
-// ── Gateway clarify/approval cards (§4) ───────────────────────────────
-
-/**
- * Normalize one delivered prompt frame ({t:'prompt', id, method, params}) into the card
- * item the view renders. Stream-delivered and D1-restored entries share this shape, so
- * both rehydrate through the same inline cards (§11 D1). The canonical fence keys never
- * ride the wire (§4.3) — nothing here looks for them.
- */
-function normalizePromptFrame(frame) {
-  const src = frame != null && typeof frame === 'object' ? frame : {};
-  const params = src.params != null && typeof src.params === 'object' ? src.params : {};
-  const id = typeof src.id === 'string' ? src.id : '';
-  if (src.method === 'approval') {
-    const choices =
-      Array.isArray(params.choices) && params.choices.length > 0
-        ? params.choices.map(String)
-        : params.smart_denied === true
-          ? ['once', 'deny']
-          : ['once', 'session', 'always', 'deny'];
-    return {
-      kind: 'approval',
-      id,
-      command: params.command != null ? String(params.command) : '',
-      description:
-        params.description != null
-          ? String(params.description)
-          : params.command != null
-            ? String(params.command)
-            : '',
-      choices,
-      requestId: params.request_id != null ? String(params.request_id) : null,
-      sessionId: params.session_id != null ? String(params.session_id) : null,
-      busy: false,
-      error: null,
-    };
-  }
-  // clarify: a questions list, or a single question riding the frame's own params.
-  const list = Array.isArray(params.questions)
-    ? params.questions
-    : params.question != null
-      ? [params]
-      : [];
-  const questions = list.map((q, index) => ({
-    qid: String(q?.qid ?? q?.question_id ?? `q${index}`),
-    question:
-      q?.question != null
-        ? String(q.question)
-        : params.question != null
-          ? String(params.question)
-          : '',
-    choices: Array.isArray(q?.choices)
-      ? q.choices.map(String)
-      : Array.isArray(params.choices)
-        ? params.choices.map(String)
-        : [],
-    multiSelect: Boolean(q?.multi_select ?? params.multi_select),
-  }));
-  return { kind: 'clarify', id, questions, answers: {}, sel: {}, busy: false, error: null };
-}
-
-/** Add one delivered prompt frame as a card (false when the id is already on screen). */
-function addPromptCard(frame) {
-  const src = frame != null && typeof frame === 'object' ? frame : {};
-  const id = typeof src.id === 'string' ? src.id : '';
-  if (id === '' || state.prompts.items.some((p) => p.id === id)) return false;
-  state.prompts.items.push(normalizePromptFrame(frame));
-  state.prompts.note = null; // a new card supersedes a stale cancelled-approval note
-  return true;
-}
-
-/** Drop one settled/cancelled card by its frame id. */
-function dropPromptItem(id) {
-  state.prompts.items = state.prompts.items.filter((p) => p.id !== id);
-}
-
-/**
- * The stack of prompt cards for a chat surface (§4.5), rendered above the composer.
- * Null when no cards are open for this key — they never leak into another view.
- */
-function promptCards(key, fallbackSessionId) {
-  if (state.prompts.key !== key || state.prompts.items.length === 0) return null;
-  return el(
-    'div',
-    { class: 'prompt-stack' },
-    ...state.prompts.items.map((item) =>
-      item.kind === 'approval' ? approvalCard(item, fallbackSessionId) : clarifyCard(item),
-    ),
-    state.prompts.note != null
-      ? el('div', { class: 'prompt-note', text: state.prompts.note })
-      : null,
-  );
-}
-
-/**
- * One clarify card (§4.5): choice buttons per question — a lone single-select answers at
- * once, multi-select buttons toggle and their answer is the JSON-array-string of the
- * chosen labels — plus a free-text input beside the choices, and, for batches, a
- * Send answers button submitting locks + the frame result in one POST.
- */
-function clarifyCard(item) {
-  const single = item.questions.length === 1;
-  const multiReady = item.questions.every(
-    (q) => !q.multiSelect || (item.sel[q.qid] ?? []).length >= 2,
-  );
-  const showSend = item.questions.length > 1 || item.questions[0]?.multiSelect === true;
-  return el(
-    'div',
-    { class: 'prompt-card', 'data-kind': 'clarify' },
-    el('p', {
-      class: 'prompt-card-title',
-      text:
-        item.questions.length > 1
-          ? `The agent has ${item.questions.length} questions`
-          : 'The agent is asking',
-    }),
-    ...item.questions.map((q) => clarifyQuestionRow(item, q, single)),
-    showSend
-      ? el('button', {
-          class: 'prompt-send',
-          type: 'button',
-          text: item.busy ? 'Sending…' : 'Send answers',
-          disabled: item.busy || !multiReady || undefined,
-          onclick: () => {
-            if (item.busy || !multiReady) return;
-            void respondClarify(item);
-          },
-        })
-      : null,
-    item.error != null ? el('p', { class: 'prompt-error', text: item.error.message }) : null,
-  );
-}
-
-/** One question's row: choice buttons (toggles when multi-select) + a free-text input. */
-function clarifyQuestionRow(item, q, single) {
-  const multi = q.multiSelect;
-  const chosen = multi ? (item.sel[q.qid] ?? (item.sel[q.qid] = [])) : null;
-  return el(
-    'div',
-    { class: 'prompt-q' },
-    q.question !== '' ? el('p', { class: 'prompt-q-text', text: q.question }) : null,
-    el(
-      'div',
-      { class: 'prompt-choices' },
-      ...q.choices.map((c) => {
-        const on =
-          multi && chosen != null ? chosen.includes(c) : !multi && item.answers[q.qid] === c;
-        return el('button', {
-          class: `prompt-choice${on ? ' on' : ''}`,
-          'aria-pressed': multi && chosen != null ? String(chosen.includes(c)) : undefined,
-          type: 'button',
-          text: c,
-          disabled: item.busy || undefined,
-          onclick: () => {
-            if (item.busy) return;
-            if (multi && chosen != null) {
-              // Toggle: the answer is the JSON array string of the chosen labels (§4.3).
-              const at = chosen.indexOf(c);
-              if (at >= 0) chosen.splice(at, 1);
-              else chosen.push(c);
-              item.answers[q.qid] = chosen.length > 0 ? JSON.stringify(chosen) : '';
-              render();
-              return;
-            }
-            item.answers[q.qid] = c;
-            if (single)
-              void respondClarify(item); // a lone choice answers at once
-            else render();
-          },
-        });
-      }),
-      multi
-        ? null
-        : el('input', {
-            class: 'prompt-input',
-            type: 'text',
-            placeholder: 'or type an answer…',
-            'aria-label': q.question !== '' ? q.question : 'Answer',
-            value: item.answers[q.qid] ?? '',
-            disabled: item.busy || undefined,
-            oninput: (e) => {
-              item.answers[q.qid] = e.target.value;
-            },
-            onkeydown: (e) => {
-              if (e.key === 'Enter' && !e.isComposing && e.target.value.trim() !== '') {
-                e.preventDefault();
-                item.answers[q.qid] = e.target.value.trim();
-                void respondClarify(item);
-              }
-            },
-          }),
-    ),
-  );
-}
-
-/**
- * One approval card (§4.5): the command in a monospace block, one button per choice,
- * and — only when multiple approvals are queued — Deny all / Allow all riding all:true.
- * Renders the courtesy ack once per request_id (§4.3); failures there are the view's to
- * ignore (desktop precedent).
- */
-function approvalCard(item, fallbackSessionId) {
-  const sid = item.sessionId ?? fallbackSessionId ?? null;
-  if (item.requestId != null && sid != null && !state.prompts.acked.has(item.requestId)) {
-    state.prompts.acked.add(item.requestId);
-    api.promptAck(sid, item.requestId).catch(() => {});
-  }
-  const batch = state.prompts.items.filter((p) => p.kind === 'approval').length > 1;
-  const allowChoice = batch
-    ? (item.choices.find((c) => c === 'always') ??
-      item.choices.find((c) => c === 'session') ??
-      item.choices.find((c) => c !== 'deny') ??
-      null)
-    : null;
-  return el(
-    'div',
-    { class: 'prompt-card', 'data-kind': 'approval' },
-    el('p', { class: 'prompt-card-title', text: 'Approval required' }),
-    item.description !== '' ? el('p', { class: 'prompt-desc', text: item.description }) : null,
-    item.command !== '' ? el('pre', { class: 'approval-cmd', text: item.command }) : null,
-    el(
-      'div',
-      { class: 'prompt-choices' },
-      ...item.choices.map((c) =>
-        el('button', {
-          class: 'prompt-choice',
-          type: 'button',
-          text: c,
-          disabled: item.busy || undefined,
-          onclick: () => void respondApproval(item, c, false),
-        }),
-      ),
-      batch
-        ? el('button', {
-            class: 'prompt-choice',
-            type: 'button',
-            text: 'Deny all',
-            disabled: item.busy || undefined,
-            onclick: () => void respondApproval(item, 'deny', true),
-          })
-        : null,
-      allowChoice != null
-        ? el('button', {
-            class: 'prompt-choice prompt-choice-allow',
-            type: 'button',
-            text: 'Allow all',
-            disabled: item.busy || undefined,
-            onclick: () => void respondApproval(item, allowChoice, true),
-          })
-        : null,
-    ),
-    item.error != null ? el('p', { class: 'prompt-error', text: item.error.message }) : null,
-  );
-}
-
-/**
- * Submit one clarify card's answers (§4.3): locks ride per question for batches, and
- * the frame result settles the whole card in ONE POST. An empty result is the gateway's
- * cancel-all — the desktop sends it the same way. A failed respond keeps the card and
- * shows the typed error (a restored id that 404s lands here, §11 D1).
- */
-async function respondClarify(item) {
-  if (item.busy) return;
-  const out = {};
-  for (const [qid, value] of Object.entries(item.answers)) {
-    if (value != null && value !== '') out[qid] = value;
-  }
-  const locks =
-    item.questions.length > 1
-      ? item.questions
-          .filter((q) => out[q.qid] != null)
-          .map((q) => ({ question_id: q.qid, answer: out[q.qid] }))
-      : [];
-  item.busy = true;
-  item.error = null;
-  render();
-  try {
-    await api.promptRespond({
-      id: item.id,
-      ...(locks.length > 0 ? { locks } : {}),
-      result: { answers: out, outcome: 'submitted' },
-    });
-    dropPromptItem(item.id);
-    render();
-  } catch (err) {
-    item.busy = false;
-    item.error = normalizeError(err);
-    render();
-  }
-}
-
-/** Submit one approval card's choice; `all` rides all:true for the Deny/Allow-all buttons. */
-async function respondApproval(item, choice, all) {
-  if (item.busy) return;
-  item.busy = true;
-  item.error = null;
-  render();
-  try {
-    await api.promptRespond({
-      id: item.id,
-      result: all ? { choice, all: true } : { choice },
-    });
-    if (all) state.prompts.items = state.prompts.items.filter((p) => p.kind !== 'approval');
-    else dropPromptItem(item.id);
-    render();
-  } catch (err) {
-    item.busy = false;
-    item.error = normalizeError(err);
-    render();
-  }
-}
-
-/**
- * D1 (§11): re-read the session's open prompts — once per mount, and (forced) after
- * every done frame. Entries rehydrate through the same inline cards the stream uses;
- * the read is best effort (a 503 gateway or a dead session simply shows no cards —
- * the live stream still delivers new prompts).
- */
-async function restorePrompts(key, sessionId, { force = false } = {}) {
-  if (sessionId == null || sessionId === '') return;
-  if (!force && state.prompts.restoredFor === sessionId && state.prompts.key === key) return;
-  state.prompts.restoredFor = sessionId;
-  try {
-    const body = await api.chatPrompts(sessionId);
-    const entries = Array.isArray(body?.prompts) ? body.prompts : [];
-    if (state.prompts.key !== key) return; // navigated away mid-fetch
-    let added = false;
-    for (const entry of entries) {
-      if (entry == null || typeof entry !== 'object') continue;
-      const id = typeof entry.id === 'string' ? entry.id : '';
-      if (id === '' || state.prompts.items.some((p) => p.id === id)) continue;
-      state.prompts.items.push(normalizePromptFrame(entry));
-      added = true;
-    }
-    if (added) render();
+    qrScanner?.stop();
   } catch {
-    // Restore is best effort: the stream still delivers new prompts either way.
+    // The scanner may have already settled; nothing to stop.
   }
+  qrScanner = null;
+  qrVideo = null;
+  state.connect.qr.phase = 'idle';
 }
 
 /**
- * The composer dock (t3code shape): the mode row (permission picker + run-target toggle) over the
- * input row (field, mic, send). Enter sends; while a message is in flight the controls disable.
+ * Parse a scanned pair-URL and fold it into the manual form: the address from the URL
+ * (fragment stripped) and the token from its fragment — lib/api.js's extractTokenFromHash
+ * convention, the same shape the desktop's pairing link carries. A decode that is not a
+ * pairing URL leaves the form untouched and says so. On a hit, validation + persistence
+ * ride the existing doConnect path (manual entry stays the fallback either way).
  */
-function chatBar({ key, placeholder, onSend }) {
-  const sending = state.chat.key === key && state.chat.sending;
-  const input = el('input', {
-    class: 'composer-input',
-    type: 'text',
-    placeholder,
-    'aria-label': 'Message',
-    disabled: sending || undefined,
-    onkeydown: (e) => {
-      if (e.key === 'Enter' && !e.isComposing) {
-        e.preventDefault();
-        submit();
-      }
-    },
-  });
-  composerInput = input;
-  const button = el('button', {
-    class: 'composer-send',
-    type: 'button',
-    disabled: sending || undefined,
-    text: sending ? '…' : 'Send',
-    onclick: () => submit(),
-  });
-  /** Send the field's text (if any) unless a message is already in flight. */
-  function submit() {
-    const text = input.value.trim();
-    if (text === '' || (state.chat.key === key && state.chat.sending)) return;
-    onSend(text);
-  }
-  const mic = el('button', {
-    class: `composer-mic${state.voice.listening ? ' listening' : ''}`,
-    type: 'button',
-    disabled: sending || !hasDictation(window) || undefined,
-    'aria-label': state.voice.listening ? 'Listening — tap to stop' : 'Dictate into the message',
-    title: hasDictation(window) ? 'Dictate into the message' : 'This browser cannot dictate',
-    text: state.voice.listening ? '🎙' : '🎤',
-    onclick: () => {
-      if (state.voice.listening) {
-        dictation.stop();
-        state.voice.listening = false;
-        render();
-        return;
-      }
-      state.voice.error = null;
-      if (!dictation.start()) {
-        state.voice.error = 'dictation_unavailable';
-        render();
-        return;
-      }
-      state.voice.listening = true;
-      render();
-    },
-  });
-  const perm = el(
-    'label',
-    {
-      class: 'composer-perm',
-      title: PERMISSION_MODE_OPTIONS.find((p) => p.value === state.permMode)?.hint ?? '',
-    },
-    el('span', { class: 'composer-perm-label', text: 'Mode' }),
-    el(
-      'select',
-      {
-        class: 'composer-perm-select',
-        'aria-label': 'Permission mode',
-        onchange: (e) => {
-          state.permMode = normalizeMode(e.target.value);
-          savePermMode(state.permMode);
-        },
-      },
-      ...PERMISSION_MODE_OPTIONS.map((p) =>
-        el('option', { value: p.value, text: p.label, selected: p.value === state.permMode }),
-      ),
-    ),
-  );
-  const modes = el(
-    'div',
-    { class: 'composer-mode-row' },
-    perm,
-    el(
-      'div',
-      { class: 'composer-modes', role: 'group', 'aria-label': 'Run target' },
-      modeButton('desktop', '🖥 Desktop'),
-      modeButton('phone', '📱 Phone'),
-    ),
-  );
-  return el(
-    'div',
-    { class: 'composer-dock' },
-    modes,
-    el('div', { class: 'composer' }, input, mic, button),
-    state.voice.error
-      ? el('div', { class: 'chat-error', text: voiceErrorText(state.voice.error) })
-      : null,
-  );
-}
-
-/** Human text for a dictation failure reason. */
-function voiceErrorText(reason) {
-  switch (reason) {
-    case 'not-allowed':
-    case 'service-not-allowed':
-      return 'Microphone access was denied — allow it in the browser settings.';
-    case 'no-speech':
-      return 'No speech heard — try again.';
-    case 'audio-capture':
-      return 'No microphone found on this device.';
-    case 'dictation_unavailable':
-      return 'This browser cannot dictate — type the message instead.';
-    case 'dictation_start_failed':
-      return 'Dictation could not start — try again.';
-    default:
-      return 'Dictation failed — try again.';
-  }
-}
-
-/** One run-target toggle button; switching updates state in place (a re-render would drop a half-typed message). */
-function modeButton(mode, label) {
-  const btn = el('button', {
-    class: `mode-btn${state.execMode === mode ? ' active' : ''}`,
-    type: 'button',
-    'aria-pressed': String(state.execMode === mode),
-    text: label,
-    onclick: () => {
-      if (state.execMode === mode) return;
-      state.execMode = mode;
-      saveExecMode(mode);
-      for (const sibling of btn.parentElement.children) {
-        const active = sibling === btn;
-        sibling.classList.toggle('active', active);
-        sibling.setAttribute('aria-pressed', String(active));
-      }
-    },
-  });
-  return btn;
-}
-
-/**
- * Send one chat message through the desktop and fold the exchange into the transcript cache.
- * Hermes rides the streaming route (§3.3): NDJSON frames update the pending bubble in
- * place, delivered clarify/approval frames open the inline cards, and a dead stream shows
- * the connection-lost note (§3.4) instead of an error. Any other provider keeps the
- * one-shot agents route (no stream route in v1). A new chat (no sessionId yet) jumps to
- * the session the CLI created once the reply arrives. In phone mode the agent's phone-run
- * snippets are executed on this phone first (see handlePhoneRunBlocks); the feedback
- * round counts against MAX_EXEC_ROUNDS.
- */
-async function sendChat({ key, sessionId, profile, text, provider = 'hermes', round = 0 }) {
-  const execMode = state.execMode;
-  if (provider !== 'hermes') {
-    // One-shot path: the agents API answers a single reply, no frames.
-    state.chat = { key, sending: true, error: null, stream: null, note: null };
-    render();
-    let body;
-    try {
-      body = await api.agentChat({ provider, text, sessionId, execMode });
-    } catch (err) {
-      state.chat = { key, sending: false, error: normalizeError(err), stream: null, note: null };
-      render();
-      return;
-    }
-    await foldChatReply({ key, sessionId, profile, text, body, execMode, round, provider });
-    return;
-  }
-  // Streaming path (§3.3): the send carries an AbortController so a route change can
-  // cancel it; delta frames patch the live bubble's body node in place.
-  const controller = new AbortController();
-  const stream = { text: '', controller };
-  state.chat = { key, sending: true, error: null, stream, note: null };
-  render();
-  let final;
+function handleQrResult(text, urlInput, tokenInput) {
+  const c = state.connect;
   try {
-    final = await api.chatStream(
-      { text, profile, sessionId, execMode },
-      { signal: controller.signal, onFrame: (frame) => onStreamFrame(frame, key, stream) },
-    );
-  } catch (err) {
-    // A route change aborted the send: render() already reset the state.
-    if (err != null && err.code === 'aborted') return;
-    state.chat = { key, sending: false, error: normalizeError(err), stream: null, note: null };
-    render();
-    return;
-  }
-  const terminal = final != null && typeof final === 'object' ? final.terminal : null;
-  if (terminal == null) {
-    // Dead stream (§3.4): no terminal frame — an honest note, never an automatic retry.
-    const sid = sessionId != null && sessionId !== '' ? sessionId : null;
-    // Drop this surface's transcript cache: the reply may still land server-side, so
-    // the refetch this render triggers shows whatever has been recorded so far.
-    if (state.sessionCache?.key === key) state.sessionCache = null;
-    state.chat = {
-      key,
-      sending: false,
-      error: null,
-      stream: null,
-      note: { href: sid != null ? buildHash('sessions', sid) : buildHash('sessions') },
-    };
-    render();
-    return;
-  }
-  if (terminal.t === 'error') {
-    state.chat = {
-      key,
-      sending: false,
-      error: {
-        code: String(terminal.code ?? 'internal'),
-        message: String(terminal.message ?? 'The agent hit an error.'),
-      },
-      stream: null,
-      note: null,
-    };
-    render();
-    return;
-  }
-  const body = {
-    reply: typeof terminal.reply === 'string' ? terminal.reply : '',
-    sessionId: terminal.sessionId ?? null,
-  };
-  await foldChatReply({ key, sessionId, profile, text, body, execMode, round, provider });
-}
-
-/** Fold one settled reply into the transcript cache, then run the phone rounds / jump. */
-async function foldChatReply({ key, sessionId, profile, text, body, execMode, round, provider }) {
-  const seeded =
-    state.sessionCache?.key === key && state.sessionCache?.phase === 'ready'
-      ? state.sessionCache.body
-      : { session: {} };
-  state.sessionCache = {
-    key,
-    phase: 'ready',
-    body: applyChatReply(seeded, {
-      userText: text,
-      reply: body.reply,
-      sessionId: body.sessionId,
-    }),
-  };
-  state.chat = { key: null, sending: false, error: null, stream: null, note: null };
-  // A reply that lands while the tab is hidden deserves a phone notification (when enabled).
-  if (document.hidden) notifyReply(body.reply);
-  // D1 (§11): after every done frame on an existing session, re-read its open prompts.
-  // (A new chat's jump lands on the session detail, whose mount restores instead.)
-  if (sessionId != null && sessionId !== '') void restorePrompts(key, sessionId, { force: true });
-  // Phone mode: run the agent's snippets here and send the results back to the agent.
-  if (execMode === 'phone' && round < MAX_EXEC_ROUNDS) {
-    await handlePhoneRunBlocks({
-      key,
-      sessionId: body.sessionId || sessionId || null,
-      profile,
-      reply: body.reply,
-      round,
-      provider,
-    });
-  }
-  if (sessionId == null && body.sessionId != null && body.sessionId !== '') {
-    // The CLI stored the new conversation: open it so the server-side transcript takes over.
-    window.location.hash = buildHash('sessions', body.sessionId);
-    return; // the hashchange listener renders the session detail
-  }
-  render();
-}
-
-/**
- * One frame of a live stream (§3.3): deltas patch the pending bubble in place; prompt
- * frames open the inline cards; cancels drop them (§4.4). Terminal frames are handled by
- * sendChat when chatStream resolves — this only relays the live ones. A stale send (a
- * route change already reset state.chat) ignores everything.
- */
-function onStreamFrame(frame, key, stream) {
-  if (state.chat.stream !== stream || state.chat.key !== key) return;
-  const t = frame != null && typeof frame === 'object' ? frame.t : '';
-  if (t === 'delta') {
-    stream.text += typeof frame.text === 'string' ? frame.text : '';
-    if (streamBodyNode != null && streamBodyNode.isConnected === true) {
-      streamBodyNode.textContent = stream.text;
-    }
-    return;
-  }
-  if (t === 'prompt') {
-    if (addPromptCard(frame)) render();
-    return;
-  }
-  if (t === 'prompt_cancel') {
-    // §4.4: the gateway cancelled one prompt — drop exactly that card.
-    const id = typeof frame.id === 'string' ? frame.id : '';
-    const before = state.prompts.items.length;
-    state.prompts.items = state.prompts.items.filter((p) => p.id !== id);
-    if (state.prompts.items.length !== before) render();
-    return;
-  }
-  if (t === 'approvals_cancelled') {
-    // §4.4: queued approvals were cancelled — drop their cards and say so honestly
-    // (cancelled, not refused). The ids may be frame ids or approval request ids.
-    const ids = new Set(
-      (Array.isArray(frame.request_ids) ? frame.request_ids : []).map((x) => String(x)),
-    );
-    const before = state.prompts.items.length;
-    state.prompts.items = state.prompts.items.filter(
-      (p) =>
-        !(
-          p.kind === 'approval' &&
-          (ids.has(p.id) || (p.requestId != null && ids.has(p.requestId)))
-        ),
-    );
-    if (state.prompts.items.length !== before) {
-      state.prompts.note = 'The approval was cancelled (not refused).';
-      render();
-    }
-  }
-}
-
-/** The most automatic execution rounds per user message — a loop guard for a chatty agent. */
-const MAX_EXEC_ROUNDS = 2;
-
-/**
- * Phones a short excerpt of the agent's reply (only when the tab is hidden and the toggle is on).
- */
-function notifyReply(reply) {
-  const text = typeof reply === 'string' ? reply.trim() : '';
-  if (text === '') return;
-  notifier.notify('Hermes', truncate(text, 160), { tag: 'hermes-reply' });
-}
-
-/**
- * Supervised-mode gate: in Supervised the user approves each snippet before it runs on this
- * phone; every other mode runs it straight. The approval is an inline modal overlay, not
- * window.confirm — WKWebView does not reliably show native dialogs — and it resolves true on
- * "Run", false on Cancel, a backdrop click, or Escape.
- */
-function approveRun(code) {
-  if (!execNeedsApproval(state.permMode)) return Promise.resolve(true);
-  return new Promise((resolve) => {
-    let overlay;
-    const finish = (ok) => {
-      overlay?.remove();
-      document.removeEventListener('keydown', onKey, true);
-      resolve(ok);
-    };
-    const onKey = (event) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        finish(false);
-      }
-    };
-    overlay = el(
-      'div',
-      { class: 'exec-approve-overlay' },
-      el(
-        'div',
-        {
-          class: 'exec-approve-dialog',
-          role: 'dialog',
-          'aria-modal': 'true',
-          'aria-label': 'Run this code on your phone?',
-        },
-        el('h2', { text: 'Run this code on your phone?' }),
-        el('pre', { class: 'exec-approve-code', text: truncate(String(code ?? ''), 600) }),
-        el(
-          'div',
-          { class: 'exec-approve-actions' },
-          el('button', {
-            class: 'filter-chip',
-            type: 'button',
-            text: 'Cancel',
-            onclick: () => finish(false),
-          }),
-          el('button', {
-            class: 'filter-chip exec-approve-run',
-            type: 'button',
-            text: 'Run',
-            onclick: () => finish(true),
-          }),
-        ),
-      ),
-    );
-    overlay.addEventListener('click', (event) => {
-      if (event.target === overlay) finish(false);
-    });
-    document.addEventListener('keydown', onKey, true);
-    document.body.appendChild(overlay);
-  });
-}
-
-/**
- * The phone side of a phone-mode reply: run each phone-run snippet in the on-device sandbox,
- * show a progress note while running, then send the results back to the agent as one follow-up
- * message (the round counter bounds the automatic follow-ups).
- */
-async function handlePhoneRunBlocks({
-  key,
-  sessionId,
-  profile,
-  reply,
-  round,
-  provider = 'hermes',
-}) {
-  const blocks = extractPhoneRunBlocks(reply);
-  if (blocks.length === 0) return;
-  state.execNote = {
-    key,
-    text: `Running ${blocks.length} snippet${blocks.length === 1 ? '' : 's'} on this phone…`,
-  };
-  render();
-  const results = [];
-  for (const block of blocks) {
-    if (!(await approveRun(block.code))) continue; // declined: the snippet simply does not run
-    results.push({ ...(await runPhoneSandbox(block.code)), code: block.code });
-  }
-  state.execNote = null;
-  const feedback = formatExecFeedback(results);
-  if (feedback === '') return;
-  await sendChat({ key, sessionId, profile, text: feedback, round: round + 1, provider });
-}
-
-/** The transient note shown while the phone runs the agent's snippets. */
-function execNote() {
-  if (state.execNote == null) return null;
-  return el('div', { class: 'chat-exec-note', text: state.execNote.text });
-}
-
-/** Load the profile list once for the chat picker; failures degrade to "no picker" (CLI default). */
-async function loadChatProfiles() {
-  if (state.profilesCache?.phase === 'ready') return state.profilesCache.data;
-  if (state.profilesCache?.phase === 'loading') return [];
-  state.profilesCache = { phase: 'loading' };
-  try {
-    const body = await api.profiles();
-    state.profilesCache = { phase: 'ready', data: body.profiles ?? [] };
+    qrScanner?.stop();
   } catch {
-    state.profilesCache = { phase: 'error' };
+    // Already settled.
   }
-  return state.profilesCache.phase === 'ready' ? state.profilesCache.data : [];
+  qrScanner = null;
+  qrVideo = null;
+  const raw = String(text ?? '').trim();
+  const { token } = extractTokenFromHash(raw);
+  const hashAt = raw.indexOf('#');
+  const base = (hashAt >= 0 ? raw.slice(0, hashAt) : raw).replace(/\/+$/, '');
+  if (token == null || base === '' || !/^https?:\/\//i.test(base)) {
+    c.qr.phase = 'idle';
+    c.qr.note = 'That QR code is not a pairing code — enter the address and token below.';
+    render();
+    return;
+  }
+  urlInput.value = base;
+  tokenInput.value = token;
+  c.qr.phase = 'idle';
+  void doConnect(urlInput, tokenInput);
 }
 
 /**
- * The new-chat screen (#/chat): pick the profile to talk to, type the first message. Until the
- * CLI replies with a session id the exchange lives only in the local cache.
+ * The Scan QR button: dynamically import the scanner module (lib/qscan.js) and open the
+ * camera. The module is optional — a missing one (or a camera that fails to start) lands
+ * on a graceful note; the manual URL + token entry always stays available.
  */
-async function renderChat() {
-  const key = 'chat:new';
-  // The app is the Hermes agent's interface, so the composer targets Hermes directly — no
-  // provider detection gates the chat (a slow /api/agents/providers call must not hang it).
-  const activeLabel = 'Hermes Agent';
-  const profiles = await loadChatProfiles();
-  const cache =
-    state.sessionCache?.key === key && state.sessionCache?.phase === 'ready'
-      ? state.sessionCache.body
-      : null;
-  const messages = Array.isArray(cache?.messages) ? cache.messages : [];
-  const head = el(
-    'div',
-    { class: 'detail-head' },
-    backButton('#/sessions'),
-    el('h2', { class: 'detail-title', text: `New chat — ${activeLabel}` }),
-  );
-  const picker =
-    profiles.length > 1
-      ? el(
-          'div',
-          { class: 'chat-profile-picker' },
-          el('label', { class: 'chat-profile-label', text: 'Profile' }),
-          el(
-            'select',
-            {
-              class: 'chat-profile-select',
-              'aria-label': 'Profile',
-              onchange: (e) => {
-                state.newChatProfile = e.target.value || null;
-              },
-            },
-            el('option', {
-              value: '',
-              text: 'CLI default',
-              selected: state.newChatProfile == null,
-            }),
-            ...profiles.map((p) =>
-              el('option', {
-                value: p.name,
-                text: p.name,
-                selected: p.name === state.newChatProfile,
-              }),
-            ),
-          ),
-        )
-      : null;
-  const bubbles = messages.map((m) =>
-    el(
-      'div',
-      { class: 'bubble', 'data-role': m.role ?? 'assistant' },
-      el('span', { class: 'bubble-role', text: m.role ?? 'message' }),
-      el('div', { class: 'bubble-body', text: m.text ?? '' }),
-      m.role !== 'user' && String(m.text ?? '').trim() !== ''
-        ? el('button', {
-            class: 'bubble-speak',
-            type: 'button',
-            'aria-label': 'Read aloud',
-            title: 'Read aloud',
-            text: '🔊',
-            onclick: () => speakText(m.text, { synth: window.speechSynthesis }),
-          })
-        : null,
-    ),
-  );
-  return el(
-    'div',
-    { class: 'chat-page' },
-    head,
-    picker,
-    el(
-      'div',
-      { class: 'thread' },
-      ...bubbles,
-      chatPendingBubble(key),
-      messages.length === 0
-        ? emptyBlock('Say hello', 'Your first message starts the session.')
-        : null,
-    ),
-    promptCards(key, null),
-    chatStreamNote(key),
-    chatErrorNote(key),
-    execNote(),
-    chatBar({
-      key,
-      placeholder: 'Message the agent…',
-      onSend: (text) =>
-        sendChat({
-          key,
-          sessionId: null,
-          profile: state.newChatProfile,
-          text,
-          provider: state.activeProvider,
-        }),
-    }),
-  );
+async function startQrScan(urlInput, tokenInput) {
+  const c = state.connect;
+  if (qrScanner != null) return; // already scanning
+  c.qr.note = null;
+  c.qr.error = null;
+  let createQrScanner;
+  try {
+    ({ createQrScanner } = await import('./lib/qscan.js'));
+  } catch {
+    c.qr.phase = 'idle';
+    c.qr.note = 'Scanner unavailable — enter the desktop address and token below.';
+    render();
+    return;
+  }
+  qrVideo = el('video', {
+    class: 'qr-video',
+    playsinline: '',
+    muted: '',
+    'aria-label': 'Camera preview',
+  });
+  c.qr.phase = 'scanning';
+  render();
+  try {
+    qrScanner = createQrScanner({
+      video: qrVideo,
+      onResult: (text) => handleQrResult(text, urlInput, tokenInput),
+      onError: (message) => {
+        try {
+          qrScanner?.stop();
+        } catch {
+          // Already settled.
+        }
+        qrScanner = null;
+        qrVideo = null;
+        c.qr.phase = 'error';
+        c.qr.error =
+          message != null && String(message).trim() !== ''
+            ? String(message).trim()
+            : 'The camera could not start — enter the address and token below.';
+        render();
+      },
+    });
+    qrScanner.start();
+  } catch {
+    qrScanner = null;
+    qrVideo = null;
+    c.qr.phase = 'error';
+    c.qr.error = 'The camera could not start — enter the address and token below.';
+    render();
+  }
 }
 
 // ── Profiles view ─────────────────────────────────────────────────────
@@ -2920,13 +1738,39 @@ function backButton(href) {
 
 // ── Router ────────────────────────────────────────────────────────────
 
+/**
+ * Render one of the wave-2 settings pages (Appearance / Speaking / Listening /
+ * Shortcuts). Their view modules are being ported in parallel and may not exist
+ * yet, so the import is dynamic: a miss renders a "coming soon" error panel whose
+ * retry re-attempts the import.
+ */
+async function renderWave2(name, title) {
+  try {
+    const mod = await import(`./views/${name}.js`);
+    if (typeof mod.render !== 'function') throw new Error(`${name}.js exports no render()`);
+    return await mod.render();
+  } catch {
+    return el(
+      'div',
+      {},
+      errorBlock(
+        {
+          code: 'coming_soon',
+          message: `The ${title} page is still being ported from the desktop panel.`,
+        },
+        () => render(),
+      ),
+    );
+  }
+}
+
 /** View name → async renderer. */
 const RENDERERS = {
-  sessions: renderSessions,
+  sessions: renderSessionsView,
   profiles: renderProfiles,
   cron: renderCron,
   status: renderStatus,
-  chat: renderChat,
+  chat: renderChatView,
   connect: renderConnect,
   home: renderHome,
   memory: renderMemory,
@@ -2935,9 +1779,14 @@ const RENDERERS = {
   settings: renderSettings,
   whatsnew: renderWhatsnew,
   more: renderMore,
+  // The four settings pages the wave-2 agents are porting (resolved dynamically above).
+  appearance: () => renderWave2('appearance', 'Appearance'),
+  speaking: () => renderWave2('speaking', 'Speaking'),
+  listening: () => renderWave2('listening', 'Listening'),
+  shortcuts: () => renderWave2('shortcuts', 'Shortcuts'),
 };
 
-/** Views reached through the More hub; while one is open the More tab stays lit. */
+/** Views reached through the More hub (or the drawer's phone group); their More tab lights. */
 const HUB_VIEWS = new Set([
   'memory',
   'model',
@@ -2947,6 +1796,11 @@ const HUB_VIEWS = new Set([
   'cron',
   'status',
   'more',
+  'profiles',
+  'appearance',
+  'speaking',
+  'listening',
+  'shortcuts',
 ]);
 
 /**
@@ -2966,8 +1820,9 @@ async function render() {
   const { view, param } = parseHash(window.location.hash);
   state.route = { view, param };
 
-  // The session-detail rename/delete UI only lives while that session's detail is open.
-  if (view !== 'sessions' || param == null) sessionDetailMode = null;
+  // The session-detail rename/delete UI only lives while that session's detail is open
+  // (the transient state belongs to views/sessions.js now).
+  if (view !== 'sessions' || param == null) resetSessionDetailMode();
   // The cron detail's transient UI lives only while that job's detail is open; the
   // new/edit form view keys itself separately (cronFormUI.key).
   if (view !== 'cron') {
@@ -3013,6 +1868,11 @@ async function render() {
     if (tab.dataset.view === tabView) tab.setAttribute('aria-current', 'page');
     else tab.removeAttribute('aria-current');
   }
+  // The drawer mirrors the desktop sidebar: it lights the exact page, not the tab.
+  for (const link of document.querySelectorAll('.drawer-link')) {
+    if (link.dataset.view === view) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
 
   // Preserve focus + caret across re-renders for any field carrying a data-k key
   // (the sessions search box, the cron form's fields) — a rebuild per keystroke would
@@ -3045,7 +1905,8 @@ async function render() {
 
   // Capture the live streaming bubble's body node so delta frames can update its text in
   // place (§3.3) — a full pane rebuild per chunk is what made desktop streaming jank.
-  streamBodyNode = $main.querySelector('.bubble.pending .bubble-body');
+  // The node lives in views/chat.js; the shell only hands it over.
+  setStreamBodyNode($main.querySelector('.bubble.pending .bubble-body'));
 }
 
 // Token handoff — also re-run on fragment-only changes (no reload), so a
@@ -3094,6 +1955,13 @@ async function boot() {
   }
   render();
 }
+
+// ── View shell wiring ─────────────────────────────────────────────────
+// The extracted views (views/chat.js, views/sessions.js) receive the shell's
+// references here — once, before the first render.
+attachSessionsShell({ state, api, render, setViewState, retryView });
+attachChatShell({ state, api, render, notifier, dictation, saveExecMode, savePermMode });
+
 boot();
 
 // ── Phone-exec claim loop ─────────────────────────────────────────────
