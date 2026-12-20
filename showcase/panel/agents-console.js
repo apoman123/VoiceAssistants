@@ -393,6 +393,37 @@ window.AgentsConsole = (() => {
     renderPane();
   };
 
+  // ----- collapsible cards keep their open state across pane rebuilds -----
+  // Every data tick (the mid-turn usage ticks, the 5 s activity and logs polls, the 20 s
+  // auto-refresh) rebuilds the pane, and a freshly built <details> card defaults to closed —
+  // the card the reader just opened snapped shut again on the next tick. The set remembers
+  // which cards (by their summary text) the reader had open; page()/chatPage() capture the
+  // live tree before rebuilding and re-open the remembered cards in the tree they return.
+  const openCards = new Set();
+
+  /** Records which details.hz-card cards of a live tree are open (before a rebuild wipes it). */
+  const captureOpenCards = (root) => {
+    if (!root?.querySelectorAll) return; // a fake-DOM root without the query API skips capture
+    for (const d of root.querySelectorAll('details.hz-card')) {
+      const key = d.querySelector('summary')?.textContent ?? '';
+      if (!key) continue;
+      if (d.open) openCards.add(key);
+      else openCards.delete(key);
+    }
+  };
+
+  /** Re-opens the remembered cards inside freshly built (detached) nodes. */
+  const restoreOpenCards = (nodes) => {
+    for (const n of nodes) {
+      if (!n?.querySelectorAll) continue;
+      for (const d of n.querySelectorAll('details.hz-card')) {
+        const key = d.querySelector('summary')?.textContent ?? '';
+        if (key && openCards.has(key)) d.open = true;
+      }
+    }
+    return nodes;
+  };
+
   /** Redraws the pane directly when it is the visible one (panel re-renders go through page()). */
   const renderPane = () => {
     // Two panes host the console: the Sessions list and the standalone Chat. Redraw whichever
@@ -3966,6 +3997,7 @@ window.AgentsConsole = (() => {
         }),
       ];
     }
+    captureOpenCards(document.getElementById('pane-sessions'));
     ensure('providers', { view: 'providers' });
     const caps = capabilitiesOf(provider);
     if (caps) {
@@ -3976,7 +4008,7 @@ window.AgentsConsole = (() => {
       if (caps.profiles) ensure('profiles', { view: 'profiles', provider });
     }
     ensure('gitStatus', { view: 'gitStatus' });
-    return [
+    return restoreOpenCards([
       el(
         'div',
         { class: 'hz-head' },
@@ -3989,7 +4021,7 @@ window.AgentsConsole = (() => {
       ),
       hermesStatus(),
       el('div', { class: 'hz-shell' }, sidebar(), detailsColumn()),
-    ];
+    ]);
   };
 
   /**
@@ -4049,6 +4081,7 @@ window.AgentsConsole = (() => {
     // The Chat tab defaults to a fresh session: with nothing picked, open a new conversation.
     // Materializing 'new' here also lets a reply's session bind (the binding keys off thread).
     if (!thread) thread = 'new';
+    captureOpenCards(document.getElementById('pane-chat'));
     ensure('providers', { view: 'providers' });
     const caps = capabilitiesOf(provider);
     if (caps) {
@@ -4070,7 +4103,7 @@ window.AgentsConsole = (() => {
           });
       }
     }
-    return [chatHead(), sessionUsagePanel(), mainColumn()].filter(Boolean);
+    return restoreOpenCards([chatHead(), sessionUsagePanel(), mainColumn()]).filter(Boolean);
   };
 
   /**

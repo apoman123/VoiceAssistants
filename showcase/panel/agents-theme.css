@@ -1536,6 +1536,8 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--hz-space-sm);
+  /* Same narrow-cell rule as .hz-lan-head: the head wraps instead of spilling. */
+  flex-wrap: wrap;
 }
 :is(#pane-sessions, #pane-chat) .hz-usage-close {
   border: none;
