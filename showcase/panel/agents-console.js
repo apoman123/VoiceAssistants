@@ -3496,7 +3496,603 @@ window.AgentsConsole = (() => {
       }),
     );
 
-  /** The "Phone connection" card: toggle, the one-time token, its pairing QR, and the reset. */
+  // ----- the remote pairing QR ---------------------------------------------------------------
+  // The sidecar renders the LAN pairing QR with qrcode-generator (MIT license, (c) 2009 Kazuhiko
+  // Arase) and hands the panel the SVG string; the remote URL only arrives as text (contract C2),
+  // so the panel encodes it itself. Everything below is a compact port of that library's byte-
+  // mode / EC-M path — same GF(256) tables, same version auto-pick, same mask scoring, same
+  // Latin-1 byte conversion (charCodeAt & 0xff, NOT UTF-8) — and the sidecar tests pin the port
+  // against the library itself, so the two QRs stay interchangeable.
+
+  const QR_EXP = (() => {
+    const table = new Array(256);
+    for (let i = 0; i < 8; i += 1) table[i] = 1 << i;
+    for (let i = 8; i < 256; i += 1)
+      table[i] = table[i - 4] ^ table[i - 5] ^ table[i - 6] ^ table[i - 8];
+    return table;
+  })();
+  const QR_LOG = (() => {
+    const table = new Array(256);
+    for (let i = 0; i < 255; i += 1) table[QR_EXP[i]] = i;
+    return table;
+  })();
+
+  /** Discrete log base 2 in GF(256) — the library's QRMath.glog. */
+  const qrGlog = (n) => {
+    if (n < 1) throw new Error(`glog(${n})`);
+    return QR_LOG[n];
+  };
+
+  /** Exponent in GF(256), wrapping n into range — the library's QRMath.gexp. */
+  const qrGexp = (n) => {
+    while (n < 0) n += 255;
+    while (n >= 256) n -= 255;
+    return QR_EXP[n];
+  };
+
+  /** Strips leading zeros and appends `shift` zero coefficients — the library's qrPolynomial ctor. */
+  const qrPoly = (num, shift = 0) => {
+    let offset = 0;
+    while (offset < num.length && num[offset] == 0) offset += 1;
+    const poly = new Array(num.length - offset + shift);
+    for (let i = 0; i < num.length - offset; i += 1) poly[i] = num[i + offset];
+    return poly;
+  };
+
+  /** Product of two GF(256) polynomials — XOR-convolution through the log/exp tables. */
+  const qrPolyMul = (a, b) => {
+    const num = new Array(a.length + b.length - 1);
+    for (let i = 0; i < a.length; i += 1)
+      for (let j = 0; j < b.length; j += 1) num[i + j] ^= qrGexp(qrGlog(a[i]) + qrGlog(b[j]));
+    return qrPoly(num);
+  };
+
+  /** Remainder of a by b over GF(256), recursing like the library's qrPolynomial.mod. */
+  const qrPolyMod = (a, b) => {
+    if (a.length - b.length < 0) return a;
+    const ratio = qrGlog(a[0]) - qrGlog(b[0]);
+    const num = new Array(a.length);
+    for (let i = 0; i < a.length; i += 1) num[i] = a[i];
+    for (let i = 0; i < b.length; i += 1) num[i] ^= qrGexp(qrGlog(b[i]) + ratio);
+    return qrPolyMod(qrPoly(num), b);
+  };
+
+  /** The Reed-Solomon generator polynomial for `ecCount` EC codewords (getErrorCorrectPolynomial). */
+  const qrEcPoly = (ecCount) => {
+    let a = [1];
+    for (let i = 0; i < ecCount; i += 1) a = qrPolyMul(a, [1, qrGexp(i)]);
+    return a;
+  };
+
+  /** M-level Reed-Solomon block rows — [count, totalCodewords, dataCodewords] triples per
+      version 1-40, verbatim from the library's RS_BLOCK_TABLE (its M slice). */
+  const QR_RS_M = [
+    [1, 26, 16],
+    [1, 44, 28],
+    [1, 70, 44],
+    [2, 50, 32],
+    [2, 67, 43],
+    [4, 43, 27],
+    [4, 49, 31],
+    [2, 60, 38, 2, 61, 39],
+    [3, 58, 36, 2, 59, 37],
+    [4, 69, 43, 1, 70, 44],
+    [1, 80, 50, 4, 81, 51],
+    [6, 58, 36, 2, 59, 37],
+    [8, 59, 37, 1, 60, 38],
+    [4, 64, 40, 5, 65, 41],
+    [5, 65, 41, 5, 66, 42],
+    [7, 73, 45, 3, 74, 46],
+    [10, 74, 46, 1, 75, 47],
+    [9, 69, 43, 4, 70, 44],
+    [3, 70, 44, 11, 71, 45],
+    [3, 67, 41, 13, 68, 42],
+    [17, 68, 42],
+    [17, 74, 46],
+    [4, 75, 47, 14, 76, 48],
+    [6, 73, 45, 14, 74, 46],
+    [8, 75, 47, 13, 76, 48],
+    [19, 74, 46, 4, 75, 47],
+    [22, 73, 45, 3, 74, 46],
+    [3, 73, 45, 23, 74, 46],
+    [21, 73, 45, 7, 74, 46],
+    [19, 75, 47, 10, 76, 48],
+    [2, 74, 46, 29, 75, 47],
+    [10, 74, 46, 23, 75, 47],
+    [14, 74, 46, 21, 75, 47],
+    [14, 74, 46, 23, 75, 47],
+    [12, 75, 47, 26, 76, 48],
+    [6, 75, 47, 34, 76, 48],
+    [29, 74, 46, 14, 75, 47],
+    [13, 74, 46, 32, 75, 47],
+    [40, 75, 47, 7, 76, 48],
+    [18, 75, 47, 31, 76, 48],
+  ];
+
+  /** Alignment-pattern centres per version — the library's PATTERN_POSITION_TABLE. */
+  const QR_ALIGN = [
+    [],
+    [6, 18],
+    [6, 22],
+    [6, 26],
+    [6, 30],
+    [6, 34],
+    [6, 22, 38],
+    [6, 24, 42],
+    [6, 26, 46],
+    [6, 28, 50],
+    [6, 30, 54],
+    [6, 32, 58],
+    [6, 34, 62],
+    [6, 26, 46, 66],
+    [6, 26, 48, 70],
+    [6, 26, 50, 74],
+    [6, 30, 54, 78],
+    [6, 30, 56, 82],
+    [6, 30, 58, 86],
+    [6, 34, 62, 90],
+    [6, 28, 50, 72, 94],
+    [6, 26, 50, 74, 98],
+    [6, 30, 54, 78, 102],
+    [6, 28, 54, 80, 106],
+    [6, 32, 58, 84, 110],
+    [6, 30, 58, 86, 114],
+    [6, 34, 62, 90, 118],
+    [6, 26, 50, 74, 98, 122],
+    [6, 30, 54, 78, 102, 126],
+    [6, 26, 52, 78, 104, 130],
+    [6, 30, 56, 82, 108, 134],
+    [6, 34, 60, 86, 112, 138],
+    [6, 30, 58, 86, 114, 142],
+    [6, 34, 62, 90, 118, 146],
+    [6, 30, 54, 78, 102, 126, 150],
+    [6, 24, 50, 76, 102, 128, 154],
+    [6, 28, 54, 80, 106, 132, 158],
+    [6, 32, 58, 84, 110, 136, 162],
+    [6, 26, 54, 82, 110, 138, 166],
+    [6, 30, 58, 86, 114, 142, 170],
+  ];
+
+  /** Expands a version's M-level row into { totalCount, dataCount } blocks (getRSBlocks). */
+  const qrRsBlocks = (typeNumber) => {
+    const row = QR_RS_M[typeNumber - 1];
+    const blocks = [];
+    for (let i = 0; i < row.length / 3; i += 1)
+      for (let j = 0; j < row[i * 3]; j += 1)
+        blocks.push({ totalCount: row[i * 3 + 1], dataCount: row[i * 3 + 2] });
+    return blocks;
+  };
+
+  /** MSB-first bit sink — the library's qrBitBuffer. */
+  const qrBitBuffer = () => {
+    const buffer = [];
+    let length = 0;
+    const putBit = (bit) => {
+      const index = Math.floor(length / 8);
+      if (buffer.length <= index) buffer.push(0);
+      if (bit) buffer[index] |= 0x80 >>> (length % 8);
+      length += 1;
+    };
+    return {
+      getBuffer: () => buffer,
+      getLengthInBits: () => length,
+      put: (num, len) => {
+        for (let i = 0; i < len; i += 1) putBit(((num >>> (len - i - 1)) & 1) === 1);
+      },
+      putBit,
+    };
+  };
+
+  /** Interleaves data + EC codewords across the RS blocks — the library's createBytes. */
+  const qrCreateBytes = (source, rsBlocks) => {
+    let offset = 0;
+    let maxDcCount = 0;
+    let maxEcCount = 0;
+    const dcdata = new Array(rsBlocks.length);
+    const ecdata = new Array(rsBlocks.length);
+    for (let r = 0; r < rsBlocks.length; r += 1) {
+      const dcCount = rsBlocks[r].dataCount;
+      const ecCount = rsBlocks[r].totalCount - dcCount;
+      maxDcCount = Math.max(maxDcCount, dcCount);
+      maxEcCount = Math.max(maxEcCount, ecCount);
+      dcdata[r] = new Array(dcCount);
+      for (let i = 0; i < dcCount; i += 1) dcdata[r][i] = 0xff & source[i + offset];
+      offset += dcCount;
+      const rsPoly = qrEcPoly(ecCount);
+      const modPoly = qrPolyMod(qrPoly(dcdata[r], rsPoly.length - 1), rsPoly);
+      ecdata[r] = new Array(rsPoly.length - 1);
+      for (let i = 0; i < ecdata[r].length; i += 1) {
+        const modIndex = i + modPoly.length - ecdata[r].length;
+        ecdata[r][i] = modIndex >= 0 ? modPoly[modIndex] : 0;
+      }
+    }
+    let totalCodeCount = 0;
+    for (const block of rsBlocks) totalCodeCount += block.totalCount;
+    const data = new Array(totalCodeCount);
+    let index = 0;
+    for (let i = 0; i < maxDcCount; i += 1)
+      for (let r = 0; r < rsBlocks.length; r += 1)
+        if (i < dcdata[r].length) data[index++] = dcdata[r][i];
+    for (let i = 0; i < maxEcCount; i += 1)
+      for (let r = 0; r < rsBlocks.length; r += 1)
+        if (i < ecdata[r].length) data[index++] = ecdata[r][i];
+    return data;
+  };
+
+  /** Byte-mode codewords for one version: mode + count + payload + terminator + padding, then
+      the RS interleave — the library's qr8BitByte + createData, with its Latin-1 byte conversion. */
+  const qrCreateData = (typeNumber, text) => {
+    const bytes = [];
+    for (let i = 0; i < text.length; i += 1) bytes.push(text.charCodeAt(i) & 0xff);
+    const rsBlocks = qrRsBlocks(typeNumber);
+    const buffer = qrBitBuffer();
+    buffer.put(4, 4); // MODE_8BIT_BYTE.
+    buffer.put(bytes.length, typeNumber < 10 ? 8 : 16); // the byte-mode count indicator width.
+    for (const byte of bytes) buffer.put(byte, 8);
+    let totalDataCount = 0;
+    for (const block of rsBlocks) totalDataCount += block.dataCount;
+    if (buffer.getLengthInBits() > totalDataCount * 8) throw new Error('code length overflow');
+    if (buffer.getLengthInBits() + 4 <= totalDataCount * 8) buffer.put(0, 4); // terminator.
+    while (buffer.getLengthInBits() % 8 !== 0) buffer.putBit(false);
+    for (
+      let pad = 0xec;
+      buffer.getLengthInBits() < totalDataCount * 8;
+      pad = pad === 0xec ? 0x11 : 0xec
+    )
+      buffer.put(pad, 8);
+    return qrCreateBytes(buffer.getBuffer(), rsBlocks);
+  };
+
+  const QR_G15 = (1 << 10) | (1 << 8) | (1 << 5) | (1 << 4) | (1 << 2) | (1 << 1) | 1;
+  const QR_G18 = (1 << 12) | (1 << 11) | (1 << 10) | (1 << 9) | (1 << 8) | (1 << 5) | (1 << 2) | 1;
+  const QR_G15_MASK = (1 << 14) | (1 << 12) | (1 << 10) | (1 << 4) | (1 << 1);
+
+  /** Bit-length helper for the BCH arithmetic — the library's getBCHDigit. */
+  const qrBchDigit = (data) => {
+    let digit = 0;
+    while (data !== 0) {
+      digit += 1;
+      data >>>= 1;
+    }
+    return digit;
+  };
+
+  /** Format-information BCH(15,5) with the G15 mask — QRUtil.getBCHTypeInfo. */
+  const qrBchTypeInfo = (data) => {
+    let d = data << 10;
+    while (qrBchDigit(d) - qrBchDigit(QR_G15) >= 0)
+      d ^= QR_G15 << (qrBchDigit(d) - qrBchDigit(QR_G15));
+    return ((data << 10) | d) ^ QR_G15_MASK;
+  };
+
+  /** Version-information BCH(18,6) — QRUtil.getBCHTypeNumber. */
+  const qrBchTypeNumber = (data) => {
+    let d = data << 12;
+    while (qrBchDigit(d) - qrBchDigit(QR_G18) >= 0)
+      d ^= QR_G18 << (qrBchDigit(d) - qrBchDigit(QR_G18));
+    return (data << 12) | d;
+  };
+
+  /** The eight mask conditions, verbatim from QRUtil.getMaskFunction. */
+  const qrMaskFunc = (maskPattern) => {
+    switch (maskPattern) {
+      case 0:
+        return (i, j) => (i + j) % 2 === 0;
+      case 1:
+        return (i, j) => i % 2 === 0;
+      case 2:
+        return (i, j) => j % 3 === 0;
+      case 3:
+        return (i, j) => (i + j) % 3 === 0;
+      case 4:
+        return (i, j) => (Math.floor(i / 2) + Math.floor(j / 3)) % 2 === 0;
+      case 5:
+        return (i, j) => ((i * j) % 2) + ((i * j) % 3) === 0;
+      case 6:
+        return (i, j) => (((i * j) % 2) + ((i * j) % 3)) % 2 === 0;
+      default:
+        return (i, j) => (((i * j) % 3) + ((i + j) % 2)) % 2 === 0;
+    }
+  };
+
+  /**
+   * Builds the module grid for a version + mask: finder, alignment and timing patterns, format
+   * and version info, then the masked data placement — the library's makeImpl and its helpers.
+   *
+   * Args:
+   *   typeNumber — 1-40.
+   *   data — the interleaved codewords from qrCreateData.
+   *   maskPattern — 0-7.
+   *   test — true writes the format/version bits as light (the mask-scoring pass).
+   * Returns: the count-by-count grid of booleans.
+   */
+  const qrBuildMatrix = (typeNumber, data, maskPattern, test) => {
+    const count = typeNumber * 4 + 17;
+    const modules = Array.from({ length: count }, () => new Array(count).fill(null));
+    const probe = (row, col) => {
+      for (let r = -1; r <= 7; r += 1) {
+        if (row + r <= -1 || count <= row + r) continue;
+        for (let c = -1; c <= 7; c += 1) {
+          if (col + c <= -1 || count <= col + c) continue;
+          modules[row + r][col + c] =
+            (0 <= r && r <= 6 && (c === 0 || c === 6)) ||
+            (0 <= c && c <= 6 && (r === 0 || r === 6)) ||
+            (2 <= r && r <= 4 && 2 <= c && c <= 4);
+        }
+      }
+    };
+    probe(0, 0);
+    probe(count - 7, 0);
+    probe(0, count - 7);
+    const positions = QR_ALIGN[typeNumber - 1];
+    for (const row of positions)
+      for (const col of positions) {
+        if (modules[row][col] !== null) continue;
+        for (let r = -2; r <= 2; r += 1)
+          for (let c = -2; c <= 2; c += 1)
+            modules[row + r][col + c] =
+              r === -2 || r === 2 || c === -2 || c === 2 || (r === 0 && c === 0);
+      }
+    for (let r = 8; r < count - 8; r += 1) if (modules[r][6] === null) modules[r][6] = r % 2 === 0;
+    for (let c = 8; c < count - 8; c += 1) if (modules[6][c] === null) modules[6][c] = c % 2 === 0;
+    const infoBits = qrBchTypeInfo(maskPattern); // the M level is 0 in the library's enum.
+    for (let i = 0; i < 15; i += 1) {
+      const mod = !test && ((infoBits >> i) & 1) === 1;
+      if (i < 6) modules[i][8] = mod;
+      else if (i < 8) modules[i + 1][8] = mod;
+      else modules[count - 15 + i][8] = mod;
+    }
+    for (let i = 0; i < 15; i += 1) {
+      const mod = !test && ((infoBits >> i) & 1) === 1;
+      if (i < 8) modules[8][count - i - 1] = mod;
+      else if (i < 9) modules[8][15 - i - 1 + 1] = mod;
+      else modules[8][15 - i - 1] = mod;
+    }
+    modules[count - 8][8] = !test; // the always-dark module.
+    if (typeNumber >= 7) {
+      const versionBits = qrBchTypeNumber(typeNumber);
+      for (let i = 0; i < 18; i += 1) {
+        const mod = !test && ((versionBits >> i) & 1) === 1;
+        modules[Math.floor(i / 3)][(i % 3) + count - 8 - 3] = mod;
+        modules[(i % 3) + count - 8 - 3][Math.floor(i / 3)] = mod;
+      }
+    }
+    const mask = qrMaskFunc(maskPattern);
+    let inc = -1;
+    let row = count - 1;
+    let bitIndex = 7;
+    let byteIndex = 0;
+    for (let col = count - 1; col > 0; col -= 2) {
+      if (col === 6) col -= 1; // the timing column.
+      for (;;) {
+        for (let c = 0; c < 2; c += 1) {
+          if (modules[row][col - c] === null) {
+            let dark = byteIndex < data.length && ((data[byteIndex] >>> bitIndex) & 1) === 1;
+            if (mask(row, col - c)) dark = !dark;
+            modules[row][col - c] = dark;
+            bitIndex -= 1;
+            if (bitIndex === -1) {
+              byteIndex += 1;
+              bitIndex = 7;
+            }
+          }
+        }
+        row += inc;
+        if (row < 0 || count <= row) {
+          row -= inc;
+          inc = -inc;
+          break;
+        }
+      }
+    }
+    return modules;
+  };
+
+  /** The mask penalty score, all four levels (QRUtil.getLostPoint), over a built grid. */
+  const qrLostPoint = (modules) => {
+    const count = modules.length;
+    const isDark = (row, col) => modules[row][col];
+    let lost = 0;
+    for (let row = 0; row < count; row += 1)
+      for (let col = 0; col < count; col += 1) {
+        let same = 0;
+        const dark = isDark(row, col);
+        for (let r = -1; r <= 1; r += 1) {
+          if (row + r < 0 || count <= row + r) continue;
+          for (let c = -1; c <= 1; c += 1) {
+            if (col + c < 0 || count <= col + c) continue;
+            if (r === 0 && c === 0) continue;
+            if (dark === isDark(row + r, col + c)) same += 1;
+          }
+        }
+        if (same > 5) lost += 3 + same - 5;
+      }
+    for (let row = 0; row < count - 1; row += 1)
+      for (let col = 0; col < count - 1; col += 1) {
+        let n = 0;
+        if (isDark(row, col)) n += 1;
+        if (isDark(row + 1, col)) n += 1;
+        if (isDark(row, col + 1)) n += 1;
+        if (isDark(row + 1, col + 1)) n += 1;
+        if (n === 0 || n === 4) lost += 3;
+      }
+    for (let row = 0; row < count; row += 1)
+      for (let col = 0; col < count - 6; col += 1)
+        if (
+          isDark(row, col) &&
+          !isDark(row, col + 1) &&
+          isDark(row, col + 2) &&
+          isDark(row, col + 3) &&
+          isDark(row, col + 4) &&
+          !isDark(row, col + 5) &&
+          isDark(row, col + 6)
+        )
+          lost += 40;
+    for (let col = 0; col < count; col += 1)
+      for (let row = 0; row < count - 6; row += 1)
+        if (
+          isDark(row, col) &&
+          !isDark(row + 1, col) &&
+          isDark(row + 2, col) &&
+          isDark(row + 3, col) &&
+          isDark(row + 4, col) &&
+          !isDark(row + 5, col) &&
+          isDark(row + 6, col)
+        )
+          lost += 40;
+    let darkCount = 0;
+    for (let col = 0; col < count; col += 1)
+      for (let row = 0; row < count; row += 1) if (isDark(row, col)) darkCount += 1;
+    lost += (Math.abs((100 * darkCount) / count / count - 50) / 5) * 10;
+    return lost;
+  };
+
+  /** The smallest version whose M-level capacity fits the payload — the library's make() pick. */
+  const qrAutoVersion = (byteLength) => {
+    for (let typeNumber = 1; typeNumber < 40; typeNumber += 1) {
+      const bits = 4 + (typeNumber < 10 ? 8 : 16) + byteLength * 8;
+      let total = 0;
+      for (const block of qrRsBlocks(typeNumber)) total += block.dataCount;
+      if (bits <= total * 8) return typeNumber;
+    }
+    return 40; // nothing fits: version 40, where qrCreateData throws the overflow.
+  };
+
+  /** The lowest-penalty mask, first wins ties — the library's getBestMaskPattern. */
+  const qrBestMask = (typeNumber, data) => {
+    let minLost = 0;
+    let pattern = 0;
+    for (let i = 0; i < 8; i += 1) {
+      const lost = qrLostPoint(qrBuildMatrix(typeNumber, data, i, true));
+      if (i === 0 || minLost > lost) {
+        minLost = lost;
+        pattern = i;
+      }
+    }
+    return pattern;
+  };
+
+  /**
+   * Encodes one string as a byte-mode / EC-M QR code — the panel-side twin of the sidecar's
+   * pairingQr.
+   *
+   * Args: text — the payload (a remote pairing URL in practice).
+   * Returns: the boolean module grid, best mask applied.
+   */
+  const qrEncode = (text) => {
+    const typeNumber = qrAutoVersion(text.length);
+    const data = qrCreateData(typeNumber, text);
+    return qrBuildMatrix(typeNumber, data, qrBestMask(typeNumber, data), false);
+  };
+
+  /**
+   * Renders a remote pairing URL as the SVG the sidecar's pairingQr emits — same cell size,
+   * margin, path segments and baked-in colors, so the panel's second QR is visually identical
+   * to the LAN one. The hex fills are image content (a data-URI <img> cannot see page tokens),
+   * mirroring the sidecar's output rather than styling the panel.
+   *
+   * Args: url — the remoteUrl string from the pairing payload.
+   * Returns: the SVG markup, or null when the payload cannot be encoded (the status text line
+   * still carries the URL — the card never breaks over a QR).
+   */
+  const remoteQrSvg = (url) => {
+    try {
+      const modules = qrEncode(url);
+      const count = modules.length;
+      const cell = 4;
+      const margin = 4;
+      const size = (count + margin * 2) * cell;
+      let d = '';
+      for (let r = 0; r < count; r += 1)
+        for (let c = 0; c < count; c += 1)
+          if (modules[r][c])
+            d += `M${(c + margin) * cell} ${(r + margin) * cell}h${cell}v${cell}h-${cell}z`;
+      return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges"><rect width="${size}" height="${size}" fill="#ffffff"/><path d="${d}" fill="#111111"/></svg>`;
+    } catch {
+      return null;
+    }
+  };
+
+  /**
+   * The "Remote access" block under the LAN QR (contract C3): the tunnel toggle, the lifecycle
+   * status line, the remote pairing QR when the payload carries one, and the standing relay
+   * warning. Every fact is read from the lan fold at build time — the card is rebuilt per tick,
+   * so nothing here is remembered locally.
+   */
+  const remoteBlock = () => {
+    const remote = lan?.remote ?? null;
+    const state = remote?.state ?? 'off';
+    const on = state === 'downloading' || state === 'starting' || state === 'ready';
+    const remoteUrl =
+      typeof lan?.remoteUrl === 'string' && lan.remoteUrl !== '' ? lan.remoteUrl : null;
+    const qrSvg = remoteUrl ? remoteQrSvg(remoteUrl) : null;
+    let status = null;
+    if (state === 'downloading')
+      status = el('p', { class: 'hz-note', text: 'Downloading cloudflared… (first time only)' });
+    else if (state === 'starting') status = el('p', { class: 'hz-note', text: 'Starting tunnel…' });
+    else if (state === 'ready')
+      status = remote?.url
+        ? el(
+            'p',
+            { class: 'hz-note' },
+            el('span', { text: 'On any network: ' }),
+            el('code', { class: 'hz-token', text: remote.url }),
+          )
+        : el('p', { class: 'hz-note', text: 'Remote access is on.' });
+    else if (state === 'error')
+      status = el(
+        'div',
+        { class: 'hz-frame-error' },
+        el('p', {
+          class: 'hz-note hz-note-error',
+          text: `Failed: ${remote.detail ?? 'the tunnel did not come up.'}`,
+        }),
+        el('button', {
+          type: 'button',
+          class: 'px btn ghost mini',
+          text: 'Retry',
+          onclick: () => send({ type: 'lan_control', action: 'remote-start' }),
+        }),
+      );
+    return el(
+      'div',
+      { class: 'hz-remote' },
+      el(
+        'div',
+        { class: 'hz-remote-head' },
+        el('h4', { class: 'hz-remote-title', text: 'Remote access — connect from any network' }),
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'px btn ghost mini',
+            onclick: () =>
+              send({ type: 'lan_control', action: on ? 'remote-stop' : 'remote-start' }),
+          },
+          on ? 'Stop remote access' : 'Start remote access',
+        ),
+      ),
+      status,
+      qrSvg
+        ? el(
+            'div',
+            { class: 'hz-qr-row' },
+            el('img', {
+              class: 'hz-qr',
+              alt: 'QR code of the remote pairing URL — scan it with the phone camera from any network',
+              src: `data:image/svg+xml;utf8,${encodeURIComponent(qrSvg)}`,
+            }),
+            el('span', { class: 'hz-note-sub', text: 'Remote (any network)' }),
+          )
+        : null,
+      el('p', {
+        class: 'hz-note hz-note-sub hz-remote-warn',
+        text: "Goes through Cloudflare's public relay — anyone with your pairing token could connect. Leave it off unless you need it away from home.",
+      }),
+    );
+  };
+
+  /** The "Phone connection" card: toggle, token, pairing QR, reset and the remote block. */
   const lanCard = () => {
     const running = !!lan?.running;
     const copy = (text) => async () => {
@@ -3572,6 +4168,7 @@ window.AgentsConsole = (() => {
             }),
           )
         : null,
+      remoteBlock(),
       running
         ? el(
             'button',

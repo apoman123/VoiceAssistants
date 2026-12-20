@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import qrcode from 'qrcode-generator';
 
 const code = fs.readFileSync(new URL('../../../panel/agents-console.js', import.meta.url), 'utf8');
 
@@ -526,6 +527,238 @@ const PROVIDERS_ANSWER = {
     s.sent.some((m) => m.view === 'providers'),
     'refresh re-asked for detection',
   );
+}
+
+// --- the remote-access block: states, toggle actions, Retry, second QR, warning, rebuilds -------
+{
+  const WARN =
+    "Goes through Cloudflare's public relay — anyone with your pairing token could connect. Leave it off unless you need it away from home.";
+  const s = setup();
+  // The fake pane lacks the query API the real DOM has; give it (and every node the module
+  // builds) just enough of it for captureOpenCards/restoreOpenCards to actually run.
+  const matches = (n, sel) => {
+    const [tag, ...classes] = sel.split('.');
+    if (n.tagName !== tag.toUpperCase()) return false;
+    return classes.every((c) => n.className.split(' ').includes(c));
+  };
+  const withQuery = (n) => {
+    n.querySelectorAll = (sel) => n.walk().filter((x) => matches(x, sel));
+    n.querySelector = (sel) => n.querySelectorAll(sel)[0] ?? null;
+    return n;
+  };
+  const origCreate = s.sandbox.document.createElement;
+  s.sandbox.document.createElement = (tag) => withQuery(origCreate(tag));
+  withQuery(s.pane);
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  const card = () =>
+    s.pane.walk().find((n) => n.tagName === 'SECTION' && /Phone connection/.test(n.textContent));
+  const block = () =>
+    card()
+      .walk()
+      .find((n) => n.className === 'hz-remote');
+  const btn = (label) =>
+    block()
+      .walk()
+      .find((n) => n.tagName === 'BUTTON' && n.textContent === label);
+  const hasText = (t) =>
+    block()
+      .walk()
+      .some((n) => n.textContent === t);
+  const lan = (m) =>
+    s.console2.onMessage({ kind: 'lan', action: 'status', running: true, port: 8742, ...m });
+
+  // With no lan answer yet the block still sits under the QR rows: toggle, title, warning.
+  assert.ok(block(), 'the phone card carries the remote block');
+  assert.ok(hasText('Remote access — connect from any network'), 'the block is titled');
+  assert.ok(hasText(WARN), 'the warning line is always visible');
+  assert.ok(btn('Start remote access'), 'off offers to start');
+  let before = s.sent.length;
+  btn('Start remote access').listeners.click();
+  assert.equal(s.sent.length, before + 1, 'the toggle sends exactly one message');
+  assert.deepEqual(JSON.parse(JSON.stringify(s.sent.at(-1))), {
+    type: 'lan_control',
+    action: 'remote-start',
+  });
+
+  // downloading / starting: the lifecycle lines, and the toggle now offers to stop.
+  lan({ remote: { state: 'downloading', url: null, detail: null } });
+  assert.ok(
+    hasText('Downloading cloudflared… (first time only)'),
+    'downloading shows the fetch note',
+  );
+  assert.ok(btn('Stop remote access'), 'in-flight offers to stop');
+  before = s.sent.length;
+  btn('Stop remote access').listeners.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(s.sent.at(-1))), {
+    type: 'lan_control',
+    action: 'remote-stop',
+  });
+  lan({ remote: { state: 'starting', url: null, detail: null } });
+  assert.ok(hasText('Starting tunnel…'), 'starting shows the tunnel note');
+
+  // ready: the tunnel URL rides as selectable text; the toggle offers to stop.
+  const url = 'https://fixture-rational-tender.trycloudflare.com';
+  lan({ remote: { state: 'ready', url, detail: null } });
+  assert.ok(
+    block()
+      .walk()
+      .some((n) => n.tagName === 'CODE' && n.textContent === url),
+    'ready shows the tunnel URL',
+  );
+  assert.ok(btn('Stop remote access'), 'ready offers to stop');
+
+  // error: the detail surfaces with a Retry that re-dispatches remote-start.
+  lan({ remote: { state: 'error', url: null, detail: 'the proxy refused the connection' } });
+  assert.ok(hasText('Failed: the proxy refused the connection'), 'error surfaces the detail');
+  const retry = block()
+    .walk()
+    .find((n) => n.tagName === 'BUTTON' && n.textContent === 'Retry');
+  assert.ok(retry, 'error offers Retry');
+  before = s.sent.length;
+  retry.listeners.click();
+  assert.equal(s.sent.length, before + 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(s.sent.at(-1))), {
+    type: 'lan_control',
+    action: 'remote-start',
+  });
+
+  // No remoteUrl in the payload: no second QR — and the warning survives every state.
+  assert.ok(
+    !block()
+      .walk()
+      .some((n) => n.tagName === 'IMG'),
+    'no second QR without a remoteUrl',
+  );
+  assert.ok(hasText(WARN), 'the warning is visible in the error state too');
+
+  // The pairing payload's remoteUrl renders the second QR through the existing img path.
+  const remoteUrl = `${url}/m/#token=***`;
+  s.console2.onMessage({
+    kind: 'lan',
+    action: 'remote-start',
+    ok: true,
+    running: true,
+    port: 8742,
+    remote: { state: 'ready', url, detail: null },
+    remoteUrl,
+  });
+  const img = block()
+    .walk()
+    .find((n) => n.tagName === 'IMG');
+  assert.ok(img, 'the pairing payload remoteUrl renders the second QR');
+  assert.equal(img.className, 'hz-qr', 'the second QR rides the existing hz-qr path');
+  assert.ok(
+    img.attributes.src.startsWith('data:image/svg+xml;utf8,'),
+    'the QR is a data-URI img like the LAN one',
+  );
+  assert.ok(hasText('Remote (any network)'), 'the second QR is labelled');
+
+  // The card is rebuilt per tick: an open details card must survive, and the block must
+  // redraw from the fold — not from memory.
+  const logs = () =>
+    s.pane.walk().find((n) => n.tagName === 'DETAILS' && n.children[0]?.textContent === 'Logs');
+  logs().open = true;
+  s.console2.onMessage({
+    kind: 'lan',
+    action: 'status',
+    running: true,
+    port: 8743,
+    remote: { state: 'ready', url, detail: null },
+  });
+  assert.equal(logs().open, true, 'the open Logs card is restored across the rebuild');
+  assert.ok(
+    block()
+      .walk()
+      .some((n) => n.tagName === 'IMG'),
+    'the second QR survives the rebuild',
+  );
+  // A state change through the fold redraws the block: the stop result replaces the lan state.
+  s.console2.onMessage({
+    kind: 'lan',
+    action: 'remote-stop',
+    ok: true,
+    running: true,
+    port: 8743,
+    remote: { state: 'off', url: null, detail: null },
+    remoteUrl: null,
+  });
+  assert.ok(btn('Start remote access'), 'the block redraws from the new fold, not memory');
+  assert.ok(
+    !block()
+      .walk()
+      .some((n) => n.tagName === 'IMG'),
+    'the QR drops with the stopped tunnel',
+  );
+  assert.ok(hasText(WARN), 'the warning is standing, not stateful');
+}
+
+// --- the panel's remote QR encoder is qrcode-generator's byte-mode/M output, byte for byte ------
+{
+  /** The sidecar's pairingQr recipe, verbatim — the oracle for the panel's port. */
+  const expectedQrSvg = (url) => {
+    const qr = qrcode(0, 'M');
+    qr.addData(url);
+    qr.make();
+    const count = qr.getModuleCount(),
+      cell = 4,
+      margin = 4,
+      size = (count + margin * 2) * cell;
+    let d = '';
+    for (let r = 0; r < count; r++) {
+      for (let c = 0; c < count; c++) {
+        if (qr.isDark(r, c))
+          d += `M${(c + margin) * cell} ${(r + margin) * cell}h${cell}v${cell}h-${cell}z`;
+      }
+    }
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges"><rect width="${size}" height="${size}" fill="#ffffff"/><path d="${d}" fill="#111111"/></svg>`;
+  };
+  const s = setup();
+  s.console2.page();
+  s.console2.onMessage(PROVIDERS_ANSWER);
+  const remoteQr = () => {
+    const card = s.pane
+      .walk()
+      .find((n) => n.tagName === 'SECTION' && /Phone connection/.test(n.textContent));
+    return card
+      .walk()
+      .find((n) => n.className === 'hz-remote')
+      .walk()
+      .find((n) => n.tagName === 'IMG');
+  };
+  // Fixtures span version boundaries (v1, the multi-block M rows, the 16-bit count at v10+,
+  // deep versions) and pin the library's Latin-1 byte conversion with a non-ASCII char.
+  const fixtures = [
+    'https://a.io/x',
+    'https://fixture-abc.trycloudflare.com/m/#token=***',
+    'https://fixture-rational-tender.trycloudflare.com/m/#token=***',
+    `https://fixture-rational-tender.trycloudflare.com/m/#token=${'x'.repeat(160)}`,
+    `https://fixture-rational-tender.trycloudflare.com/m/#token=${'x'.repeat(560)}`,
+    'https://fixture-café-rational-tender.trycloudflare.com/m/#token=***',
+  ];
+  for (const url of fixtures) {
+    s.console2.onMessage({
+      kind: 'lan',
+      action: 'remote-start',
+      ok: true,
+      running: true,
+      port: 8742,
+      remote: {
+        state: 'ready',
+        url: 'https://fixture-rational-tender.trycloudflare.com',
+        detail: null,
+      },
+      remoteUrl: url,
+    });
+    const img = remoteQr();
+    assert.ok(img, `a QR renders for the ${url.length}-char fixture`);
+    const svg = decodeURIComponent(img.attributes.src.slice('data:image/svg+xml;utf8,'.length));
+    assert.equal(
+      svg,
+      expectedQrSvg(url),
+      `the panel port matches qrcode-generator at ${url.length} chars`,
+    );
+  }
 }
 
 // --- streaming chat: deltas grow a live bubble, the final answer commits and opens the session ---

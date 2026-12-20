@@ -690,6 +690,35 @@
   flex-wrap: wrap;
 }
 
+/* The remote-access block under the LAN QR (contract C3): a hairline-delimited sub-section of
+   the Phone card. Its head wraps like .hz-lan-head (the details column runs as narrow as 16rem),
+   its buttons keep a 44px tap floor, and the warning rides the note scale in the warning tier —
+   color always paired with the full sentence, never color-only. */
+:is(#pane-sessions, #pane-chat) .hz-remote {
+  display: grid;
+  gap: var(--hz-space-sm);
+  border-top: 1px solid color-mix(in srgb, var(--hz-stroke-nous) 60%, transparent);
+  padding-top: var(--hz-space-sm);
+}
+:is(#pane-sessions, #pane-chat) .hz-remote-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hz-space-sm);
+  flex-wrap: wrap;
+}
+:is(#pane-sessions, #pane-chat) .hz-remote-title {
+  margin: 0;
+  font: var(--hz-font-label);
+  letter-spacing: var(--hz-track-label);
+}
+:is(#pane-sessions, #pane-chat) .hz-remote .px.btn {
+  min-height: 44px;
+}
+:is(#pane-sessions, #pane-chat) .hz-remote-warn {
+  color: var(--hz-yellow);
+}
+
 /* A soft warning line (profiles the CLI could not read while merging). Warning color is always
    paired with the label text — never color-only. */
 :is(#pane-sessions, #pane-chat) .hz-warn {
