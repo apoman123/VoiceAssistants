@@ -185,8 +185,13 @@ window.AgentsConsole = (() => {
   let pruneUI = null; // {open, days, preview, previewLoading, previewError, runLoading, runError}
 
   // ----- REST row mapping (the gateway composites' shapes → the shapes this file renders) ----
-  /** Token count in the sidebar's compact words (the panel.js tokens() formatter, localized). */
-  const tokens = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+  /** Token count in the sidebar's compact words (the panel.js tokens() formatter, localized):
+   *  millions get an M tier, so a heavy session reads "499.4M", never "499414.2k". */
+  const tokens = (n) => {
+    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+    if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+    return String(n);
+  };
 
   /** An epoch-seconds timestamp (REST rows' last_active) as the CLI's relative words. */
   const relTime = (epochSeconds) => {

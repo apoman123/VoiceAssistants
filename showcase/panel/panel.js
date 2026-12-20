@@ -497,8 +497,12 @@
     return new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
   };
   const REDUCED = matchMedia('(prefers-reduced-motion: reduce)');
-  /** A number as '1.2k' from a thousand up. */
-  const tokens = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+  /** A number as '1.2k' from a thousand up, '1.2M' from a million up. */
+  const tokens = (n) => {
+    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+    if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+    return String(n);
+  };
   // Why pick each voice model: a line under the choice, and more in its tooltip with the cost.
   const WHY = {
     'drama-3': 'More emotion. Slower, and costs more.',

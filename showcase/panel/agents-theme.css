@@ -811,6 +811,11 @@
   border-top: 1px solid color-mix(in srgb, var(--hz-stroke-nous) 60%, transparent);
   padding-top: var(--hz-space-sm);
 }
+/* A bare grid-child button (the prune toggle) would otherwise stretch across the column with its
+   label centered; the store's controls keep the compact left-aligned shape of their rows. */
+:is(#pane-sessions, #pane-chat) .hz-store > button {
+  justify-self: start;
+}
 :is(#pane-sessions, #pane-chat) .hz-store-head {
   margin: 0;
   font: var(--hz-font-label-sm);
