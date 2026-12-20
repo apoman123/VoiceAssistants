@@ -13,7 +13,7 @@
 # and createUpdaterArtifacts on, each build also uploads a signed update bundle and the manifest job writes latest.json;
 # without them there's no latest.json.
 #
-# Asset names are stable (no version in them) so https://github.com/EricTechPro/jarvis/releases/latest/download/<name>
+# Asset names are stable (no version in them) so https://github.com/apoman123/VoiceAssistants/releases/latest/download/<name>
 # always points at the newest published release. get.sh and get.ps1 download these names:
 #   VoiceAssistants-macos-arm64.dmg  VoiceAssistants-macos-x64.dmg  VoiceAssistants-windows-x64-setup.exe
 #   VoiceAssistants-linux-x64.AppImage  VoiceAssistants-linux-x64.deb  VoiceAssistants-linux-x64.rpm
