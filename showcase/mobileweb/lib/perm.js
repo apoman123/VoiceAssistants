@@ -55,3 +55,55 @@ export function normalizeMode(mode) {
 export function execNeedsApproval(mode) {
   return normalizeMode(mode) === 'supervised';
 }
+
+/**
+ * The camera failure codes lib/qscan.js reports through onError (as Error.code): the QR
+ * pairing scan is the app's only camera user, and every failure it can hit has an
+ * actionable message next to its code there.
+ */
+export const CAMERA_ERROR_CODES = ['denied', 'no-camera', 'busy', 'unavailable'];
+
+/**
+ * Maps a camera-access failure to one of CAMERA_ERROR_CODES: the DOMException name
+ * getUserMedia rejects with decides — NotAllowedError/SecurityError mean the permission was
+ * denied, the NotFound family and OverconstrainedError mean there is no (matching) camera,
+ * NotReadableError and TrackStartError mean the camera is busy with another app. Anything
+ * else (no name, an unknown name, a non-error) reports unavailable. Pure; never throws.
+ *
+ * Args:
+ *   err: whatever getUserMedia rejected with (DOMException, Error, or anything else).
+ *
+ * Returns: one of CAMERA_ERROR_CODES.
+ */
+export function classifyCameraError(err) {
+  const name = typeof err?.name === 'string' ? err.name : '';
+  switch (name) {
+    case 'NotAllowedError':
+    case 'SecurityError':
+      return 'denied';
+    case 'NotFoundError':
+    case 'DevicesNotFoundError':
+    case 'OverconstrainedError':
+    case 'ConstraintNotSatisfiedError':
+      return 'no-camera';
+    case 'NotReadableError':
+    case 'TrackStartError':
+      return 'busy';
+    default:
+      return 'unavailable';
+  }
+}
+
+/**
+ * Whether this window can attempt camera access at all (getUserMedia present). Modern
+ * browsers and the Tauri webviews have it; an insecure-context LAN page or an old webview
+ * may not — the scanner then reports 'unavailable' instead of failing obscurely.
+ *
+ * Args:
+ *   win: the global object to probe (window in the app, a fake in tests).
+ *
+ * Returns: true when navigator.mediaDevices.getUserMedia is a function.
+ */
+export function hasCameraApi(win) {
+  return typeof win?.navigator?.mediaDevices?.getUserMedia === 'function';
+}

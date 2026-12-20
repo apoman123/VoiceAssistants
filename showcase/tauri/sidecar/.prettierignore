@@ -4,3 +4,5 @@ dist/
 coverage/
 beats/
 package-lock.json
+# Vendored upstream dist, kept byte-identical (provenance: ../../mobileweb/lib/vendor/README.md)
+jsQR.js
