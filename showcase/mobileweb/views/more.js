@@ -1,27 +1,38 @@
-// The More hub: the views that do not fit in the bottom tab bar (Cron and Status live here too).
-// Each row is a hash link to its view; the router renders the target view when it is tapped.
+// The More hub: the mobile-only routes — the drawer's "This phone" group
+// (index.html). The desktop-parity pages (Memory, Model, Abilities, Settings,
+// What's new…) live in the nav drawer and Home's quick links now; this hub keeps
+// the four phone-only destinations one tap away.
+//
+// CONTRACT (stable while the shell nav is rebuilt around it — F1 owns app.js and
+// the drawer): render(param) → node; every row is an <a class="row" href="#/<view>">
+// hash link the router renders when it is tapped. The hub has no sub-routes, so
+// `param` is accepted and unused.
 import { el, group } from '../lib/ui.js';
 
-const ITEMS = [
+/** The phone-only destinations, in the drawer's "This phone" order. */
+export const HUB_ITEMS = [
+  { view: 'profiles', glyph: '👥', label: 'Profiles', desc: 'Profiles created on the desktop' },
   { view: 'cron', glyph: '⏱', label: 'Cron', desc: 'Scheduled jobs and next runs' },
+  { view: 'connect', glyph: '🔗', label: 'Connect', desc: 'Pair this phone with the desktop' },
   { view: 'status', glyph: '⚡', label: 'Status', desc: 'Desktop server and Hermes health' },
-  { view: 'memory', glyph: '🧠', label: 'Memory', desc: 'Facts and commitments' },
-  { view: 'model', glyph: '🎛️', label: 'Model', desc: 'Backend, profile and model' },
-  { view: 'abilities', glyph: '🔌', label: 'Abilities', desc: 'MCP servers and connectors' },
-  { view: 'settings', glyph: '⚙️', label: 'Settings', desc: 'General preferences' },
-  { view: 'whatsnew', glyph: '✨', label: "What's new", desc: 'Recent changes' },
 ];
 
 /**
- * Render the hub: one linked row per desktop-parity view.
- * @returns {Promise<HTMLElement>} the linked list of views
+ * Render the hub: one linked row per mobile-only route.
+ * @param {string|undefined} param the router's param (unused: no sub-routes here)
+ * @returns {Promise<HTMLElement>} the linked list of routes
  */
-export async function render() {
+export async function render(param) {
   return el(
     'div',
     {},
+    el(
+      'div',
+      { class: 'view-heading' },
+      el('span', { class: 'view-heading-left' }, el('h2', { text: 'This phone' })),
+    ),
     group(
-      ...ITEMS.map((it) =>
+      ...HUB_ITEMS.map((it) =>
         el(
           'a',
           { class: 'row', href: `#/${it.view}` },

@@ -59,7 +59,7 @@ function createUI() {
 }
 
 /** Row identity: the name (skills/MCP rows carry no cron-style ids). */
-function rowKeyOf(row) {
+export function rowKeyOf(row) {
   return String(row?.id ?? row?.name ?? '');
 }
 
@@ -68,7 +68,7 @@ function rowKeyOf(row) {
  * ('enabled'/'disabled'), never booleans — derive `enabled` from the word and take
  * `locked` from this page's memory of lock writes (the read cannot report it).
  */
-function normalizeSkillRow(s, locks) {
+export function normalizeSkillRow(s, locks) {
   const row = s != null && typeof s === 'object' ? { ...s } : { name: '(unnamed)' };
   const status = String(row.status ?? '').toLowerCase();
   if (typeof row.enabled !== 'boolean') {
@@ -80,7 +80,7 @@ function normalizeSkillRow(s, locks) {
 }
 
 /** Normalize a CLI MCP row: '✓ enabled' reads on; a disabled/✗ status reads off. */
-function normalizeMcpRow(m) {
+export function normalizeMcpRow(m) {
   const row = m != null && typeof m === 'object' ? { ...m } : { name: '(unnamed)' };
   if (typeof row.enabled !== 'boolean') {
     const status = String(row.status ?? '').toLowerCase();
@@ -88,6 +88,51 @@ function normalizeMcpRow(m) {
   }
   return row;
 }
+
+/**
+ * The MCP row's tools word (V6 desktop alignment). The desktop's roster carries a tools
+ * ARRAY (panel.js mcpSection: `${tools.length} tools`, 'all tools' when empty); the LAN
+ * route carries the CLI table's cell — a count, 'all' or 'read-only' — so each shape
+ * gets its desktop word.
+ */
+export function mcpToolsWord(tools) {
+  if (tools == null || tools === '') return null;
+  if (Array.isArray(tools)) return tools.length > 0 ? `${tools.length} tools` : 'all tools';
+  const text = String(tools);
+  if (text === 'all') return 'all tools';
+  if (/^\d+$/.test(text)) return `${text} tools`;
+  return text; // 'read-only' and any other cell pass through as-is
+}
+
+/**
+ * The Connections tab's connector summary, in the desktop's wording (panel.js:
+ * 'Apps — X connected of Y'). The phone keeps listing every connector with its state —
+ * a superset of the desktop's connected-only list, kept from the parity batch.
+ */
+export function connectorsSummary(connectors) {
+  const connected = connectors.filter((c) => c?.connected).length;
+  return `Apps — ${connected} connected of ${connectors.length}`;
+}
+
+/**
+ * The Routines section's summary line, in the desktop's wording (panel.js
+ * hermesRoutinesGroup: 'N jobs · M active', counting the 'active'/'running' states
+ * exactly as it does).
+ */
+export function routinesSummary(jobs) {
+  const active = jobs.filter((j) => j?.state === 'active' || j?.state === 'running').length;
+  return `${jobs.length} job${jobs.length === 1 ? '' : 's'} · ${active} active`;
+}
+
+/**
+ * Touch adaptation (V6): the ≥44px target token applied inline to the row action
+ * buttons. .ability-btn's base floor is 32px and styles.css belongs to the theme
+ * owner (THEME.md rule 6: report, don't improvise), while the app's views already set
+ * min-height inline on controls and THEME.md rule 1 allows layout inline styles. The
+ * .switch-toggle track stays at its documented 44×26 (THEME.md §3) — reported.
+ */
+const TOUCH_BUTTON_STYLE =
+  'min-height: var(--touch-target); display: inline-flex; align-items: center; justify-content: center';
 
 /** A section heading with an optional count pill, matching the app's list views. */
 function sectionTitle(text, count) {
@@ -195,11 +240,14 @@ function buildPage() {
           'No MCP servers',
           'MCP servers configured for this profile in Hermes will appear here.',
         ),
-    el('p', { class: 'view-note', text: `Connectors — ${connectors.length}` }),
+    el('p', { class: 'view-note', text: connectorsSummary(connectors) }),
     connectors.length
       ? group(...connectors.map(connectorRowEl))
       : emptyBlock('No connectors', 'Hosted app connectors linked in Hermes will appear here.'),
     sectionTitle('Routines', jobs.length),
+    jobs.length
+      ? el('p', { class: 'view-note', role: 'status', text: routinesSummary(jobs) })
+      : null,
     jobs.length
       ? group(...jobs.map(jobRowEl))
       : emptyBlock(
@@ -247,6 +295,7 @@ function skillRowEl(row) {
         el('button', {
           class: 'ability-btn',
           type: 'button',
+          style: TOUCH_BUTTON_STYLE,
           text: locked ? 'Unlock' : 'Lock',
           title: SKILL_LOCK_HINT,
           disabled: flight != null || undefined,
@@ -355,9 +404,7 @@ function mcpRowEl(row) {
         el('span', { class: 'row-title', text: row.name ?? '(unnamed)' }),
         el('span', {
           class: 'row-meta',
-          text: [row.transport, row.tools ? `${row.tools} tools` : null]
-            .filter(Boolean)
-            .join(' · '),
+          text: [row.transport, mcpToolsWord(row.tools)].filter(Boolean).join(' · '),
         }),
       ),
       el(
@@ -376,6 +423,7 @@ function mcpRowEl(row) {
         el('button', {
           class: 'ability-btn',
           type: 'button',
+          style: TOUCH_BUTTON_STYLE,
           text: probe != null && probe.phase === 'testing' ? 'Testing…' : 'Test',
           disabled: flight != null || (probe != null && probe.phase === 'testing') || undefined,
           onclick: () => void testMcp(key),
@@ -383,6 +431,7 @@ function mcpRowEl(row) {
         el('button', {
           class: 'ability-btn ability-btn-danger',
           type: 'button',
+          style: TOUCH_BUTTON_STYLE,
           text: 'Remove',
           disabled: flight != null || ui.removing != null || undefined,
           onclick: () => askMcpRemove(key),
@@ -463,6 +512,7 @@ function mcpConfirmEl(name) {
       el('button', {
         class: 'ability-btn ability-btn-danger',
         type: 'button',
+        style: TOUCH_BUTTON_STYLE,
         text: ui.removing === name ? 'Removing…' : 'Remove',
         disabled: ui.removing != null || undefined,
         onclick: () => void confirmMcpRemove(),
@@ -470,6 +520,7 @@ function mcpConfirmEl(name) {
       el('button', {
         class: 'ability-btn',
         type: 'button',
+        style: TOUCH_BUTTON_STYLE,
         text: 'Cancel',
         disabled: ui.removing != null || undefined,
         onclick: () => {
@@ -521,6 +572,7 @@ function abilityErrorLine(key, err) {
     el('button', {
       class: 'ability-btn',
       type: 'button',
+      style: TOUCH_BUTTON_STYLE,
       text: 'Dismiss',
       onclick: () => dismissAbilityError(key),
     }),
