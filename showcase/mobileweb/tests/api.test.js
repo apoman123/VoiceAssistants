@@ -524,6 +524,22 @@ test('validateConnection rejects a non-object reply with bad_shape', async () =>
   );
 });
 
+test('validateConnection gives up on a desktop that never answers, with actionable copy', async () => {
+  const never = () => new Promise(() => {}); // a black-holed SYN (virtual-adapter IP, other subnet)
+  const t0 = Date.now();
+  await assert.rejects(
+    () =>
+      validateConnection({
+        url: 'http://172.18.64.1:8742',
+        token: '',
+        fetchImpl: never,
+        timeoutMs: 40,
+      }),
+    (err) => err.code === 'timeout' && /same network/.test(err.message),
+  );
+  assert.ok(Date.now() - t0 < 5000, 'the deadline fires, not the fetch');
+});
+
 // ── defaultStorage: shell-aware store selection (native vs browser) ────
 
 test('isTauriShell: detects the native shell by internals bridge, origin or protocol', () => {

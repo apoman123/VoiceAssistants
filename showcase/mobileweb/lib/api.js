@@ -744,7 +744,12 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
  * own code, e.g. unauthorized), or a reply that is not the desktop server (bad_shape). Resolves
  * with the status body on success. `fetchImpl` is injectable for tests.
  */
-export async function validateConnection({ url, token, fetchImpl = null } = {}) {
+export async function validateConnection({
+  url,
+  token,
+  fetchImpl = null,
+  timeoutMs = 10_000,
+} = {}) {
   const clean = String(url ?? '')
     .trim()
     .replace(/\/+$/, '');
@@ -758,11 +763,38 @@ export async function validateConnection({ url, token, fetchImpl = null } = {}) 
     setItem: () => {},
     removeItem: () => {},
   };
-  const body = await createApi({ base: `${clean}/api`, storage: tempStore, fetchImpl }).status();
-  if (body == null || typeof body !== 'object') {
-    const e = new Error('That address did not answer like the Hermes desktop server.');
-    e.code = 'bad_shape';
-    throw e;
+  // An unreachable desktop black-holes the SYN (a virtual-adapter IP, another subnet, a
+  // sleeping machine): without a deadline the Connect view spins on "Connecting…" forever.
+  // The race also covers injected fakes that never settle; the signal lets the real fetch
+  // cancel its socket. Older WKWebViews lack AbortSignal.timeout, so the timer is manual.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timed = (input, opts = {}) =>
+    (fetchImpl ?? ((u, o) => globalThis.fetch(u, o)))(input, {
+      ...opts,
+      signal: controller.signal,
+    });
+  const onTimeout = new Promise((_, reject) => {
+    controller.signal.addEventListener('abort', () => {
+      const e = new Error(
+        `Couldn't reach the desktop at ${clean}. Check that both devices are on the same network, and that Phone connection is on in the desktop's Sessions tab.`,
+      );
+      e.code = 'timeout';
+      reject(e);
+    });
+  });
+  try {
+    const body = await Promise.race([
+      createApi({ base: `${clean}/api`, storage: tempStore, fetchImpl: timed }).status(),
+      onTimeout,
+    ]);
+    if (body == null || typeof body !== 'object') {
+      const e = new Error('That address did not answer like the Hermes desktop server.');
+      e.code = 'bad_shape';
+      throw e;
+    }
+    return body;
+  } finally {
+    clearTimeout(timer);
   }
-  return body;
 }
