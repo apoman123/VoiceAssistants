@@ -285,7 +285,10 @@
 :is(#pane-sessions, #pane-chat) .hz-attach-btn {
   flex: 0 0 auto;
   width: 2.5rem;
-  height: 2.5rem;
+  /* min-height, not a fixed height: the composer row stretches its controls to
+     the textarea's height, and a fixed 40px + floated above that row with a
+     gap under it — min-height lets it stretch like the mic and Send buttons. */
+  min-height: 2.5rem;
   font-size: 1.15rem;
   line-height: 1;
   color: var(--hz-muted);
