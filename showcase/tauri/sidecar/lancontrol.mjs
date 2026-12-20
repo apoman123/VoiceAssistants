@@ -33,14 +33,39 @@ export function saveToken(dataDir, token) {
   fs.renameSync(tmp, file);
 }
 
-/** The first non-internal IPv4 of this machine, for the "open on your phone" URL (null when offline). */
-export function lanAddress() {
-  for (const addrs of Object.values(os.networkInterfaces())) {
+/**
+ * Adapter-name patterns that are never the LAN address a phone should dial: virtual switches
+ * (WSL/Hyper-V "vEthernet", VMware, VirtualBox), tunnels and VPN overlays (utun, TAP,
+ * ZeroTier, Tailscale), container bridges and the loopback pseudo-interface.
+ */
+const VIRTUAL_IF =
+  /^(vEthernet|VMware|VirtualBox|Virtual\s*Host|Hyper-V|Loopback|TAP|ZeroTier|Tailscale|utun|WAN\s*Miniport|docker|br-|virbr|veth|lxc)/i;
+/** Adapter names that identify a physical LAN card (Wi-Fi or wired), Windows, macOS or Linux style. */
+const PHYSICAL_IF =
+  /(Wi-?Fi|Wireless|Ethernet|以太网|區域網路|区域网络|^(eth|wlan|wlp|enp|ens|eno)\d?)/i;
+
+/**
+ * The IPv4 a phone on the same network can actually dial, for the "open on your phone" URL.
+ * A named physical adapter (Wi-Fi/Ethernet) wins at once; otherwise the first plausible
+ * non-virtual, non-link-local address is kept. A machine with only virtual adapters has no
+ * dialable address and yields null — a wrong-but-confident IP strands the phone on
+ * "Connecting…" forever (it happened with Hyper-V/VMware adapters enumerated first).
+ *
+ * Args: ifaces — an os.networkInterfaces()-shaped object; injectable for tests.
+ * Returns: the chosen IPv4 address, or null when nothing is dialable.
+ */
+export function lanAddress(ifaces = os.networkInterfaces()) {
+  let fallback = null;
+  for (const [name, addrs] of Object.entries(ifaces)) {
     for (const a of addrs ?? []) {
-      if (a.family === 'IPv4' && !a.internal) return a.address;
+      if (a.family !== 'IPv4' || a.internal) continue;
+      if (a.address.startsWith('169.254.')) continue; // APIPA: offline, not dialable
+      if (VIRTUAL_IF.test(name)) continue;
+      if (PHYSICAL_IF.test(name)) return a.address;
+      fallback ??= a.address;
     }
   }
-  return null;
+  return fallback;
 }
 
 /**

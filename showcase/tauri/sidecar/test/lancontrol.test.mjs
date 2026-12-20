@@ -7,7 +7,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import qrcode from 'qrcode-generator';
-import { handleLanControl, lanControl, loadToken, saveToken } from '../lancontrol.mjs';
+import { handleLanControl, lanAddress, lanControl, loadToken, saveToken } from '../lancontrol.mjs';
 
 const TOKEN_RE = /^[0-9a-f]{32}$/;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lancontrol-'));
@@ -141,6 +141,58 @@ assert.ok(
   assert.equal(res.msg.running, false);
   assert.equal(control.status().running, false);
 }
+// ---------- lanAddress: the pairing URL must name an adapter a phone can dial ----------
+{
+  // The machine this bug was reported on: virtual switches enumerated before the Wi-Fi card.
+  const vfirst = {
+    'vEthernet (Default Switch)': [{ family: 'IPv4', address: '172.18.64.1', internal: false }],
+    'VMware Network Adapter VMnet8': [{ family: 'IPv4', address: '192.168.42.1', internal: false }],
+    'vEthernet (WSL (Hyper-V firewall))': [{ family: 'IPv6', address: 'fe80::1', internal: false }],
+    'Wi-Fi': [
+      { family: 'IPv6', address: 'fe80::2', internal: false },
+      { family: 'IPv4', address: '192.168.1.229', internal: false },
+    ],
+  };
+  assert.equal(
+    lanAddress(vfirst),
+    '192.168.1.229',
+    'the named physical adapter beats virtual ones first',
+  );
+}
+{
+  const onlyVirtual = {
+    'Loopback Pseudo-Interface': [{ family: 'IPv4', address: '127.0.0.1', internal: true }],
+    'vEthernet (WSL)': [{ family: 'IPv4', address: '172.25.32.1', internal: false }],
+    '本地连接 * 1': [{ family: 'IPv4', address: '169.254.9.9', internal: false }],
+  };
+  assert.equal(lanAddress(onlyVirtual), null, 'virtual + loopback + APIPA only: nothing dialable');
+}
+{
+  const mixed = {
+    'TAP-Windows Adapter': [{ family: 'IPv4', address: '10.0.0.1', internal: false }],
+    'Local Area Connection 2': [{ family: 'IPv4', address: '10.1.1.5', internal: false }],
+    Ethernet: [{ family: 'IPv4', address: '192.168.0.5', internal: false }],
+  };
+  assert.equal(
+    lanAddress(mixed),
+    '192.168.0.5',
+    'a physical hint wins even behind a plausible fallback',
+  );
+}
+{
+  const plain = {
+    'Realtek Gaming GbE': [{ family: 'IPv4', address: '192.168.1.10', internal: false }],
+  };
+  assert.equal(
+    lanAddress(plain),
+    '192.168.1.10',
+    'no physical hint: the first plausible non-virtual address',
+  );
+}
+{
+  assert.equal(lanAddress({}), null, 'no interfaces at all: null, never a guess');
+}
+
 await control.close();
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log('lancontrol tests: passed');
