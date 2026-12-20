@@ -1638,6 +1638,11 @@
   overflow-x: auto;
   scrollbar-width: thin;
   padding: 0 0 var(--hz-space-sm);
+  /* The pane is a flex column: an overflow-x:auto child loses its automatic
+     minimum size, so in a short window the rail was squeezed down to its 6px
+     padding and clipped the provider pill to a sliver. Never shrink it — the
+     pane scrolls instead. */
+  flex-shrink: 0;
 }
 :is(#pane-sessions, #pane-chat) .hz-rail-pill {
   display: inline-flex;
