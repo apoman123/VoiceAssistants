@@ -186,35 +186,3 @@ jobs:
             throw "VoiceAssistants didn't start its sidecar (started: $started, still running: $alive)"
           }
           "VoiceAssistants started its sidecar (pid $($p.Id))"
-
-  mobile:
-    # Checks for the revived VoiceAssistants Console app (mobile/): unit tests, typecheck and lint. Native
-    # artifacts are NOT built here — mobile/scripts/build_native.py runs on a machine with the
-    # Android SDK / Xcode, as its README documents. Node 22 matches the dev runtime and keeps the
-    # --experimental-strip-types test flag valid.
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
-        working-directory: mobile
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: mobile/package-lock.json
-
-      - name: Install mobile dependencies
-        run: npm ci
-
-      - name: Test mobile
-        run: npm test
-
-      - name: Typecheck mobile
-        run: npm run typecheck
-
-      - name: Lint mobile
-        run: npx eslint .

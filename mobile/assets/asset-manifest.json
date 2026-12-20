@@ -1,9 +1,0 @@
-{
-  "assets": [
-    {
-      "path": "icon.png",
-      "sha256": "59ca59106cef243179fdbdcb12f233f54d41c5c9e681f3019762f16d10210657",
-      "source": "Project-authored static/images/assistant-mark.svg, rasterized with Playwright MCP; no external artwork"
-    }
-  ]
-}
