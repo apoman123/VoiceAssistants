@@ -682,6 +682,9 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--hz-space-sm);
+  /* The details column's cells run as narrow as 16rem: the long "Allow phone
+     connection" label wraps under the title instead of spilling past the card. */
+  flex-wrap: wrap;
 }
 
 /* A soft warning line (profiles the CLI could not read while merging). Warning color is always
