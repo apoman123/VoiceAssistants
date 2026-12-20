@@ -272,16 +272,25 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
    * the view keeps a single path. Non-200 answers are plain JSON errors and
    * normalize through the same { code, message, status } contract as request().
    *
-   * @param {object} chatBody  { text, profile?, sessionId?, execMode? } — the one-shot chat body
+   * @param {object} chatBody  { text, profile?, sessionId?, execMode?, attachments? } — the
+   *                           one-shot chat body; `attachments` (S2 parity: [{kind, path?,
+   *                           url?, name?}]) rides only when non-empty, so the wire shape of
+   *                           every existing call is byte-identical
    * @param {object} [opts]    { onFrame?, signal?, deadMs? }; deadMs defaults to
    *                           the frozen 45 s budget — a non-positive or
    *                           non-finite value disables the liveness check
    */
   async function chatStream(
-    { text, profile, sessionId, execMode } = {},
+    { text, profile, sessionId, execMode, attachments = null } = {},
     { onFrame = null, signal = null, deadMs = DEAD_STREAM_MS } = {},
   ) {
-    const bodyPayload = { text, profile, sessionId, execMode };
+    const bodyPayload = {
+      text,
+      profile,
+      sessionId,
+      execMode,
+      ...(attachments != null && attachments.length > 0 ? { attachments } : {}),
+    };
     if (signal != null && signal.aborted === true) throw abortError();
     let res;
     try {
@@ -461,14 +470,21 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
     cron: () => request('/hermes/cron?all=1'),
     cronJob: (id) => request(`/hermes/cron/${encodeURIComponent(String(id))}`),
     /**
-     * One chat round-trip: POST { text, profile?, sessionId?, execMode? } and resolve with
-     * { reply, sessionId } — undefined fields are dropped by JSON.stringify. execMode 'phone'
-     * tells the agent it may hand code to the phone (see lib/phoneexec.js).
+     * One chat round-trip: POST { text, profile?, sessionId?, execMode?, attachments? } and
+     * resolve with { reply, sessionId } — undefined fields are dropped by JSON.stringify.
+     * execMode 'phone' tells the agent it may hand code to the phone (see lib/phoneexec.js);
+     * `attachments` (S2 parity) rides only when non-empty, like chatStream's.
      */
-    chat: ({ text, profile, sessionId, execMode } = {}) =>
+    chat: ({ text, profile, sessionId, execMode, attachments = null } = {}) =>
       request('/hermes/chat', {
         method: 'POST',
-        payload: { text, profile, sessionId, execMode },
+        payload: {
+          text,
+          profile,
+          sessionId,
+          execMode,
+          ...(attachments != null && attachments.length > 0 ? { attachments } : {}),
+        },
       }),
     /**
      * Phone-exec relay: enqueue agent-authored code (with optional conversation context so the
@@ -628,6 +644,95 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
       request(`/hermes/skills/${enc(name)}/locked`, {
         method: 'POST',
         payload: { locked, ...(profile != null && profile !== '' ? { profile } : {}) },
+      }),
+    // ── Wave-2 settings pages (A1): Shortcuts, clone-a-voice, gateway config, memory writes.
+    // Named get<Thing>/save<Thing> per the port brief — the views' adapters are rewired to
+    // these names in one pass. Each helper mirrors exactly one route of the LAN contract.
+    /** The Shortcuts page: the desktop's key bindings ({ os, shortcuts, writeKeys, bind }). */
+    getShortcuts: () => request('/shortcuts'),
+    /**
+     * Rebind shortcuts: { talk?, write?, summon?, snap?, list? } — talk/write are lowercase
+     * 'mod+mod' pair ids ('off' for write), the rest accelerators in wire form. Resolves with
+     * the refreshed body; a refused pick rejects with the desktop's own copy (400).
+     */
+    saveShortcuts: (patch = {}) => request('/shortcuts', { method: 'POST', payload: patch }),
+    /**
+     * Clone a reply voice from uploaded samples: { files: [{ name, data(base64) }], title? } →
+     * { state: 'trained', id } | { state: 'failed', detail }. The computer trains through Fish
+     * Audio (up to ~30 s) before answering; a failed clone RESOLVES with its detail — it is a
+     * result, not an error — and only a malformed request or an unreachable desktop rejects.
+     */
+    cloneVoice: ({ files, title } = {}) =>
+      request('/voice/clone', {
+        method: 'POST',
+        payload: { files, ...(title != null && title !== '' ? { title } : {}) },
+      }),
+    /** The Settings page's gateway group: the curated config fields ({ fields }). */
+    getGatewayConfig: () => request('/gateway/config'),
+    /** Save one gateway config field; the gateway type-checks per field and an uneditable key
+     * rejects with its own copy (400). Resolves with the echoed { key, value }. */
+    saveGatewayConfigField: (key, value) =>
+      request('/gateway/config', { method: 'POST', payload: { key, value } }),
+    // ── Memory writes: the desktop's Forget / Forget everything / Done / Drop rows ──────────
+    /** Forget one learned fact; 404 when the row is stale (refetch the list after). */
+    forgetFact: (id) => request(`/memory/facts/${enc(id)}/forget`, { method: 'POST' }),
+    /** Forget every fact; resolves with how many were removed ({ ok, removed }). */
+    forgetAllFacts: () => request('/memory/forget-all', { method: 'POST' }),
+    /** Mark one commitment done — a repeating series moves on to its next time. */
+    completeCommitment: (id) => request(`/memory/commitments/${enc(id)}/done`, { method: 'POST' }),
+    /** Drop one commitment (ends its series if it repeats). */
+    dropCommitment: (id) => request(`/memory/commitments/${enc(id)}/drop`, { method: 'POST' }),
+    // ── S2 desktop-parity routes: the Usage card, the activity strip, the chat attachments
+    // (they ride chat()/chatStream above) and the Workspace/git card family. Each helper mirrors
+    // exactly one route of the LAN contract; the git writes are safety-gated desktop-side —
+    // a 400 confirm_required rejection is the confirm bar's state, resolved by asking again
+    // with confirm: true (never a bypass).
+    /**
+     * The Sessions page's Usage card: { days, usage: { totals, daily, by_model } } over the
+     * desktop's analytics window (7, 30 or 90 days — default 30). 503 gateway_unavailable
+     * without the gateway; 501-style 'unsupported' never happens here (the route is gateway-
+     * backed, not bridge-backed).
+     */
+    getUsage: (days = 30) => request(`/hermes/usage?days=${encodeURIComponent(String(days))}`),
+    /**
+     * The chat activity/task strip for one open session: { processes, subagents, todo? } —
+     * its background processes, running subagents and todo progress (todo rides only when the
+     * resume reported a list, or null when it could not resume).
+     */
+    getActivity: (sessionId) =>
+      request(`/hermes/activity?sessionId=${encodeURIComponent(String(sessionId ?? ''))}`),
+    /**
+     * The Workspace card's git status: { configured: false } | { configured: true, branch,
+     * upstream, ahead, behind, dirty, files: [{ status, path }], error? } — 501 'unsupported'
+     * until the desktop wires its git workspace through.
+     */
+    getGitStatus: () => request('/git/status'),
+    /** The card's review diff: { configured, diff, truncated, staged } (staged diffs the index). */
+    getGitDiff: (staged = false) => request(`/git/diff${staged ? '?staged=1' : ''}`),
+    /**
+     * Commit the current index: { message } + the permission `mode`; a needs_confirm answer
+     * rejects with 400 confirm_required — re-ask with confirm: true after the inline bar.
+     * Resolves with { ok: true, output }.
+     */
+    gitCommit: ({ message, mode, confirm = false } = {}) =>
+      request('/git/commit', {
+        method: 'POST',
+        payload: { message, mode, ...(confirm === true ? { confirm: true } : {}) },
+      }),
+    /** Push to the configured upstream — every mode confirms first; confirm: true is the re-ask. */
+    gitPush: ({ mode, confirm = false } = {}) =>
+      request('/git/push', {
+        method: 'POST',
+        payload: { mode, ...(confirm === true ? { confirm: true } : {}) },
+      }),
+    /**
+     * Open a pull request with the GitHub CLI: { title, body? } + the mode; same confirm
+     * ladder as push (gh pr create is never automatic).
+     */
+    gitOpenPr: ({ title, body = '', mode, confirm = false } = {}) =>
+      request('/git/pr', {
+        method: 'POST',
+        payload: { title, body, mode, ...(confirm === true ? { confirm: true } : {}) },
       }),
   };
 }
