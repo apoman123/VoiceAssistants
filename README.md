@@ -39,7 +39,10 @@ installed on your machine. Hermes is the only backend: no provider rail, no seco
   sample — Fish Audio does the cloning.
 - **Phone companion over your LAN** — the panel's "Allow phone connection" toggle serves the same
   console at `http://<desktop-ip>:8742/m/` — pair by scanning the QR it shows once, and the token
-  travels as a URL fragment, so it never appears in desktop logs. The dependency-free phone UI
+  travels as a URL fragment, so it never appears in desktop logs. Away from that LAN, the same card
+  has a **Remote access** toggle: it opens a Cloudflare quick tunnel and shows a second QR carrying
+  the public URL, so the phone pairs over mobile data or any Wi-Fi — off by default, and the
+  pairing token still guards every request. The dependency-free phone UI
   (`showcase/mobileweb/`) also ships as a **Tauri 2 mobile app**: an Android APK to sideload and an
   iOS .ipa that **SideStore** re-signs on-device.
 - **Build output directory** — `./build.sh --output-dir DIR` copies the finished artifacts (the

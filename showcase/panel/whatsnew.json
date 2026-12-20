@@ -1,6 +1,22 @@
 {
   "updates": [
     {
+      "version": "0.4.0",
+      "date": "2026-12-20",
+      "items": [
+        {
+          "kind": "new",
+          "title": "Reach the desktop from anywhere",
+          "text": "A Remote access toggle opens a Cloudflare tunnel, so the phone pairs from any network."
+        },
+        {
+          "kind": "fixed",
+          "title": "The QR names a real address",
+          "text": "Virtual adapters (WSL, Hyper-V) used to win the pairing IP; now the physical card does."
+        }
+      ]
+    },
+    {
       "version": "0.2.12",
       "date": "2026-11-27",
       "items": [
