@@ -829,6 +829,153 @@ let hermesGateway = null;
 // when the turn settles, so a stale stamp can never outlive it.
 let chatTurnSid = null;
 
+// ── LAN prompt hub (mobile parity, gap 2) ─────────────────────────────────────────────────────
+// One WS connection exists (this sidecar's) and the LAN server has no socket of its own, so
+// clarify/approval frames ride the phone's chat stream instead of a second gateway connection.
+// This hub is the bridge: a phone stream registers one listener per runtime session id
+// (add/remove), and the gateway forwarders below call broadcast/broadcastEvent. Only the
+// {clarify, approval} allowlist ever crosses to the LAN wire — every other server-request kind
+// (sudo, secret, vault.*, …) is dropped here and logged as a kind name only, never its params
+// (§7 of the mobile-parity spec: fail-closed, no sensitive prompt content on the wire).
+// Delivered-but-unanswered prompts are kept in a TTL'd map (10-minute sweep on access — the
+// gateway's own clarify deadline is 300 s, so the TTL only bounds memory) that the LAN restore
+// route (GET /api/hermes/chat/prompts) reads back in the frozen {t:"prompt", id, method, params}
+// wire shape. Internal API (consumed by lan.mjs through lanControl opts):
+//   add(sid, fn) / remove(sid, fn)      stream listener registry, keyed by runtime session id
+//   broadcast(method, params, id)       offer one server request; returns listeners reached
+//   broadcastEvent(type, payload, sid)  forward request.cancel / approval.cancelled
+//   entry(id) / has(id)                 delivered-entry lookup (TTL-swept); null/false → the
+//                                       respond route's 404 gate
+//   forget(id)                          drop one entry (respond-settle bookkeeping)
+//   deliveredPrompts(sessionId?)        restore surface: frozen wire frames, optionally one sid
+const LAN_PROMPT_METHODS = new Set(['clarify', 'approval']);
+const LAN_PROMPT_TTL_MS = 10 * 60 * 1000;
+
+const lanPromptHub = (() => {
+  const listeners = []; // {sid, fn} pairs — one fn per open phone stream
+  const delivered = new Map(); // frame id -> {id, sid, method, params, at}
+  /** Drops entries older than the TTL; runs on every access — no timers, no idle work. */
+  const sweep = () => {
+    const cutoff = Date.now() - LAN_PROMPT_TTL_MS;
+    for (const [id, entry] of delivered) if (entry.at < cutoff) delivered.delete(id);
+  };
+  /** A listener that throws (a stream whose socket died mid-write) must not break the gateway
+   *  forwarder or its siblings — logged as the frame kind only, never frame content. */
+  const deliver = (fn, frame) => {
+    try {
+      fn(frame);
+    } catch {
+      logLine('lan_prompt_listener_failed', { kind: frame.t });
+    }
+  };
+  return {
+    /** Registers a phone-stream listener for a runtime session id. */
+    add(sid, fn) {
+      if (typeof sid === 'string' && sid && typeof fn === 'function') listeners.push({ sid, fn });
+    },
+    /** Unregisters the exact (sid, fn) pair add() registered. */
+    remove(sid, fn) {
+      const i = listeners.findIndex((l) => l.sid === sid && l.fn === fn);
+      if (i >= 0) listeners.splice(i, 1);
+    },
+    /**
+     * Offers one gateway server request to the LAN. Allowlist-gated: {clarify, approval} ride,
+     * everything else is dropped and logged by kind name only. The frame is recorded as
+     * delivered-but-unanswered whether or not a stream was listening — the restore route is the
+     * phone's way back to a prompt it missed — then every listener whose sid matches
+     * params.session_id is called with the frozen wire frame {t:"prompt", id, method, params}.
+     */
+    broadcast(method, params, id) {
+      if (!LAN_PROMPT_METHODS.has(method)) {
+        logLine('lan_prompt_dropped', { kind: typeof method === 'string' ? method : 'unknown' });
+        return 0;
+      }
+      sweep();
+      const sid = typeof params?.session_id === 'string' ? params.session_id : '';
+      delivered.set(id, { id, sid, method, params, at: Date.now() });
+      let reached = 0;
+      for (const l of listeners) {
+        if (l.sid === sid) {
+          deliver(l.fn, { t: 'prompt', id, method, params });
+          reached += 1;
+        }
+      }
+      return reached;
+    },
+    /**
+     * Forwards the two cancellation events to the session's stream and purges the matching
+     * delivered entries, so a late respond 404s instead of answering a dead frame.
+     * `request.cancel` carries its sid on the envelope and the frame id in payload.id;
+     * `approval.cancelled` is a GLOBAL broadcast — the envelope sid is empty, the real runtime
+     * sid is payload.session_id, and request_ids are approval-queue ids (the delivered frame's
+     * params.request_id), not frame ids. Any other event type is ignored.
+     */
+    broadcastEvent(type, payload, sid) {
+      if (type !== 'request.cancel' && type !== 'approval.cancelled') return false;
+      sweep();
+      const payloadSid = typeof payload?.session_id === 'string' ? payload.session_id : '';
+      const evSid = payloadSid || (typeof sid === 'string' ? sid : '');
+      if (type === 'request.cancel') {
+        const cid = typeof payload?.id === 'string' ? payload.id : null;
+        if (cid != null) delivered.delete(cid);
+        for (const l of listeners) {
+          if (l.sid === evSid) deliver(l.fn, { t: 'prompt_cancel', id: cid });
+        }
+        return true;
+      }
+      const ids = Array.isArray(payload?.request_ids)
+        ? payload.request_ids.filter((x) => typeof x === 'string' && x)
+        : [];
+      if (ids.length > 0) {
+        const wanted = new Set(ids);
+        for (const [fid, entry] of delivered) {
+          if (
+            entry.method === 'approval' &&
+            typeof entry.params?.request_id === 'string' &&
+            wanted.has(entry.params.request_id)
+          ) {
+            delivered.delete(fid);
+          }
+        }
+      }
+      for (const l of listeners) {
+        if (l.sid === evSid) deliver(l.fn, { t: 'approvals_cancelled', request_ids: ids });
+      }
+      return true;
+    },
+    /** The delivered entry for a frame id, or null when unknown/purged/expired — the LAN
+     *  respond route's lookup; a null here is its 404 gate (§4.3 step 1). TTL-swept. */
+    entry(id) {
+      sweep();
+      return delivered.get(id) ?? null;
+    },
+    /** Whether a frame id is still delivered-but-unanswered (TTL-swept). */
+    has(id) {
+      sweep();
+      return delivered.has(id);
+    },
+    /** Drops one delivered entry — the respond route settles with this (§4.3 step 5);
+     *  cancellations purge on their own inside broadcastEvent. */
+    forget(id) {
+      delivered.delete(id);
+    },
+    /**
+     * D1 restore surface: live delivered-but-unanswered prompts as frozen wire frames
+     * {t:"prompt", id, method, params}, optionally filtered to one runtime session id. The
+     * restore route serializes these straight into its {prompts:[…]} body. TTL-swept.
+     */
+    deliveredPrompts(sessionId = null) {
+      sweep();
+      const out = [];
+      for (const entry of delivered.values()) {
+        if (sessionId != null && entry.sid !== sessionId) continue;
+        out.push({ t: 'prompt', id: entry.id, method: entry.method, params: entry.params });
+      }
+      return out;
+    },
+  };
+})();
+
 // The gateway's state as the sidecar sees it: pushed on every change (gatewayState) and carried
 // by panelState(), so a panel opened late still reads the truth (G1) and every failure says why
 // (G2). `error` is { code, message } | null — the code is one of the typed failures
@@ -923,11 +1070,20 @@ async function connectHermesGateway(baseUrl) {
     const msg = { kind: 'agents', view: 'gatewayEvent', type, payload, sessionId };
     if (chatTurnSid !== null && sessionId === chatTurnSid) msg.chat = true;
     send({ type: 'panel', msg });
+    // LAN parity (mobile-parity spec §4.2): the two cancellation events also ride to the
+    // prompt hub, which purges the matching delivered entries and drops the phone's cards.
+    // The hub ignores every other event type; the panel push above is unchanged.
+    if (type === 'request.cancel' || type === 'approval.cancelled')
+      lanPromptHub.broadcastEvent(type, payload, sessionId);
   });
   gw.on('serverRequest', (method, params, id) => {
     const msg = { kind: 'agents', view: 'gatewayRequest', method, params, id };
     if (chatTurnSid !== null && params?.session_id === chatTurnSid) msg.chat = true;
     send({ type: 'panel', msg });
+    // LAN parity: the frame is offered to the prompt hub for the phone streams. The
+    // {clarify, approval} allowlist is enforced inside the hub — sudo/secret/vault kinds are
+    // dropped there (kind name only in the log), so the panel push above stays byte-identical.
+    lanPromptHub.broadcast(method, params, id);
   });
   const onGatewayClose = () => {
     if (hermesGateway !== gw) return; // a newer connection already took over
@@ -7312,6 +7468,11 @@ const lanCtl = lanControl({
   version: VERSION,
   phoneExec,
   lanConfig,
+  // Mobile parity (gap 2 + D1): the LAN server reaches the gateway through a getter —
+  // hermesGateway is a module-level let that reconnects — and prompt frames ride the
+  // prompt hub above. Both are pass-through opts; the token/QR lifecycle is untouched.
+  lanPromptHub,
+  getGateway: () => hermesGateway,
   log: (line) => console.error(line),
 });
 

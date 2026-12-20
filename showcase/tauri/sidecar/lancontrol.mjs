@@ -79,6 +79,10 @@ const lanMsg = (msg) => ({ type: 'panel', msg: { kind: 'lan', ...msg } });
  *   opts.webDir: folder served at /m. opts.hermes/opts.version: forwarded to startLanServer.
  *   opts.phoneExec: the shared phone-exec job queue forwarded to startLanServer (the sidekick
  *   passes the same instance it gives the pane's protocol views; a fresh queue when omitted).
+ *   opts.lanPromptHub/opts.getGateway: forwarded to startLanServer as-is (mobile parity, gap 2
+ *   + D1) — the prompt hub the gateway forwarders feed, and a getter for the live gateway
+ *   instance. Pure pass-through: nothing here reads or logs them, and the token/QR lifecycle
+ *   is untouched.
  *   opts.port: preferred port (default 8742). opts.log: line logger (never receives the token).
  *
  * Returns: { status, enable, disable, reset, close }.
@@ -91,6 +95,8 @@ export function lanControl(opts = {}) {
     version = null,
     phoneExec = null,
     lanConfig = null,
+    lanPromptHub = null,
+    getGateway = null,
     port = DEFAULT_PORT,
     log = () => {},
   } = opts;
@@ -129,6 +135,8 @@ export function lanControl(opts = {}) {
       version,
       phoneExec,
       lanConfig,
+      lanPromptHub,
+      getGateway,
       log,
     });
     try {

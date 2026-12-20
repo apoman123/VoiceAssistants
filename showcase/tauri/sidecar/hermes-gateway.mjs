@@ -1515,8 +1515,9 @@ const CRON_ACTIONS = new Set(['pause', 'resume', 'trigger', 'cancel', 'delete'])
  * Fields the create body accepts — exactly web_models.py's CronJobCreate. The panel's job
  * records carry derived/runtime keys (state, enabled, next_run_at, last_run_at, profile, ...);
  * they are dropped here so a save can never smuggle server-owned state back in.
+ * Exported for the LAN edge (lan.mjs), which normalizes mobile writes through the same whitelist.
  */
-const CRON_CREATE_FIELDS = [
+export const CRON_CREATE_FIELDS = [
   'prompt',
   'schedule',
   'name',
@@ -1541,9 +1542,9 @@ const CRON_CREATE_FIELDS = [
  * Fields the update body's `updates` dict accepts — the dashboard's own update surface
  * (CronJobUpdate + _normalize_dashboard_cron_updates). Lifecycle keys (paused/enabled/state)
  * go through the pause/resume verbs, `id` is immutable (cron/jobs.py _IMMUTABLE_JOB_FIELDS),
- * and derived/runtime keys are dropped like on create.
+ * and derived/runtime keys are dropped like on create. Exported for the LAN edge (lan.mjs).
  */
-const CRON_UPDATE_FIELDS = [
+export const CRON_UPDATE_FIELDS = [
   'name',
   'prompt',
   'schedule',
@@ -1581,8 +1582,9 @@ function cronJobRecord(data) {
   return data && typeof data === 'object' ? data : null;
 }
 
-/** Keeps only the whitelisted fields a job object actually carries (undefined drops out). */
-function pickCronFields(job, fields) {
+/** Keeps only the whitelisted fields a job object actually carries (undefined drops out).
+ * Exported for the LAN edge (lan.mjs), which gives mobile writes the same normalization. */
+export function pickCronFields(job, fields) {
   const out = {};
   for (const k of fields) if (job[k] !== undefined) out[k] = job[k];
   return out;
