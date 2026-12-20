@@ -3,6 +3,16 @@
 // desktop LAN API; the pairing token travels in the URL fragment and is absorbed on load.
 
 import { createApi, extractTokenFromHash, validateConnection } from './lib/api.js';
+import {
+  confirmReducer,
+  createConfirmState,
+  createCronForm,
+  CRON_FIELD_CAPS,
+  cronFormBody,
+  cronFormCanSave,
+  cronFormReducer,
+  cronNeedsConfirm,
+} from './lib/cronform.js';
 import { relativeTime, formatSchedule, truncate } from './lib/format.js';
 import { extractPhoneRunBlocks, formatExecFeedback, runPhoneSandbox } from './lib/phoneexec.js';
 import { createNotifier } from './lib/notify.js';
@@ -115,7 +125,13 @@ const state = {
   // Session-detail cache + render sequencing.
   sessionCache: null,
   // In-flight chat send, tied to a view key so a stale flag never leaks into another view.
-  chat: { key: null, sending: false, error: null },
+  // `stream` carries the live NDJSON send ({ text, controller }); `note` is the dead-stream
+  // note ({ href }) shown when the connection dropped without a terminal frame (§3.4).
+  chat: { key: null, sending: false, error: null, stream: null, note: null },
+  // Gateway clarify/approval cards for the chat surface currently open, keyed the same way
+  // as state.chat so cards never leak into another view. `acked` tracks the approval
+  // request_ids already acknowledged with approval.received — once per id (§4.5).
+  prompts: { key: null, items: [], note: null, restoredFor: null, acked: new Set() },
   // Profile picked for a new chat (null = the CLI's active profile).
   newChatProfile: null,
   // One-shot cache of the profile list for the chat picker.
@@ -134,6 +150,29 @@ const state = {
 
 /** Monotonic render counter: a render commits only while its sequence is still the newest. */
 let renderSeq = 0;
+
+/**
+ * The live streaming bubble's body node, captured at render-commit time so delta frames
+ * can update it in place (§3.3) — a full pane rebuild per chunk is what made desktop
+ * streaming jank. Null whenever the committed view holds no pending bubble.
+ */
+let streamBodyNode = null;
+
+/**
+ * Transient UI for one open cron detail: { id, confirm, note, busy }. The two-step
+ * confirm state is lib/cronform.js's reducer; `note` is the inline outcome line
+ * (success / 409 conflict / typed error); `busy` is the verb in flight (one action
+ * at a time — a late answer can't hit the next). Scoped to one job id.
+ */
+let cronDetailUI = null;
+
+/**
+ * Transient UI for the cron new/edit form view, keyed by form key ('new' /
+ * `edit:<id>`) so navigating between forms rebuilds it: the lib/cronform.js state
+ * machine plus the D2 gallery state (mode, blueprint, slot values), the delivery
+ * targets pick and the in-flight instantiate flag.
+ */
+let cronFormUI = null;
 
 // ── Voice & notifications (lib/voice.js, lib/notify.js) ───────────────
 
@@ -581,6 +620,10 @@ async function renderSessionDetail(id) {
   }
 
   const { session, messages } = cache.body;
+  // D1 (§11): rehydrate this session's open prompts once per mount; sendChat forces a
+  // re-read after every done frame. The read is best effort and repaints on arrival.
+  const promptSid = session?.id ?? id;
+  if (state.prompts.restoredFor !== promptSid) void restorePrompts(key, promptSid);
   const head = el(
     'div',
     { class: 'detail-head' },
@@ -632,6 +675,8 @@ async function renderSessionDetail(id) {
         : null,
       chatPendingBubble(key),
     ),
+    promptCards(key, promptSid),
+    chatStreamNote(key),
     chatErrorNote(key),
     execNote(),
     bar,
@@ -846,14 +891,25 @@ async function deleteSessionNow(id, session) {
 
 // ── Chat (text input) ─────────────────────────────────────────────────
 
-/** The "thinking" bubble shown while a chat message is in flight for this view's key. */
+/**
+ * The "thinking" bubble shown while a chat message is in flight for this view's key.
+ * Once deltas land it becomes the live streaming bubble (§3.3): its body carries the
+ * accumulated text and render() captures that node so delta frames can patch it in
+ * place — a full pane rebuild per chunk is what made desktop streaming jank.
+ */
 function chatPendingBubble(key) {
   if (state.chat.key !== key || !state.chat.sending) return null;
+  const stream = state.chat.stream;
+  const live =
+    stream != null && typeof stream.text === 'string' && stream.text !== '' ? stream.text : null;
   return el(
     'div',
-    { class: 'bubble pending', 'data-role': 'assistant' },
+    {
+      class: `bubble pending${live != null ? ' streaming' : ''}`,
+      'data-role': 'assistant',
+    },
     el('span', { class: 'bubble-role', text: 'assistant' }),
-    el('div', { class: 'bubble-body', text: 'Thinking…' }),
+    el('div', { class: 'bubble-body', text: live ?? 'Thinking…' }),
   );
 }
 
@@ -861,6 +917,360 @@ function chatPendingBubble(key) {
 function chatErrorNote(key) {
   if (state.chat.key !== key || state.chat.error == null) return null;
   return el('div', { class: 'chat-error', text: state.chat.error.message });
+}
+
+/**
+ * The dead-stream note (§3.4): the connection dropped without a terminal frame, so the
+ * reply may still land server-side. An honest note with a link to the session — never
+ * an automatic retry (the turn may already be recorded there).
+ */
+function chatStreamNote(key) {
+  if (state.chat.key !== key || state.chat.note == null) return null;
+  return el(
+    'div',
+    { class: 'chat-lost-note' },
+    'Connection lost. The reply may still arrive — ',
+    el('a', { href: state.chat.note.href ?? '#/sessions', text: 'open the session.' }),
+  );
+}
+
+// ── Gateway clarify/approval cards (§4) ───────────────────────────────
+
+/**
+ * Normalize one delivered prompt frame ({t:'prompt', id, method, params}) into the card
+ * item the view renders. Stream-delivered and D1-restored entries share this shape, so
+ * both rehydrate through the same inline cards (§11 D1). The canonical fence keys never
+ * ride the wire (§4.3) — nothing here looks for them.
+ */
+function normalizePromptFrame(frame) {
+  const src = frame != null && typeof frame === 'object' ? frame : {};
+  const params = src.params != null && typeof src.params === 'object' ? src.params : {};
+  const id = typeof src.id === 'string' ? src.id : '';
+  if (src.method === 'approval') {
+    const choices =
+      Array.isArray(params.choices) && params.choices.length > 0
+        ? params.choices.map(String)
+        : params.smart_denied === true
+          ? ['once', 'deny']
+          : ['once', 'session', 'always', 'deny'];
+    return {
+      kind: 'approval',
+      id,
+      command: params.command != null ? String(params.command) : '',
+      description:
+        params.description != null
+          ? String(params.description)
+          : params.command != null
+            ? String(params.command)
+            : '',
+      choices,
+      requestId: params.request_id != null ? String(params.request_id) : null,
+      sessionId: params.session_id != null ? String(params.session_id) : null,
+      busy: false,
+      error: null,
+    };
+  }
+  // clarify: a questions list, or a single question riding the frame's own params.
+  const list = Array.isArray(params.questions)
+    ? params.questions
+    : params.question != null
+      ? [params]
+      : [];
+  const questions = list.map((q, index) => ({
+    qid: String(q?.qid ?? q?.question_id ?? `q${index}`),
+    question:
+      q?.question != null
+        ? String(q.question)
+        : params.question != null
+          ? String(params.question)
+          : '',
+    choices: Array.isArray(q?.choices)
+      ? q.choices.map(String)
+      : Array.isArray(params.choices)
+        ? params.choices.map(String)
+        : [],
+    multiSelect: Boolean(q?.multi_select ?? params.multi_select),
+  }));
+  return { kind: 'clarify', id, questions, answers: {}, sel: {}, busy: false, error: null };
+}
+
+/** Add one delivered prompt frame as a card (false when the id is already on screen). */
+function addPromptCard(frame) {
+  const src = frame != null && typeof frame === 'object' ? frame : {};
+  const id = typeof src.id === 'string' ? src.id : '';
+  if (id === '' || state.prompts.items.some((p) => p.id === id)) return false;
+  state.prompts.items.push(normalizePromptFrame(frame));
+  state.prompts.note = null; // a new card supersedes a stale cancelled-approval note
+  return true;
+}
+
+/** Drop one settled/cancelled card by its frame id. */
+function dropPromptItem(id) {
+  state.prompts.items = state.prompts.items.filter((p) => p.id !== id);
+}
+
+/**
+ * The stack of prompt cards for a chat surface (§4.5), rendered above the composer.
+ * Null when no cards are open for this key — they never leak into another view.
+ */
+function promptCards(key, fallbackSessionId) {
+  if (state.prompts.key !== key || state.prompts.items.length === 0) return null;
+  return el(
+    'div',
+    { class: 'prompt-stack' },
+    ...state.prompts.items.map((item) =>
+      item.kind === 'approval' ? approvalCard(item, fallbackSessionId) : clarifyCard(item),
+    ),
+    state.prompts.note != null
+      ? el('div', { class: 'prompt-note', text: state.prompts.note })
+      : null,
+  );
+}
+
+/**
+ * One clarify card (§4.5): choice buttons per question — a lone single-select answers at
+ * once, multi-select buttons toggle and their answer is the JSON-array-string of the
+ * chosen labels — plus a free-text input beside the choices, and, for batches, a
+ * Send answers button submitting locks + the frame result in one POST.
+ */
+function clarifyCard(item) {
+  const single = item.questions.length === 1;
+  const multiReady = item.questions.every(
+    (q) => !q.multiSelect || (item.sel[q.qid] ?? []).length >= 2,
+  );
+  const showSend = item.questions.length > 1 || item.questions[0]?.multiSelect === true;
+  return el(
+    'div',
+    { class: 'prompt-card', 'data-kind': 'clarify' },
+    el('p', {
+      class: 'prompt-card-title',
+      text:
+        item.questions.length > 1
+          ? `The agent has ${item.questions.length} questions`
+          : 'The agent is asking',
+    }),
+    ...item.questions.map((q) => clarifyQuestionRow(item, q, single)),
+    showSend
+      ? el('button', {
+          class: 'prompt-send',
+          type: 'button',
+          text: item.busy ? 'Sending…' : 'Send answers',
+          disabled: item.busy || !multiReady || undefined,
+          onclick: () => {
+            if (item.busy || !multiReady) return;
+            void respondClarify(item);
+          },
+        })
+      : null,
+    item.error != null ? el('p', { class: 'prompt-error', text: item.error.message }) : null,
+  );
+}
+
+/** One question's row: choice buttons (toggles when multi-select) + a free-text input. */
+function clarifyQuestionRow(item, q, single) {
+  const multi = q.multiSelect;
+  const chosen = multi ? (item.sel[q.qid] ?? (item.sel[q.qid] = [])) : null;
+  return el(
+    'div',
+    { class: 'prompt-q' },
+    q.question !== '' ? el('p', { class: 'prompt-q-text', text: q.question }) : null,
+    el(
+      'div',
+      { class: 'prompt-choices' },
+      ...q.choices.map((c) => {
+        const on =
+          multi && chosen != null ? chosen.includes(c) : !multi && item.answers[q.qid] === c;
+        return el('button', {
+          class: `prompt-choice${on ? ' on' : ''}`,
+          'aria-pressed': multi && chosen != null ? String(chosen.includes(c)) : undefined,
+          type: 'button',
+          text: c,
+          disabled: item.busy || undefined,
+          onclick: () => {
+            if (item.busy) return;
+            if (multi && chosen != null) {
+              // Toggle: the answer is the JSON array string of the chosen labels (§4.3).
+              const at = chosen.indexOf(c);
+              if (at >= 0) chosen.splice(at, 1);
+              else chosen.push(c);
+              item.answers[q.qid] = chosen.length > 0 ? JSON.stringify(chosen) : '';
+              render();
+              return;
+            }
+            item.answers[q.qid] = c;
+            if (single)
+              void respondClarify(item); // a lone choice answers at once
+            else render();
+          },
+        });
+      }),
+      multi
+        ? null
+        : el('input', {
+            class: 'prompt-input',
+            type: 'text',
+            placeholder: 'or type an answer…',
+            'aria-label': q.question !== '' ? q.question : 'Answer',
+            value: item.answers[q.qid] ?? '',
+            disabled: item.busy || undefined,
+            oninput: (e) => {
+              item.answers[q.qid] = e.target.value;
+            },
+            onkeydown: (e) => {
+              if (e.key === 'Enter' && !e.isComposing && e.target.value.trim() !== '') {
+                e.preventDefault();
+                item.answers[q.qid] = e.target.value.trim();
+                void respondClarify(item);
+              }
+            },
+          }),
+    ),
+  );
+}
+
+/**
+ * One approval card (§4.5): the command in a monospace block, one button per choice,
+ * and — only when multiple approvals are queued — Deny all / Allow all riding all:true.
+ * Renders the courtesy ack once per request_id (§4.3); failures there are the view's to
+ * ignore (desktop precedent).
+ */
+function approvalCard(item, fallbackSessionId) {
+  const sid = item.sessionId ?? fallbackSessionId ?? null;
+  if (item.requestId != null && sid != null && !state.prompts.acked.has(item.requestId)) {
+    state.prompts.acked.add(item.requestId);
+    api.promptAck(sid, item.requestId).catch(() => {});
+  }
+  const batch = state.prompts.items.filter((p) => p.kind === 'approval').length > 1;
+  const allowChoice = batch
+    ? (item.choices.find((c) => c === 'always') ??
+      item.choices.find((c) => c === 'session') ??
+      item.choices.find((c) => c !== 'deny') ??
+      null)
+    : null;
+  return el(
+    'div',
+    { class: 'prompt-card', 'data-kind': 'approval' },
+    el('p', { class: 'prompt-card-title', text: 'Approval required' }),
+    item.description !== '' ? el('p', { class: 'prompt-desc', text: item.description }) : null,
+    item.command !== '' ? el('pre', { class: 'approval-cmd', text: item.command }) : null,
+    el(
+      'div',
+      { class: 'prompt-choices' },
+      ...item.choices.map((c) =>
+        el('button', {
+          class: 'prompt-choice',
+          type: 'button',
+          text: c,
+          disabled: item.busy || undefined,
+          onclick: () => void respondApproval(item, c, false),
+        }),
+      ),
+      batch
+        ? el('button', {
+            class: 'prompt-choice',
+            type: 'button',
+            text: 'Deny all',
+            disabled: item.busy || undefined,
+            onclick: () => void respondApproval(item, 'deny', true),
+          })
+        : null,
+      allowChoice != null
+        ? el('button', {
+            class: 'prompt-choice prompt-choice-allow',
+            type: 'button',
+            text: 'Allow all',
+            disabled: item.busy || undefined,
+            onclick: () => void respondApproval(item, allowChoice, true),
+          })
+        : null,
+    ),
+    item.error != null ? el('p', { class: 'prompt-error', text: item.error.message }) : null,
+  );
+}
+
+/**
+ * Submit one clarify card's answers (§4.3): locks ride per question for batches, and
+ * the frame result settles the whole card in ONE POST. An empty result is the gateway's
+ * cancel-all — the desktop sends it the same way. A failed respond keeps the card and
+ * shows the typed error (a restored id that 404s lands here, §11 D1).
+ */
+async function respondClarify(item) {
+  if (item.busy) return;
+  const out = {};
+  for (const [qid, value] of Object.entries(item.answers)) {
+    if (value != null && value !== '') out[qid] = value;
+  }
+  const locks =
+    item.questions.length > 1
+      ? item.questions
+          .filter((q) => out[q.qid] != null)
+          .map((q) => ({ question_id: q.qid, answer: out[q.qid] }))
+      : [];
+  item.busy = true;
+  item.error = null;
+  render();
+  try {
+    await api.promptRespond({
+      id: item.id,
+      ...(locks.length > 0 ? { locks } : {}),
+      result: { answers: out, outcome: 'submitted' },
+    });
+    dropPromptItem(item.id);
+    render();
+  } catch (err) {
+    item.busy = false;
+    item.error = normalizeError(err);
+    render();
+  }
+}
+
+/** Submit one approval card's choice; `all` rides all:true for the Deny/Allow-all buttons. */
+async function respondApproval(item, choice, all) {
+  if (item.busy) return;
+  item.busy = true;
+  item.error = null;
+  render();
+  try {
+    await api.promptRespond({
+      id: item.id,
+      result: all ? { choice, all: true } : { choice },
+    });
+    if (all) state.prompts.items = state.prompts.items.filter((p) => p.kind !== 'approval');
+    else dropPromptItem(item.id);
+    render();
+  } catch (err) {
+    item.busy = false;
+    item.error = normalizeError(err);
+    render();
+  }
+}
+
+/**
+ * D1 (§11): re-read the session's open prompts — once per mount, and (forced) after
+ * every done frame. Entries rehydrate through the same inline cards the stream uses;
+ * the read is best effort (a 503 gateway or a dead session simply shows no cards —
+ * the live stream still delivers new prompts).
+ */
+async function restorePrompts(key, sessionId, { force = false } = {}) {
+  if (sessionId == null || sessionId === '') return;
+  if (!force && state.prompts.restoredFor === sessionId && state.prompts.key === key) return;
+  state.prompts.restoredFor = sessionId;
+  try {
+    const body = await api.chatPrompts(sessionId);
+    const entries = Array.isArray(body?.prompts) ? body.prompts : [];
+    if (state.prompts.key !== key) return; // navigated away mid-fetch
+    let added = false;
+    for (const entry of entries) {
+      if (entry == null || typeof entry !== 'object') continue;
+      const id = typeof entry.id === 'string' ? entry.id : '';
+      if (id === '' || state.prompts.items.some((p) => p.id === id)) continue;
+      state.prompts.items.push(normalizePromptFrame(entry));
+      added = true;
+    }
+    if (added) render();
+  } catch {
+    // Restore is best effort: the stream still delivers new prompts either way.
+  }
 }
 
 /**
@@ -1006,27 +1416,90 @@ function modeButton(mode, label) {
 
 /**
  * Send one chat message through the desktop and fold the exchange into the transcript cache.
- * A new chat (no sessionId yet) jumps to the session the CLI created once the reply arrives.
- * In phone mode the agent's phone-run snippets are executed on this phone first (see
- * handlePhoneRunBlocks); the feedback round counts against MAX_EXEC_ROUNDS. `provider` picks the
- * backend: 'hermes' rides the legacy chat route (profiles, resume), any other provider the
- * agents API's chat route (single-shot in v1 — the exchange stays in the pane).
+ * Hermes rides the streaming route (§3.3): NDJSON frames update the pending bubble in
+ * place, delivered clarify/approval frames open the inline cards, and a dead stream shows
+ * the connection-lost note (§3.4) instead of an error. Any other provider keeps the
+ * one-shot agents route (no stream route in v1). A new chat (no sessionId yet) jumps to
+ * the session the CLI created once the reply arrives. In phone mode the agent's phone-run
+ * snippets are executed on this phone first (see handlePhoneRunBlocks); the feedback
+ * round counts against MAX_EXEC_ROUNDS.
  */
 async function sendChat({ key, sessionId, profile, text, provider = 'hermes', round = 0 }) {
   const execMode = state.execMode;
-  state.chat = { key, sending: true, error: null };
+  if (provider !== 'hermes') {
+    // One-shot path: the agents API answers a single reply, no frames.
+    state.chat = { key, sending: true, error: null, stream: null, note: null };
+    render();
+    let body;
+    try {
+      body = await api.agentChat({ provider, text, sessionId, execMode });
+    } catch (err) {
+      state.chat = { key, sending: false, error: normalizeError(err), stream: null, note: null };
+      render();
+      return;
+    }
+    await foldChatReply({ key, sessionId, profile, text, body, execMode, round, provider });
+    return;
+  }
+  // Streaming path (§3.3): the send carries an AbortController so a route change can
+  // cancel it; delta frames patch the live bubble's body node in place.
+  const controller = new AbortController();
+  const stream = { text: '', controller };
+  state.chat = { key, sending: true, error: null, stream, note: null };
   render();
-  let body;
+  let final;
   try {
-    body =
-      provider !== 'hermes'
-        ? await api.agentChat({ provider, text, sessionId, execMode })
-        : await api.chat({ text, sessionId, profile, execMode });
+    final = await api.chatStream(
+      { text, profile, sessionId, execMode },
+      { signal: controller.signal, onFrame: (frame) => onStreamFrame(frame, key, stream) },
+    );
   } catch (err) {
-    state.chat = { key, sending: false, error: normalizeError(err) };
+    // A route change aborted the send: render() already reset the state.
+    if (err != null && err.code === 'aborted') return;
+    state.chat = { key, sending: false, error: normalizeError(err), stream: null, note: null };
     render();
     return;
   }
+  const terminal = final != null && typeof final === 'object' ? final.terminal : null;
+  if (terminal == null) {
+    // Dead stream (§3.4): no terminal frame — an honest note, never an automatic retry.
+    const sid = sessionId != null && sessionId !== '' ? sessionId : null;
+    // Drop this surface's transcript cache: the reply may still land server-side, so
+    // the refetch this render triggers shows whatever has been recorded so far.
+    if (state.sessionCache?.key === key) state.sessionCache = null;
+    state.chat = {
+      key,
+      sending: false,
+      error: null,
+      stream: null,
+      note: { href: sid != null ? buildHash('sessions', sid) : buildHash('sessions') },
+    };
+    render();
+    return;
+  }
+  if (terminal.t === 'error') {
+    state.chat = {
+      key,
+      sending: false,
+      error: {
+        code: String(terminal.code ?? 'internal'),
+        message: String(terminal.message ?? 'The agent hit an error.'),
+      },
+      stream: null,
+      note: null,
+    };
+    render();
+    return;
+  }
+  const body = {
+    reply: typeof terminal.reply === 'string' ? terminal.reply : '',
+    sessionId: terminal.sessionId ?? null,
+  };
+  await foldChatReply({ key, sessionId, profile, text, body, execMode, round, provider });
+}
+
+/** Fold one settled reply into the transcript cache, then run the phone rounds / jump. */
+async function foldChatReply({ key, sessionId, profile, text, body, execMode, round, provider }) {
   const seeded =
     state.sessionCache?.key === key && state.sessionCache?.phase === 'ready'
       ? state.sessionCache.body
@@ -1034,11 +1507,18 @@ async function sendChat({ key, sessionId, profile, text, provider = 'hermes', ro
   state.sessionCache = {
     key,
     phase: 'ready',
-    body: applyChatReply(seeded, { userText: text, reply: body.reply, sessionId: body.sessionId }),
+    body: applyChatReply(seeded, {
+      userText: text,
+      reply: body.reply,
+      sessionId: body.sessionId,
+    }),
   };
-  state.chat = { key: null, sending: false, error: null };
+  state.chat = { key: null, sending: false, error: null, stream: null, note: null };
   // A reply that lands while the tab is hidden deserves a phone notification (when enabled).
   if (document.hidden) notifyReply(body.reply);
+  // D1 (§11): after every done frame on an existing session, re-read its open prompts.
+  // (A new chat's jump lands on the session detail, whose mount restores instead.)
+  if (sessionId != null && sessionId !== '') void restorePrompts(key, sessionId, { force: true });
   // Phone mode: run the agent's snippets here and send the results back to the agent.
   if (execMode === 'phone' && round < MAX_EXEC_ROUNDS) {
     await handlePhoneRunBlocks({
@@ -1056,6 +1536,55 @@ async function sendChat({ key, sessionId, profile, text, provider = 'hermes', ro
     return; // the hashchange listener renders the session detail
   }
   render();
+}
+
+/**
+ * One frame of a live stream (§3.3): deltas patch the pending bubble in place; prompt
+ * frames open the inline cards; cancels drop them (§4.4). Terminal frames are handled by
+ * sendChat when chatStream resolves — this only relays the live ones. A stale send (a
+ * route change already reset state.chat) ignores everything.
+ */
+function onStreamFrame(frame, key, stream) {
+  if (state.chat.stream !== stream || state.chat.key !== key) return;
+  const t = frame != null && typeof frame === 'object' ? frame.t : '';
+  if (t === 'delta') {
+    stream.text += typeof frame.text === 'string' ? frame.text : '';
+    if (streamBodyNode != null && streamBodyNode.isConnected === true) {
+      streamBodyNode.textContent = stream.text;
+    }
+    return;
+  }
+  if (t === 'prompt') {
+    if (addPromptCard(frame)) render();
+    return;
+  }
+  if (t === 'prompt_cancel') {
+    // §4.4: the gateway cancelled one prompt — drop exactly that card.
+    const id = typeof frame.id === 'string' ? frame.id : '';
+    const before = state.prompts.items.length;
+    state.prompts.items = state.prompts.items.filter((p) => p.id !== id);
+    if (state.prompts.items.length !== before) render();
+    return;
+  }
+  if (t === 'approvals_cancelled') {
+    // §4.4: queued approvals were cancelled — drop their cards and say so honestly
+    // (cancelled, not refused). The ids may be frame ids or approval request ids.
+    const ids = new Set(
+      (Array.isArray(frame.request_ids) ? frame.request_ids : []).map((x) => String(x)),
+    );
+    const before = state.prompts.items.length;
+    state.prompts.items = state.prompts.items.filter(
+      (p) =>
+        !(
+          p.kind === 'approval' &&
+          (ids.has(p.id) || (p.requestId != null && ids.has(p.requestId)))
+        ),
+    );
+    if (state.prompts.items.length !== before) {
+      state.prompts.note = 'The approval was cancelled (not refused).';
+      render();
+    }
+  }
 }
 
 /** The most automatic execution rounds per user message — a loop guard for a chatty agent. */
@@ -1264,6 +1793,8 @@ async function renderChat() {
         ? emptyBlock('Say hello', 'Your first message starts the session.')
         : null,
     ),
+    promptCards(key, null),
+    chatStreamNote(key),
     chatErrorNote(key),
     execNote(),
     chatBar({
@@ -1403,9 +1934,17 @@ const CRON_STATE_TONES = {
   disabled: 'yellow',
 };
 
-/** Cron view: scheduled jobs with state and next run; a param opens the detail view. */
+/** Cron view: scheduled jobs with state and next run; a param opens the detail view,
+ *  'new' opens the create form and '<id>/edit' the edit form (§5.3). */
 async function renderCron(param) {
-  if (param != null) return renderCronDetail(param);
+  if (param != null) {
+    if (param === 'new') return renderCronForm(null);
+    if (param.endsWith('/edit')) {
+      const jobId = param.slice(0, -'/edit'.length);
+      if (jobId !== '') return renderCronForm(jobId);
+    }
+    return renderCronDetail(param);
+  }
 
   const view = state.views.cron;
   if (view.phase === 'loading' || view.phase === 'idle') {
@@ -1423,7 +1962,12 @@ async function renderCron(param) {
 
   const jobs = st.data ?? [];
   if (jobs.length === 0) {
-    return emptyBlock('No cron jobs', 'Scheduled jobs created in Hermes will appear here.');
+    return el(
+      'div',
+      {},
+      emptyBlock('No cron jobs', 'Scheduled jobs created in Hermes will appear here.'),
+      el('a', { class: 'new-chat-btn', href: buildHash('cron', 'new'), text: 'New job' }),
+    );
   }
 
   const rows = jobs.map((j) =>
@@ -1457,8 +2001,13 @@ async function renderCron(param) {
     el(
       'div',
       { class: 'view-heading' },
-      el('h2', { text: 'Jobs' }),
-      el('span', { class: 'count-pill', text: `${jobs.length}` }),
+      el(
+        'span',
+        { class: 'view-heading-left' },
+        el('h2', { text: 'Jobs' }),
+        el('span', { class: 'count-pill', text: `${jobs.length}` }),
+      ),
+      el('a', { class: 'new-chat-btn', href: buildHash('cron', 'new'), text: 'New job' }),
     ),
     group(...rows),
   );
@@ -1466,6 +2015,10 @@ async function renderCron(param) {
 
 /** One cron job's facts and recent runs; 404s read as "no such job". */
 async function renderCronDetail(id) {
+  // The action row's transient UI is scoped to one job id (§5.3).
+  if (cronDetailUI == null || cronDetailUI.id !== id) {
+    cronDetailUI = { id, confirm: createConfirmState(), note: null, busy: null };
+  }
   try {
     const body = await api.cronJob(id);
     const job = body.job ?? {};
@@ -1520,7 +2073,7 @@ async function renderCronDetail(id) {
           ),
         )
       : emptyBlock('No runs yet', 'This job has not run yet.');
-    return el('div', {}, head, facts, runsSection);
+    return el('div', {}, head, facts, cronActionsBlock(id, job), runsSection);
   } catch (err) {
     if (err?.code === 'http_404' || err?.status === 404) {
       return el(
@@ -1536,6 +2089,760 @@ async function renderCronDetail(id) {
       );
     }
     return errorBlock(err, () => render());
+  }
+}
+
+/** The outcome notes per lifecycle verb (§5.2): what the user should expect next. */
+const CRON_ACTION_NOTES = {
+  pause: 'Job paused.',
+  resume: 'Job resumed.',
+  fire: 'Job triggered — its history has the outcome.',
+};
+
+/**
+ * The detail's action row (§5.3): Pause/Resume by state, Run now and Delete behind the
+ * inline two-step confirm — the ask names the job — plus Edit into the form view. One verb
+ * in flight at a time; the inline note carries the outcome — success, the 409 conflict
+ * copy, or the typed error.
+ */
+function cronActionsBlock(id, job) {
+  const ui = cronDetailUI;
+  if (ui == null || ui.id !== id) return null;
+  const busy = ui.busy != null;
+  const asking = ui.confirm.mode === 'asking' ? ui.confirm.asking : null;
+  if (asking != null) return cronConfirmBlock(ui, asking);
+  const stateText = String(job.state ?? '').toLowerCase();
+  const paused = stateText.includes('paus') || stateText.includes('disabled');
+  return el(
+    'div',
+    {},
+    el(
+      'div',
+      { class: 'cron-actions' },
+      el('button', {
+        class: 'state-action',
+        type: 'button',
+        text:
+          ui.busy === 'pause'
+            ? 'Pausing…'
+            : ui.busy === 'resume'
+              ? 'Resuming…'
+              : paused
+                ? 'Resume'
+                : 'Pause',
+        disabled: busy || undefined,
+        onclick: () => cronActionClick(paused ? 'resume' : 'pause', job),
+      }),
+      el('button', {
+        class: 'state-action',
+        type: 'button',
+        text: ui.busy === 'fire' ? 'Running…' : 'Run now',
+        disabled: busy || undefined,
+        onclick: () => cronActionClick('fire', job),
+      }),
+      el('button', {
+        class: 'state-action',
+        type: 'button',
+        text: 'Edit',
+        disabled: busy || undefined,
+        onclick: () => gotoHash(buildHash('cron', `${id}/edit`)),
+      }),
+      el('button', {
+        class: 'state-action cron-danger',
+        type: 'button',
+        text: ui.busy === 'delete' ? 'Deleting…' : 'Delete',
+        disabled: busy || undefined,
+        onclick: () => cronActionClick('delete', job),
+      }),
+    ),
+    ui.note != null
+      ? el('div', {
+          class: 'cron-note',
+          'data-tone': ui.note.tone ?? 'info',
+          text: ui.note.text,
+        })
+      : null,
+  );
+}
+
+/** One action-row tap: verbs whose §5.2 confirm is needed ask first; the rest run. */
+function cronActionClick(verb, job) {
+  const ui = cronDetailUI;
+  if (ui == null || ui.busy != null) return;
+  ui.note = null;
+  if (cronNeedsConfirm(verb)) {
+    const name = job?.name != null && String(job.name) !== '' ? String(job.name) : ui.id;
+    ui.confirm = confirmReducer(ui.confirm, { type: 'ask', kind: verb, id: ui.id, label: name });
+    render();
+    return;
+  }
+  render();
+  void cronRunAction(verb);
+}
+
+/** The inline two-step confirm: names the job; Run now also says where the run happens. */
+function cronConfirmBlock(ui, asking) {
+  const fire = asking.kind === 'fire';
+  const label = asking.label !== '' ? asking.label : asking.id;
+  return el(
+    'div',
+    { class: 'cron-confirm', role: 'alert' },
+    el('p', {
+      class: 'cron-confirm-text',
+      text: fire
+        ? `Run "${label}" now? It keeps running on your computer even if you close this page.`
+        : `Delete "${label}"? This cannot be undone.`,
+    }),
+    el(
+      'div',
+      { class: 'cron-confirm-buttons' },
+      el('button', {
+        class: `state-action${fire ? '' : ' cron-danger'}`,
+        type: 'button',
+        text:
+          ui.busy === asking.kind ? (fire ? 'Running…' : 'Deleting…') : fire ? 'Run now' : 'Delete',
+        disabled: ui.busy != null || undefined,
+        onclick: () => void cronConfirmAction(),
+      }),
+      el('button', {
+        class: 'state-action',
+        type: 'button',
+        text: 'Cancel',
+        disabled: ui.busy != null || undefined,
+        onclick: () => {
+          const cur = cronDetailUI;
+          if (cur == null) return;
+          cur.confirm = confirmReducer(cur.confirm, { type: 'cancel' });
+          render();
+        },
+      }),
+    ),
+  );
+}
+
+/** The confirm's second tap: fire the verb the inline confirm named. */
+async function cronConfirmAction() {
+  const ui = cronDetailUI;
+  if (ui == null || ui.confirm.mode !== 'asking' || ui.busy != null) return;
+  const verb = ui.confirm.asking.kind;
+  ui.confirm = confirmReducer(ui.confirm, { type: 'confirm' });
+  await cronRunAction(verb);
+}
+
+/**
+ * One lifecycle verb (§5.3): fire rides the dedicated route, the rest the action route
+ * (delete behind the server-side confirm flag). One verb in flight; after every write
+ * the refetch is the truth — a 409 means the job is busy on the desktop, a 404 means it
+ * was removed and the detail's own "no such job" rendering says so on the refetch.
+ */
+async function cronRunAction(verb) {
+  const ui = cronDetailUI;
+  if (ui == null || ui.busy != null) return;
+  ui.busy = verb;
+  ui.note = null;
+  render();
+  try {
+    if (verb === 'fire') await api.cronFire(ui.id);
+    else await api.cronAction(ui.id, verb, { confirm: verb === 'delete' });
+    if (cronDetailUI !== ui) return; // the user navigated away while the write ran
+    ui.busy = null;
+    ui.confirm = confirmReducer(ui.confirm, { type: 'settle' });
+    setViewState('cron', { type: 'reset' }); // the list refetches when the user goes back
+    if (verb === 'delete') {
+      // The job is gone: the list (refetched) is the honest place to land.
+      cronDetailUI = null;
+      gotoHash(buildHash('cron'));
+      return;
+    }
+    ui.note = { text: CRON_ACTION_NOTES[verb] ?? 'Done.', tone: 'ok' };
+    render(); // the detail refetches — the refetch after a write is the truth
+  } catch (err) {
+    if (cronDetailUI !== ui) return; // navigated away: nothing left to update
+    ui.busy = null;
+    ui.confirm = confirmReducer(ui.confirm, { type: 'settle' });
+    const status = err != null && typeof err === 'object' ? err.status : undefined;
+    const code = err != null && typeof err === 'object' ? String(err.code ?? '') : '';
+    if (status === 404 || code === 'http_404' || code.includes('not_found')) {
+      // The job was removed on the desktop (§5.3): let the detail's own 404 rendering
+      // state that on the refetch.
+      setViewState('cron', { type: 'reset' });
+      cronDetailUI = null;
+      render();
+      return;
+    }
+    ui.note =
+      status === 409 || code === 'rest_conflict'
+        ? {
+            text: 'This job is already running or claimed on the desktop — it was not disturbed.',
+            tone: 'warn',
+          }
+        : { text: normalizeError(err).message, tone: 'error' };
+    render();
+  }
+}
+
+// ── Cron new/edit form (§5.3, §11 D2) ─────────────────────────────────
+
+/** Navigate, rendering in place when the target hash equals the current one. */
+function gotoHash(hash) {
+  if (window.location.hash === hash) render();
+  else window.location.hash = hash; // the hashchange listener renders
+}
+
+/**
+ * The cron new/edit form view (§5.3): the lib/cronform.js draft → preview → save machine
+ * over the core fields, the D2 blueprint gallery (create mode only — edit keeps the plain
+ * form) and the deliver dropdown with its free-text fallback. One action at a time; the
+ * refetch after a save is the truth.
+ */
+async function renderCronForm(jobId) {
+  const key = jobId == null ? 'new' : `edit:${jobId}`;
+  if (cronFormUI == null || cronFormUI.key !== key) {
+    // First render for this form key: kick the fetches (their own repaint lands when
+    // they settle) and show the loading state meanwhile.
+    void initCronFormUI(jobId);
+    return loadingBlock(jobId == null ? 'Loading form…' : 'Loading job…');
+  }
+  const ui = cronFormUI;
+  if (ui.job.phase === 'loading') return loadingBlock('Loading job…');
+  if (ui.job.phase === 'error') {
+    const err = ui.job.err;
+    const status = err != null && typeof err === 'object' ? err.status : undefined;
+    const code = err != null && typeof err === 'object' ? String(err.code ?? '') : '';
+    if (status === 404 || code === 'http_404' || code.includes('not_found')) {
+      return el(
+        'div',
+        {},
+        el(
+          'div',
+          { class: 'detail-head' },
+          backButton('#/cron'),
+          el('h2', { class: 'detail-title', text: 'Job not found' }),
+        ),
+        emptyBlock(
+          'No such job',
+          `"${truncate(ui.jobId ?? '', 48)}" does not exist on this desktop.`,
+        ),
+      );
+    }
+    return errorBlock(err, () => {
+      cronFormUI = null;
+      render();
+    });
+  }
+  const head = el(
+    'div',
+    { class: 'detail-head' },
+    backButton(ui.jobId != null ? buildHash('cron', ui.jobId) : '#/cron'),
+    el('h2', { class: 'detail-title', text: ui.jobId != null ? 'Edit job' : 'New job' }),
+  );
+  if (ui.mode === 'blueprint' && ui.bp != null) {
+    return el('div', {}, head, cronBlueprintForm(ui));
+  }
+  const profiles = await loadChatProfiles();
+  return el('div', {}, head, cronJobForm(ui, profiles));
+}
+
+/**
+ * Build (or rebuild) the form UI for one form key: the cronform state machine, the job
+ * record (edit), the delivery targets and — create mode only — the blueprint catalog.
+ * Every fetch degrades on its own: a dead targets list falls back to free text (§11 D2 —
+ * a dead picker is never the UI), a dead catalog just hides the gallery.
+ */
+async function initCronFormUI(jobId) {
+  const ui = {
+    key: jobId == null ? 'new' : `edit:${jobId}`,
+    jobId: jobId ?? null,
+    // Create mode defaults deliver to 'local' (the desktop form's default); edit mode
+    // prefills from the job record via the 'load' action when it lands.
+    form: createCronForm(jobId == null ? { deliver: 'local' } : null),
+    mode: 'job',
+    bp: null,
+    values: {},
+    busy: null,
+    error: null,
+    job: { phase: jobId == null ? 'ready' : 'loading', err: null },
+    targets: { phase: 'loading', list: [] },
+    blueprints: { phase: jobId == null ? 'loading' : 'off', list: [] },
+  };
+  cronFormUI = ui;
+  const asks = [
+    api.cronTargets().then(
+      (body) => {
+        if (cronFormUI !== ui) return;
+        ui.targets = { phase: 'ready', list: Array.isArray(body?.targets) ? body.targets : [] };
+      },
+      () => {
+        if (cronFormUI !== ui) return;
+        ui.targets = { phase: 'error', list: [] }; // free-text fallback (§11 D2)
+      },
+    ),
+  ];
+  if (jobId != null) {
+    asks.push(
+      api.cronJob(jobId).then(
+        (body) => {
+          if (cronFormUI !== ui) return;
+          ui.form = cronFormReducer(ui.form, { type: 'load', job: body?.job ?? null });
+          ui.job = { phase: 'ready', err: null };
+        },
+        (err) => {
+          if (cronFormUI !== ui) return;
+          ui.job = { phase: 'error', err };
+        },
+      ),
+    );
+  } else {
+    asks.push(
+      api.cronBlueprints().then(
+        (body) => {
+          if (cronFormUI !== ui) return;
+          ui.blueprints = {
+            phase: 'ready',
+            list: Array.isArray(body?.blueprints) ? body.blueprints : [],
+          };
+        },
+        () => {
+          if (cronFormUI !== ui) return;
+          ui.blueprints = { phase: 'error', list: [] };
+        },
+      ),
+    );
+  }
+  await Promise.all(asks);
+  if (cronFormUI === ui) render(); // repaint with whatever arrived (or degraded)
+}
+
+/** The deliver dropdown's options: the desktop's targets, keeping the current pick visible. */
+function cronTargetOptions(ui, current) {
+  const opts = (ui.targets.list ?? []).map((t) =>
+    typeof t === 'string'
+      ? { id: t, name: t }
+      : {
+          id: String(t?.id ?? t?.name ?? ''),
+          name: String(t?.name ?? t?.id ?? ''),
+        },
+  );
+  if (current !== '' && !opts.some((o) => o.id === current)) {
+    opts.push({ id: current, name: current });
+  }
+  return opts;
+}
+
+/** The plain job form: the §5.3 core fields, the D2 gallery (create), Preview → Save. */
+function cronJobForm(ui, profiles) {
+  const form = ui.form;
+  const busy = form.busy === true;
+  const field = (label, control) =>
+    el(
+      'label',
+      { class: 'cron-field' },
+      el('span', { class: 'cron-field-label', text: label }),
+      control,
+    );
+  const text = (name, label, placeholder) =>
+    el('input', {
+      class: 'search-field cron-input',
+      type: 'text',
+      value: form.draft[name] ?? '',
+      placeholder: placeholder ?? '',
+      'aria-label': label,
+      autocomplete: 'off',
+      'data-k': `cron-f-${name}`,
+      maxLength: CRON_FIELD_CAPS[name] ?? undefined,
+      disabled: busy || undefined,
+      oninput: (e) => cronSetField(name, e.target.value),
+    });
+  const deliverValue = String(form.draft.deliver ?? '').trim() || 'local';
+  const deliverControl =
+    ui.targets.phase === 'ready' && ui.targets.list.length > 0
+      ? el(
+          'select',
+          {
+            class: 'search-field cron-input',
+            'data-k': 'cron-f-deliver',
+            'aria-label': 'Deliver to',
+            disabled: busy || undefined,
+            onchange: (e) => cronSetField('deliver', e.target.value),
+          },
+          ...cronTargetOptions(ui, deliverValue).map((o) =>
+            el('option', { value: o.id, text: o.name, selected: o.id === deliverValue }),
+          ),
+        )
+      : // Free-text fallback (§11 D2): a dead picker is never the UI.
+        text('deliver', 'Deliver to', 'local');
+  const profileControl =
+    profiles.length > 1
+      ? el(
+          'select',
+          {
+            class: 'search-field cron-input',
+            'data-k': 'cron-f-profile',
+            'aria-label': 'Profile',
+            disabled: busy || undefined,
+            onchange: (e) => cronSetField('profile', e.target.value),
+          },
+          el('option', {
+            value: '',
+            text: 'CLI default',
+            selected: String(form.draft.profile ?? '') === '',
+          }),
+          ...profiles.map((p) =>
+            el('option', {
+              value: p.name,
+              text: p.name,
+              selected: p.name === form.draft.profile,
+            }),
+          ),
+        )
+      : null;
+  const preview = form.phase === 'preview' ? form.preview : null;
+  const previewErrors = preview != null && Array.isArray(preview.errors) ? preview.errors : [];
+  return el(
+    'div',
+    { class: 'cron-form' },
+    ui.jobId == null ? cronBlueprintGallery(ui) : null,
+    field('Name', text('name', 'Name', 'Morning brief')),
+    field(
+      'Prompt',
+      el(
+        'textarea',
+        {
+          class: 'search-field cron-input cron-textarea',
+          rows: 5,
+          placeholder: 'What should the agent do on schedule?',
+          'aria-label': 'Prompt',
+          'data-k': 'cron-f-prompt',
+          maxLength: CRON_FIELD_CAPS.prompt,
+          disabled: busy || undefined,
+          oninput: (e) => cronSetField('prompt', e.target.value),
+        },
+        form.draft.prompt ?? '',
+      ),
+    ),
+    field('Schedule', text('schedule', 'Schedule', '0 9 * * * — or "every morning"')),
+    field('Deliver to', deliverControl),
+    field('Model', text('model', 'Model', 'profile default')),
+    profileControl == null ? null : field('Profile', profileControl),
+    preview != null
+      ? el(
+          'div',
+          { class: 'cron-preview' },
+          el('p', {
+            class: 'cron-preview-title',
+            text: 'Preview — the normalized job (nothing is saved yet)',
+          }),
+          el(
+            'dl',
+            { class: 'kv' },
+            ...[
+              kvRow('Name', preview.job?.name),
+              kvRow('Schedule', preview.job?.schedule),
+              kvRow('Prompt', preview.job?.prompt ? truncate(preview.job.prompt, 160) : null),
+              kvRow('Deliver to', preview.job?.deliver),
+              kvRow('Model', preview.job?.model),
+              kvRow('Id', preview.job?.id),
+            ].flat(),
+          ),
+          previewErrors.length > 0
+            ? el(
+                'ul',
+                { class: 'cron-errors' },
+                ...previewErrors.map((e) =>
+                  el('li', { text: `${e.field ?? 'job'}: ${e.message ?? ''}` }),
+                ),
+              )
+            : null,
+        )
+      : null,
+    form.phase === 'error' && form.error != null
+      ? el('div', { class: 'chat-error', text: form.error.message })
+      : null,
+    el(
+      'div',
+      { class: 'cron-form-buttons' },
+      el('button', {
+        class: 'state-action',
+        type: 'button',
+        text: form.phase === 'previewing' ? 'Checking…' : 'Preview',
+        disabled: busy || undefined,
+        onclick: () => void cronPreviewForm(),
+      }),
+      el('button', {
+        class: 'state-action cron-primary',
+        type: 'button',
+        text:
+          form.phase === 'saving' ? 'Saving…' : ui.jobId != null ? 'Save changes' : 'Create job',
+        disabled: !cronFormCanSave(form) || undefined,
+        onclick: () => void cronSaveForm(),
+      }),
+      el('button', {
+        class: 'state-action',
+        type: 'button',
+        text: 'Cancel',
+        disabled: busy || undefined,
+        onclick: () => cronCancelForm(ui),
+      }),
+    ),
+  );
+}
+
+/** The D2 blueprint gallery (create mode): picking one prefills the slot fields. */
+function cronBlueprintGallery(ui) {
+  const bps = ui.blueprints;
+  const lead =
+    bps.phase === 'loading'
+      ? 'Reading the blueprints…'
+      : bps.phase === 'error'
+        ? 'The blueprint gallery could not be read — the plain form works on its own.'
+        : bps.list.length === 0
+          ? 'This desktop offers no blueprint routines.'
+          : 'Start from a blueprint, or fill the plain form below.';
+  return el(
+    'div',
+    { class: 'cron-gallery' },
+    el('p', { class: 'view-note', text: lead }),
+    bps.phase === 'ready' && bps.list.length > 0
+      ? group(
+          ...bps.list.map((bp) =>
+            el(
+              'div',
+              { class: 'row bp-row' },
+              el(
+                'span',
+                { class: 'row-main' },
+                el('span', {
+                  class: 'row-title',
+                  text:
+                    bp.title != null && String(bp.title) !== ''
+                      ? String(bp.title)
+                      : String(bp.key ?? 'Blueprint'),
+                }),
+                el('span', {
+                  class: 'row-meta',
+                  text: [bp.category, bp.description]
+                    .filter((x) => x != null && String(x) !== '')
+                    .join(' — '),
+                }),
+              ),
+              el(
+                'span',
+                { class: 'row-side' },
+                el('button', {
+                  class: 'state-action',
+                  type: 'button',
+                  text: 'Use',
+                  onclick: () => cronUseBlueprint(bp),
+                }),
+              ),
+            ),
+          ),
+        )
+      : null,
+  );
+}
+
+/** Switch the create form into blueprint mode: the slot inputs prefilled with defaults. */
+function cronUseBlueprint(bp) {
+  const ui = cronFormUI;
+  if (ui == null || ui.busy != null) return;
+  ui.mode = 'blueprint';
+  ui.bp = bp;
+  ui.values = Object.fromEntries(
+    (Array.isArray(bp?.fields) ? bp.fields : []).map((f) => [
+      String(f?.name ?? ''),
+      String(f?.default ?? ''),
+    ]),
+  );
+  ui.error = null;
+  render();
+}
+
+/** The blueprint slot form: one input per catalog field, created through instantiate. */
+function cronBlueprintForm(ui) {
+  const bp = ui.bp ?? {};
+  const fields = Array.isArray(bp.fields) ? bp.fields : [];
+  const busy = ui.busy != null;
+  return el(
+    'div',
+    { class: 'cron-form' },
+    bp.description != null && String(bp.description) !== ''
+      ? el('p', { class: 'view-note', text: String(bp.description) })
+      : null,
+    ...fields.map((f, index) => cronBlueprintField(ui, f, index)),
+    fields.length === 0
+      ? el('p', {
+          class: 'refresh-note',
+          text: 'This blueprint takes no settings — create it as it is.',
+        })
+      : null,
+    ui.error != null ? el('div', { class: 'chat-error', text: ui.error.message }) : null,
+    el(
+      'div',
+      { class: 'cron-form-buttons' },
+      el('button', {
+        class: 'state-action cron-primary',
+        type: 'button',
+        text: busy === 'instantiate' ? 'Creating…' : 'Create job',
+        disabled: busy || undefined,
+        onclick: () => void cronInstantiateSubmit(),
+      }),
+      el('button', {
+        class: 'state-action',
+        type: 'button',
+        text: 'Back',
+        disabled: busy || undefined,
+        onclick: () => {
+          const cur = cronFormUI;
+          if (cur == null) return;
+          cur.mode = 'job';
+          cur.bp = null;
+          cur.values = {};
+          cur.error = null;
+          render();
+        },
+      }),
+    ),
+  );
+}
+
+/** One blueprint slot: a select when the catalog lists options, a capped text input else. */
+function cronBlueprintField(ui, f, index) {
+  const name = String(f?.name ?? `value${index}`);
+  const label = f?.label != null && String(f.label) !== '' ? String(f.label) : name;
+  const value = ui.values[name] ?? '';
+  const opts = Array.isArray(f?.options) ? f.options.map(String) : [];
+  const control =
+    opts.length > 0
+      ? el(
+          'select',
+          {
+            class: 'search-field cron-input',
+            'data-k': `cron-bp-${name}`,
+            'aria-label': label,
+            disabled: ui.busy != null || undefined,
+            onchange: (e) => {
+              if (cronFormUI != null) cronFormUI.values[name] = e.target.value;
+            },
+          },
+          ...opts.map((o) => el('option', { value: o, text: o, selected: o === String(value) })),
+        )
+      : el('input', {
+          class: 'search-field cron-input',
+          type: 'text',
+          value: String(value ?? ''),
+          'data-k': `cron-bp-${name}`,
+          'aria-label': label,
+          autocomplete: 'off',
+          maxLength: CRON_FIELD_CAPS[name] ?? 500,
+          disabled: ui.busy != null || undefined,
+          oninput: (e) => {
+            if (cronFormUI != null) cronFormUI.values[name] = e.target.value;
+          },
+        });
+  return el(
+    'label',
+    { class: 'cron-field' },
+    el('span', { class: 'cron-field-label', text: label }),
+    control,
+  );
+}
+
+/** One draft edit: the reducer drops edits while a preview/save is in flight (§5.2). */
+function cronSetField(name, value) {
+  const ui = cronFormUI;
+  if (ui == null) return;
+  ui.form = cronFormReducer(ui.form, { type: 'setField', field: name, value });
+  render();
+}
+
+/** Preview (§5.3): the dry-run validate route answers with the normalized record + errors. */
+async function cronPreviewForm() {
+  const ui = cronFormUI;
+  if (ui == null) return;
+  const next = cronFormReducer(ui.form, { type: 'previewStart' });
+  if (next === ui.form) return; // busy: one action at a time (§5.2)
+  ui.form = next;
+  render();
+  const { job } = cronFormBody(ui.form);
+  try {
+    const body = await api.cronValidate(job);
+    if (cronFormUI !== ui) return; // navigated away mid-preview
+    ui.form = cronFormReducer(ui.form, { type: 'previewDone', body });
+  } catch (err) {
+    if (cronFormUI !== ui) return;
+    ui.form = cronFormReducer(ui.form, { type: 'previewFail', error: err });
+  }
+  render();
+}
+
+/**
+ * Save (§5.3): only from a clean preview. After the write the list refetches and the
+ * view lands on the stored job — the refetch is the truth. A 404 mid-edit means the job
+ * was removed on the desktop: back to the list.
+ */
+async function cronSaveForm() {
+  const ui = cronFormUI;
+  if (ui == null) return;
+  const next = cronFormReducer(ui.form, { type: 'saveStart' });
+  if (next === ui.form) return; // no save without a clean preview, or busy
+  ui.form = next;
+  render();
+  const { job, profile } = cronFormBody(ui.form);
+  try {
+    const body = await api.cronSave({ job, profile });
+    if (cronFormUI !== ui) return;
+    ui.form = cronFormReducer(ui.form, { type: 'saveDone', body });
+    setViewState('cron', { type: 'reset' }); // the list refetches — the refetch is the truth
+    const savedId = ui.form.saved?.id != null ? String(ui.form.saved.id) : '';
+    cronFormUI = null;
+    gotoHash(savedId !== '' ? buildHash('cron', savedId) : buildHash('cron'));
+  } catch (err) {
+    if (cronFormUI !== ui) return;
+    ui.form = cronFormReducer(ui.form, { type: 'saveFail', error: err });
+    const status = err != null && typeof err === 'object' ? err.status : undefined;
+    const code = err != null && typeof err === 'object' ? String(err.code ?? '') : '';
+    if (status === 404 || code === 'http_404' || code.includes('not_found')) {
+      // The job was removed on the desktop while editing (§5.3): back to the list.
+      cronFormUI = null;
+      gotoHash(buildHash('cron'));
+      return;
+    }
+    render(); // the typed error stays inline on the form
+  }
+}
+
+/** Leave the form without saving: back to the job's detail (edit) or the list (create). */
+function cronCancelForm(ui) {
+  cronFormUI = null;
+  gotoHash(ui.jobId != null ? buildHash('cron', ui.jobId) : buildHash('cron'));
+}
+
+/** Create from the blueprint gallery (§11 D2): the slot values go through instantiate. */
+async function cronInstantiateSubmit() {
+  const ui = cronFormUI;
+  if (ui == null || ui.mode !== 'blueprint' || ui.bp == null || ui.busy != null) return;
+  const key = ui.bp?.key != null ? String(ui.bp.key) : '';
+  if (key === '') {
+    ui.error = { code: 'bad_request', message: 'This blueprint has no key to instantiate.' };
+    render();
+    return;
+  }
+  ui.busy = 'instantiate';
+  ui.error = null;
+  render();
+  try {
+    const body = await api.cronInstantiate(key, { ...ui.values });
+    if (cronFormUI !== ui) return;
+    const savedId = body?.job?.id != null ? String(body.job.id) : '';
+    setViewState('cron', { type: 'reset' });
+    cronFormUI = null;
+    gotoHash(savedId !== '' ? buildHash('cron', savedId) : buildHash('cron'));
+  } catch (err) {
+    if (cronFormUI !== ui) return;
+    ui.busy = null;
+    ui.error = normalizeError(err);
+    render();
   }
 }
 
@@ -1642,6 +2949,17 @@ const HUB_VIEWS = new Set([
   'more',
 ]);
 
+/**
+ * The chat-surface key a route maps to: 'chat:new' for the new-chat screen and
+ * `session:<id>` for a session transcript. Null for every other route — used to tell
+ * whether an in-flight stream still belongs to the view being rendered (§3.4).
+ */
+function routeChatKey(view, param) {
+  if (view === 'chat') return 'chat:new';
+  if (view === 'sessions' && param != null) return `session:${param}`;
+  return null;
+}
+
 /** Renders the current hash route: title, tab highlight, then the view node (sequence-guarded). */
 async function render() {
   const seq = ++renderSeq;
@@ -1650,6 +2968,38 @@ async function render() {
 
   // The session-detail rename/delete UI only lives while that session's detail is open.
   if (view !== 'sessions' || param == null) sessionDetailMode = null;
+  // The cron detail's transient UI lives only while that job's detail is open; the
+  // new/edit form view keys itself separately (cronFormUI.key).
+  if (view !== 'cron') {
+    cronDetailUI = null;
+    cronFormUI = null;
+  }
+
+  // Leaving a chat surface aborts the send (§3.4) and drops its transient state. The
+  // turn may still land server-side (the session transcript carries it); this view
+  // simply stops showing it.
+  const chatKey = routeChatKey(view, param);
+  if (state.chat.key != null && chatKey !== state.chat.key) {
+    if (state.chat.stream != null) {
+      try {
+        state.chat.stream.controller.abort();
+      } catch {
+        /* the controller may already be settled — nothing to abort */
+      }
+    }
+    state.chat = { key: null, sending: false, error: null, stream: null, note: null };
+  }
+  // Prompt cards are scoped to one chat surface: a key change drops them (the
+  // session's own D1 restore re-fetches when its detail mounts again).
+  if (state.prompts.key !== chatKey) {
+    state.prompts = {
+      key: chatKey,
+      items: [],
+      note: null,
+      restoredFor: null,
+      acked: state.prompts.acked,
+    };
+  }
 
   // Stop status polling when leaving the status view.
   if (view !== 'status' && state.statusTimer != null) {
@@ -1664,24 +3014,38 @@ async function render() {
     else tab.removeAttribute('aria-current');
   }
 
-  // Keep the search field focused across re-renders (typing filters the list).
-  const wasSearching =
-    view === 'sessions' &&
-    document.activeElement != null &&
-    document.activeElement.classList?.contains('search-field');
+  // Preserve focus + caret across re-renders for any field carrying a data-k key
+  // (the sessions search box, the cron form's fields) — a rebuild per keystroke would
+  // otherwise drop the caret to the end and break typing.
+  const active = document.activeElement;
+  const focusK = active != null && active.dataset != null ? (active.dataset.k ?? null) : null;
+  const selStart =
+    active != null && typeof active.selectionStart === 'number' ? active.selectionStart : null;
+  const selEnd =
+    active != null && typeof active.selectionEnd === 'number' ? active.selectionEnd : null;
 
   const renderer = RENDERERS[view] ?? RENDERERS[DEFAULT_VIEW];
   const node = await renderer(param);
   if (seq !== renderSeq) return; // a newer navigation won
   $main.replaceChildren(node);
-  if (wasSearching) {
-    const search = $main.querySelector('.search-field');
-    if (search) {
-      search.focus();
-      const end = search.value.length;
-      search.setSelectionRange(end, end);
+
+  if (focusK != null) {
+    const again = $main.querySelector(`[data-k="${focusK}"]`);
+    if (again != null) {
+      again.focus();
+      if (selStart != null && typeof again.setSelectionRange === 'function') {
+        try {
+          again.setSelectionRange(selStart, selEnd ?? selStart);
+        } catch {
+          /* some input types (number/email) reject an explicit selection */
+        }
+      }
     }
   }
+
+  // Capture the live streaming bubble's body node so delta frames can update its text in
+  // place (§3.3) — a full pane rebuild per chunk is what made desktop streaming jank.
+  streamBodyNode = $main.querySelector('.bubble.pending .bubble-body');
 }
 
 // Token handoff — also re-run on fragment-only changes (no reload), so a

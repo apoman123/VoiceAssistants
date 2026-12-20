@@ -5,6 +5,14 @@
 // - JSON error normalization: every failure becomes { code, message, status }
 // - extractTokenFromHash is PURE (no DOM) so it can be unit-tested in node.
 
+import {
+  createStreamState,
+  DEAD_STREAM_MS,
+  markStreamDead,
+  parseNdjsonChunk,
+  reduceStreamEvent,
+} from './stream.js';
+
 export const TOKEN_STORAGE_KEY = 'hermes.mobile.token';
 export const DESKTOP_URL_STORAGE_KEY = 'hermes.mobile.desktopUrl';
 
@@ -170,6 +178,52 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
     }
   }
 
+  /** Standard request headers: Accept (+ optional content-type) and the Bearer token when paired. */
+  function buildHeaders({ contentType = null, accept = 'application/json' } = {}) {
+    const headers = { Accept: accept };
+    const token = getToken();
+    if (token != null) headers.Authorization = `Bearer ${token}`;
+    if (contentType != null) headers['Content-Type'] = contentType;
+    return headers;
+  }
+
+  function networkError() {
+    const e = new Error('Could not reach the desktop server.');
+    e.code = 'network';
+    e.status = 0;
+    return e;
+  }
+
+  /** Parse a response body text as JSON; null when empty or unparseable. */
+  function parseBodyText(text) {
+    if (!text) return null;
+    try {
+      return JSON.parse(text);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * The shared { code, message, status } normalization for a failed reply:
+   * the server's { error: { code, message } } when usable, else http_<status>.
+   */
+  function httpError(res, body) {
+    const serverError =
+      body != null && typeof body === 'object' && body.error != null ? body.error : null;
+    const e = new Error(
+      serverError != null && serverError.message != null
+        ? String(serverError.message)
+        : `Request failed (${res.status}).`,
+    );
+    e.code =
+      serverError != null && serverError.code != null
+        ? String(serverError.code)
+        : `http_${res.status}`;
+    e.status = res.status;
+    return e;
+  }
+
   /**
    * Request json (GET by default; the chat route POSTs a JSON body). Resolves with the parsed
    * body on 2xx.
@@ -181,51 +235,20 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
    */
   async function request(path, { method = 'GET', payload = null, signal } = {}) {
     const url = `${resolveBase()}${path.startsWith('/') ? path : `/${path}`}`;
-    const headers = { Accept: 'application/json' };
-    const token = getToken();
-    if (token != null) headers.Authorization = `Bearer ${token}`;
+    const headers = buildHeaders(payload != null ? { contentType: 'application/json' } : {});
     const init = { method, headers, signal };
-    if (payload != null) {
-      headers['Content-Type'] = 'application/json';
-      init.body = JSON.stringify(payload);
-    }
+    if (payload != null) init.body = JSON.stringify(payload);
 
     let res;
     try {
       res = await doFetch(url, init);
     } catch (err) {
       if (err != null && err.name === 'AbortError') throw abortError();
-      const e = new Error('Could not reach the desktop server.');
-      e.code = 'network';
-      e.status = 0;
-      throw e;
+      throw networkError();
     }
 
-    let body = null;
-    const text = await res.text().catch(() => '');
-    if (text) {
-      try {
-        body = JSON.parse(text);
-      } catch {
-        body = null;
-      }
-    }
-
-    if (!res.ok) {
-      const serverError =
-        body != null && typeof body === 'object' && body.error != null ? body.error : null;
-      const e = new Error(
-        serverError != null && serverError.message != null
-          ? String(serverError.message)
-          : `Request failed (${res.status}).`,
-      );
-      e.code =
-        serverError != null && serverError.code != null
-          ? String(serverError.code)
-          : `http_${res.status}`;
-      e.status = res.status;
-      throw e;
-    }
+    const body = parseBodyText(await res.text().catch(() => ''));
+    if (!res.ok) throw httpError(res, body);
     if (body == null) {
       const e = new Error('Server returned an unreadable response.');
       e.code = 'bad_response';
@@ -233,6 +256,144 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
       throw e;
     }
     return body;
+  }
+
+  /**
+   * Streaming chat round-trip (§2.1, §3.5): POST /hermes/chat/stream and read
+   * the NDJSON body frame by frame, handing every parsed frame to `onFrame` in
+   * arrival order. Resolves with the final lib/stream.js state —
+   * { text, prompts, terminal, dead, ... }: `terminal` is the done/error frame,
+   * and `dead: true` means the stream ended WITHOUT one (the 45 s liveness
+   * budget ran out, §3.4, or the connection dropped) — the reply may still land
+   * server-side, so the view shows its connection-lost note instead of an error.
+   *
+   * Degrade (§3.4): a webview without response-body streaming gets the one-shot
+   * /hermes/chat route instead, with start + done frames synthesized locally so
+   * the view keeps a single path. Non-200 answers are plain JSON errors and
+   * normalize through the same { code, message, status } contract as request().
+   *
+   * @param {object} chatBody  { text, profile?, sessionId?, execMode? } — the one-shot chat body
+   * @param {object} [opts]    { onFrame?, signal?, deadMs? }; deadMs defaults to
+   *                           the frozen 45 s budget — a non-positive or
+   *                           non-finite value disables the liveness check
+   */
+  async function chatStream(
+    { text, profile, sessionId, execMode } = {},
+    { onFrame = null, signal = null, deadMs = DEAD_STREAM_MS } = {},
+  ) {
+    const bodyPayload = { text, profile, sessionId, execMode };
+    if (signal != null && signal.aborted === true) throw abortError();
+    let res;
+    try {
+      res = await doFetch(`${resolveBase()}/hermes/chat/stream`, {
+        method: 'POST',
+        headers: buildHeaders({ contentType: 'application/json', accept: 'application/x-ndjson' }),
+        body: JSON.stringify(bodyPayload),
+        signal,
+      });
+    } catch (err) {
+      if (err != null && err.name === 'AbortError') throw abortError();
+      throw networkError();
+    }
+
+    // §2.1: non-200 answers are plain JSON in the { error: { code, message } } shape.
+    if (!res.ok) throw httpError(res, parseBodyText(await res.text().catch(() => '')));
+
+    // §2.1: content-type is checked before parsing NDJSON — a 200 that is not
+    // the stream contract is off-contract (proxy interposition), never frames.
+    const resHeaders = typeof res.headers?.get === 'function' ? res.headers : null;
+    const contentType =
+      resHeaders != null ? String(resHeaders.get('content-type') ?? '').toLowerCase() : '';
+    if (contentType !== '' && !contentType.includes('x-ndjson')) {
+      const parsed = parseBodyText(await res.text().catch(() => ''));
+      if (parsed != null && typeof parsed === 'object' && parsed.error != null) {
+        throw httpError(res, parsed);
+      }
+      const e = new Error('Server returned an unreadable response.');
+      e.code = 'bad_response';
+      e.status = res.status;
+      throw e;
+    }
+
+    // §3.4 degrade: no response-body reader in this webview — the one-shot
+    // route answers, and start + done frames are synthesized so the view
+    // keeps a single path.
+    if (res.body == null || typeof res.body.getReader !== 'function') {
+      const one = await request('/hermes/chat', {
+        method: 'POST',
+        payload: bodyPayload,
+        signal,
+      });
+      const start = { t: 'start' };
+      const done = {
+        t: 'done',
+        reply: one != null && typeof one.reply === 'string' ? one.reply : '',
+        sessionId: one != null && one.sessionId != null ? one.sessionId : null,
+      };
+      if (onFrame != null) {
+        onFrame(start);
+        onFrame(done);
+      }
+      return reduceStreamEvent(reduceStreamEvent(createStreamState(Date.now()), start), done);
+    }
+
+    // Stream path: buffered NDJSON parsing + the frame reducer (lib/stream.js).
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let state = createStreamState(Date.now());
+    let buffer = '';
+    let deadTimer = null;
+    const armDeadTimer = () => {
+      if (deadTimer != null) clearTimeout(deadTimer);
+      deadTimer = null;
+      if (!Number.isFinite(deadMs) || deadMs <= 0) return; // liveness check off
+      // §3.4: any bytes reset the budget. When it runs out, cancel the body so
+      // a stalled read() unblocks and the loop exits with the dead verdict.
+      deadTimer = setTimeout(() => {
+        try {
+          Promise.resolve(reader.cancel()).catch(() => {});
+        } catch {
+          /* stream already closed */
+        }
+      }, deadMs);
+    };
+    try {
+      armDeadTimer();
+      for (;;) {
+        let chunk;
+        try {
+          const read = await reader.read();
+          if (read.done === true) break;
+          chunk = read.value;
+        } catch (err) {
+          if (err != null && err.name === 'AbortError') throw abortError();
+          // Mid-stream transport failure without a terminal frame: the same honest
+          // outcome as a dead stream — the view shows the connection-lost note.
+          if (state.terminal == null) return markStreamDead(state);
+          throw err;
+        }
+        armDeadTimer();
+        buffer += decoder.decode(chunk, { stream: true });
+        const { frames, rest } = parseNdjsonChunk(buffer);
+        buffer = rest;
+        for (const frame of frames) {
+          state = reduceStreamEvent(state, frame, Date.now());
+          if (onFrame != null) onFrame(frame);
+          if (state.terminal != null) break; // §2.1: one terminal frame, then the end
+        }
+        if (state.terminal != null) break;
+      }
+    } finally {
+      if (deadTimer != null) clearTimeout(deadTimer);
+      try {
+        Promise.resolve(reader.cancel()).catch(() => {});
+      } catch {
+        /* stream already closed */
+      }
+    }
+    // Ended — naturally or via the liveness budget — without a terminal frame.
+    if (state.terminal == null) return markStreamDead(state);
+    return state;
   }
 
   function abortError() {
@@ -358,6 +519,115 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
       request(`/agents/${enc(provider)}/chat`, {
         method: 'POST',
         payload: { text, sessionId, execMode, profile },
+      }),
+    // ── LAN streaming chat + gateway prompts (spec §2.1-§2.2, §3.5) ─────────
+    // chatStream is the async function above; the rest mirror one route each.
+    chatStream,
+    /**
+     * Answer one delivered clarify/approval prompt (§2.2): the frame id ONLY —
+     * fence keys never ride RPC params (the gateway schema is extra=forbid).
+     * Approval shape: { id, result: { choice, all? } }; clarify shape:
+     * { id, locks?: [{ question_id, answer }], result: { answers, outcome } }.
+     */
+    promptRespond: ({ id, locks, result } = {}) =>
+      request('/hermes/chat/prompt', {
+        method: 'POST',
+        payload: {
+          id,
+          ...(locks != null ? { locks } : {}),
+          ...(result != null ? { result } : {}),
+        },
+      }),
+    /**
+     * Courtesy ack so the gateway's approval timeout clock starts (§2.2). The
+     * wire keys are snake_case; failures are the view's to ignore (a reaped
+     * session answering not_found is fine — desktop precedent).
+     */
+    promptAck: (sessionId, requestId) =>
+      request('/hermes/chat/prompt/ack', {
+        method: 'POST',
+        payload: { session_id: sessionId, request_id: requestId },
+      }),
+    /** D1 (§11): the session's open prompts, re-delivered in stream frame shape. */
+    chatPrompts: (sessionId) =>
+      request(`/hermes/chat/prompts?sessionId=${encodeURIComponent(String(sessionId ?? ''))}`),
+    // ── Cron writes (spec §2.3, §5) — gateway-backed; 503 when the gateway is down
+    /** Create (no job.id) or update (job.id present) one scheduled job. */
+    cronSave: ({ job, profile } = {}) =>
+      request('/hermes/cron', {
+        method: 'POST',
+        payload: { job, ...(profile != null && profile !== '' ? { profile } : {}) },
+      }),
+    /** Dry-run preview: normalization + caps only, zero gateway side effects. */
+    cronValidate: (job) => request('/hermes/cron/validate', { method: 'POST', payload: { job } }),
+    /**
+     * One lifecycle verb (pause/resume/trigger/cancel/delete). Delete is the
+     * irreversibly destructive one: pass confirm: true ONLY after the inline
+     * two-step confirm — the server answers 400 confirm_required otherwise.
+     */
+    cronAction: (id, verb, { confirm = false, profile } = {}) =>
+      request(`/hermes/cron/${enc(id)}/action`, {
+        method: 'POST',
+        payload: {
+          verb,
+          ...(confirm === true ? { confirm: true } : {}),
+          ...(profile != null && profile !== '' ? { profile } : {}),
+        },
+      }),
+    /** Run one job now (the gateway's synchronous trigger, 120 s budget). */
+    cronFire: (id, { profile } = {}) =>
+      request(`/hermes/cron/${enc(id)}/fire`, {
+        method: 'POST',
+        payload: profile != null && profile !== '' ? { profile } : {},
+      }),
+    // ── D2 (§11): blueprint gallery, delivery targets, instantiate — frozen signatures
+    /** The built-in + plugin blueprint catalog ({ blueprints }). */
+    cronBlueprints: () => request('/hermes/cron/blueprints'),
+    /** Delivery targets for the deliver dropdown ({ targets }); empty -> free text. */
+    cronTargets: () => request('/hermes/cron/targets'),
+    /** Instantiate one blueprint: body { key, ...fieldValues } (key required, capped like ids). */
+    cronInstantiate: (key, values) =>
+      request('/hermes/cron/instantiate', {
+        method: 'POST',
+        payload: { key, ...(values != null && typeof values === 'object' ? values : {}) },
+      }),
+    // ── Abilities writes (spec §2.4, §6) — gateway-backed; toggles are reversible,
+    // MCP delete is not (confirm: true only after the inline two-step).
+    /** Enable/disable one MCP server; 409 = plugin-provided (not user-toggleable). */
+    mcpSetEnabled: (name, enabled, { profile } = {}) =>
+      request(`/hermes/mcp/${enc(name)}/enabled`, {
+        method: 'POST',
+        payload: { enabled, ...(profile != null && profile !== '' ? { profile } : {}) },
+      }),
+    /** Probe one MCP server (a failed probe is a 200 RESULT, never an error). */
+    mcpTest: (name, { profile, timeoutMs } = {}) =>
+      request(`/hermes/mcp/${enc(name)}/test`, {
+        method: 'POST',
+        payload: {
+          ...(profile != null && profile !== '' ? { profile } : {}),
+          ...(Number.isFinite(timeoutMs) ? { timeout_ms: timeoutMs } : {}),
+        },
+      }),
+    /** Remove one MCP server — the family's destructive verb; confirm-gated. */
+    mcpRemove: (name, { confirm = false, profile } = {}) =>
+      request(`/hermes/mcp/${enc(name)}/delete`, {
+        method: 'POST',
+        payload: {
+          ...(confirm === true ? { confirm: true } : {}),
+          ...(profile != null && profile !== '' ? { profile } : {}),
+        },
+      }),
+    /** Enable/disable one skill (the echo is the request — refetch the list after). */
+    skillSetEnabled: (name, enabled, { profile } = {}) =>
+      request(`/hermes/skills/${enc(name)}/enabled`, {
+        method: 'POST',
+        payload: { enabled, ...(profile != null && profile !== '' ? { profile } : {}) },
+      }),
+    /** Lock/unlock one skill (404 = stale row — treat it as removed, refetch). */
+    skillSetLocked: (name, locked, { profile } = {}) =>
+      request(`/hermes/skills/${enc(name)}/locked`, {
+        method: 'POST',
+        payload: { locked, ...(profile != null && profile !== '' ? { profile } : {}) },
       }),
   };
 }

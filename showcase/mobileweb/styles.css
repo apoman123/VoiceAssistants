@@ -1002,3 +1002,491 @@ body {
   border-color: var(--ui-accent);
   color: #0b1220;
 }
+
+/* ── Streaming chat bubble (§3.3) ──────────────────────────────────── */
+
+/* Once deltas land, the pending bubble carries the live text: normal colour,
+   no italic, with a blinking caret after the accumulated reply. */
+.bubble.pending.streaming .bubble-body {
+  color: var(--ui-text-primary);
+  font-style: normal;
+}
+
+.bubble.pending.streaming .bubble-body::after {
+  content: '▍';
+  margin-left: 0.125rem;
+  color: var(--ui-accent);
+  animation: stream-caret 1s steps(2, start) infinite;
+}
+
+@keyframes stream-caret {
+  50% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bubble.pending.streaming .bubble-body::after {
+    animation: none;
+  }
+}
+
+/* ── Dead-stream note (§3.4) ───────────────────────────────────────── */
+
+/* The connection dropped without a terminal frame: an honest note with a
+   link to the session — never an automatic retry. */
+.chat-lost-note {
+  padding: 0.625rem 0.875rem;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: var(--radius-md);
+  color: var(--ui-text-secondary);
+  font-size: 0.8125rem;
+}
+
+.chat-lost-note a {
+  color: var(--ui-accent);
+}
+
+/* ── Gateway clarify/approval cards (§4.5) ─────────────────────────── */
+
+.prompt-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.prompt-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+  padding: 0.75rem 0.875rem;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: var(--radius-lg);
+  background: var(--ui-bg-elevated);
+}
+
+.prompt-card-title {
+  margin: 0;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ui-text-tertiary);
+}
+
+.prompt-q {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.prompt-q-text {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--ui-text-primary);
+}
+
+.prompt-desc {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--ui-text-secondary);
+}
+
+/* The approval's command block: the transcript's inline-code shell. */
+.approval-cmd {
+  margin: 0;
+  padding: 0.5rem 0.625rem;
+  max-height: 10rem;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  background: var(--ui-inline-code-background);
+  color: var(--ui-inline-code-foreground);
+  font-family: var(--dt-font-mono);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.prompt-choices {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.prompt-choice {
+  min-height: 2.25rem;
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--ui-stroke-tertiary);
+  border-radius: 999px;
+  background: none;
+  color: var(--ui-text-secondary);
+  font: inherit;
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+
+.prompt-choice:hover {
+  background: var(--ui-control-hover-background);
+}
+
+/* Selected: multi-select toggles and single-select answers (§4.5). */
+.prompt-choice.on {
+  border-color: var(--ui-stroke-primary);
+  background: var(--ui-bg-primary);
+  color: var(--ui-text-primary);
+}
+
+.prompt-choice-allow {
+  border-color: var(--ui-stroke-primary);
+  color: var(--ui-text-primary);
+}
+
+.prompt-choice:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* The free-text answer input beside the choices (§4.5). */
+.prompt-input {
+  flex: 1;
+  min-width: 8rem;
+  min-height: 2.25rem;
+  padding: 0.375rem 0.625rem;
+  border: 1px solid var(--ui-stroke-tertiary);
+  border-radius: var(--radius-md);
+  background: var(--ui-bg-editor);
+  color: var(--ui-text-primary);
+  font: inherit;
+  font-size: 0.875rem;
+}
+
+.prompt-input::placeholder {
+  color: var(--ui-text-quaternary);
+}
+
+.prompt-send {
+  align-self: flex-start;
+  min-height: 2.25rem;
+  padding: 0.25rem 1rem;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--ui-bg-secondary);
+  color: var(--ui-text-primary);
+  font: inherit;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+.prompt-send:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.prompt-error {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--ui-red);
+}
+
+.prompt-note {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: var(--radius-md);
+  color: var(--ui-text-secondary);
+  font-size: 0.8125rem;
+}
+
+/* ── Cron detail actions + two-step confirm (§5.2, §5.3) ───────────── */
+
+.cron-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.cron-actions .state-action,
+.cron-confirm-buttons .state-action {
+  margin-top: 0;
+}
+
+.cron-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+  margin-bottom: 0.75rem;
+  padding: 0.75rem 0.875rem;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: var(--radius-lg);
+  background: var(--ui-bg-elevated);
+}
+
+.cron-confirm-text {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--ui-text-primary);
+}
+
+.cron-confirm-buttons {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.cron-danger {
+  color: var(--ui-red);
+}
+
+/* The inline outcome line after a lifecycle verb: success / 409 / typed error. */
+.cron-note {
+  margin-bottom: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: var(--radius-md);
+  font-size: 0.8125rem;
+  color: var(--ui-text-secondary);
+}
+
+.cron-note[data-tone='ok'] {
+  color: var(--ui-green);
+}
+
+.cron-note[data-tone='warn'] {
+  color: var(--ui-yellow);
+}
+
+.cron-note[data-tone='error'] {
+  color: var(--ui-red);
+}
+
+/* ── Cron new/edit form (§5.3) + blueprint gallery (§11 D2) ────────── */
+
+.cron-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.cron-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.cron-field-label {
+  font-size: 0.75rem;
+  color: var(--ui-text-tertiary);
+}
+
+/* The form fields ride .search-field's shell; the grid supplies the spacing. */
+.cron-form .search-field {
+  margin-bottom: 0;
+}
+
+.cron-textarea {
+  resize: vertical;
+  font-family: var(--dt-font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.cron-form-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.cron-form-buttons .state-action {
+  margin-top: 0;
+}
+
+.cron-primary {
+  background: var(--ui-bg-primary);
+  font-weight: 600;
+}
+
+/* The Preview panel: the normalized record + per-field errors, inline. */
+.cron-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem 0.875rem;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: var(--radius-lg);
+  background: var(--ui-bg-editor);
+}
+
+.cron-preview-title {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--ui-text-tertiary);
+}
+
+.cron-errors {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin: 0;
+  padding-left: 1.25rem;
+  font-size: 0.8125rem;
+  color: var(--ui-red);
+}
+
+/* ── Abilities write rows (§6.2, §6.3) ─────────────────────────────── */
+
+/* The ability rows wrap .row in a div (hint/probe/confirm lines sit below),
+   so the group's hairline moves to the wrapper — same single-hairline look. */
+.ability-row {
+  border-bottom: 1px solid var(--ui-stroke-quaternary);
+}
+
+.ability-row:last-child {
+  border-bottom: 0;
+}
+
+.ability-row .row {
+  border-bottom: 0;
+}
+
+/* The row-side column becomes a horizontal control cluster. */
+.ability-side {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+/* The switch-style enable toggle (skills + MCP rows). */
+.switch-toggle {
+  position: relative;
+  width: 2.75rem;
+  height: 1.625rem;
+  flex-shrink: 0;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: 999px;
+  background: var(--ui-bg-quaternary);
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.switch-toggle::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 0.1875rem;
+  width: 1.125rem;
+  height: 1.125rem;
+  border-radius: 50%;
+  background: var(--ui-text-tertiary);
+  transform: translateY(-50%);
+  transition:
+    left 0.15s ease,
+    background 0.15s ease;
+}
+
+.switch-toggle.on {
+  background: var(--ui-bg-primary);
+  border-color: var(--ui-stroke-primary);
+}
+
+.switch-toggle.on::after {
+  left: calc(100% - 1.3125rem);
+  background: var(--ui-accent);
+}
+
+.switch-toggle:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .switch-toggle,
+  .switch-toggle::after {
+    transition: none;
+  }
+}
+
+.ability-btn {
+  min-height: 2rem;
+  padding: 0.25rem 0.625rem;
+  border: 1px solid var(--ui-stroke-tertiary);
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--ui-text-secondary);
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.ability-btn:hover {
+  background: var(--ui-control-hover-background);
+}
+
+.ability-btn-danger {
+  color: var(--ui-red);
+}
+
+.ability-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* The lock hint line (desktop's copy) under a locked skill row. */
+.ability-hint {
+  margin: 0;
+  padding: 0 0.875rem 0.5rem;
+  font-size: 0.75rem;
+  color: var(--ui-text-tertiary);
+}
+
+/* One row's failed-write note with its Dismiss button (§6.2). */
+.ability-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.375rem 0.875rem 0.5rem;
+  font-size: 0.75rem;
+  color: var(--ui-red);
+}
+
+/* The MCP probe's inline verdict (§6.2: a failed probe is data, not an error). */
+.probe-line {
+  margin: 0;
+  padding: 0 0.875rem 0.5rem;
+  font-size: 0.75rem;
+  color: var(--ui-text-tertiary);
+}
+
+.probe-ok {
+  color: var(--ui-green);
+}
+
+.probe-bad {
+  color: var(--ui-red);
+}
+
+/* The page-level outcome note (MCP remove + refetch results). */
+.ability-note {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: var(--radius-md);
+  font-size: 0.8125rem;
+  color: var(--ui-text-secondary);
+}
+
+.ability-note[data-tone='ok'] {
+  color: var(--ui-green);
+}
+
+.ability-note[data-tone='warn'] {
+  color: var(--ui-yellow);
+}
+
+.ability-note[data-tone='error'] {
+  color: var(--ui-red);
+}
