@@ -461,11 +461,7 @@ window.AgentsConsole = (() => {
         pane.scrollTop = saved.get(paneId);
       if (typeof pane.querySelector === 'function') {
         const threads = pane.querySelector('.hz-threads');
-        if (
-          threads &&
-          saved.has(`${paneId}|threads`) &&
-          typeof threads.scrollTop === 'number'
-        )
+        if (threads && saved.has(`${paneId}|threads`) && typeof threads.scrollTop === 'number')
           threads.scrollTop = saved.get(`${paneId}|threads`);
       }
     });
