@@ -16,8 +16,8 @@
     "build": "bash bundle.sh",
     "test": "node test/run.mjs",
     "test:live": "node bench/memory.mjs",
-    "format": "prettier --write . ../../voiceassistants ../../panel ../../onboarding",
-    "format:check": "prettier --check . ../../voiceassistants ../../panel ../../onboarding",
+    "format": "prettier --write . ../../voiceassistants ../../panel ../../onboarding ../../mobileweb",
+    "format:check": "prettier --check . ../../voiceassistants ../../panel ../../onboarding ../../mobileweb",
     "coverage": "c8 --all --src . --exclude \"test/**\" --exclude \"bench/**\" --exclude \"node_modules/**\" --exclude \"beats/**\" --exclude \"dist/**\" --reporter=text-summary --reporter=json-summary node test/run.mjs"
   },
   "dependencies": {
