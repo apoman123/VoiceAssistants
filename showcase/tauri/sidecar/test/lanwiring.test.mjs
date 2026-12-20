@@ -619,3 +619,53 @@ test('the sidekick wiring is pinned in source and mirrors its desktop precedents
   ])
     assert.ok(clone.includes(fragment), `cloneFishVoice contains ${fragment}`);
 });
+
+test('the remote-access wiring is pinned: actions, the lazy tunnel import, the seam and the quit close', () => {
+  const lan = fs.readFileSync(new URL('../lancontrol.mjs', import.meta.url), 'utf8');
+  const src = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
+  const flat = (s) => s.replace(/\s+/g, ' ');
+  const flatLan = flat(lan);
+  // The wire actions ride the same lan_control dispatch as the LAN toggle.
+  assert.ok(
+    flatLan.includes(
+      "const LAN_ACTIONS = ['status', 'enable', 'disable', 'reset', 'remote-start', 'remote-stop'];",
+    ),
+    'the action allow-list carries remote-start / remote-stop',
+  );
+  assert.ok(
+    flatLan.includes(
+      "const LAN_METHODS = { 'remote-start': 'remoteStart', 'remote-stop': 'remoteStop' };",
+    ),
+    'the dashed actions map onto the camelCase methods',
+  );
+  // The tunnel module is lazy: imported inside the remote-start path behind the tunnelImpl seam,
+  // never at the top level — a boot-time import would load tunnel.mjs (and with it the data-dir
+  // migration) for every sidekick run and break the offline tests' injection seam.
+  assert.ok(!/^import[^\n]*tunnel\.mjs/m.test(lan), 'tunnel.mjs is never a top-level import');
+  assert.ok(
+    flatLan.includes("const mod = tunnelImpl ?? (tunnelMod ??= await import('./tunnel.mjs'));"),
+    'the module resolves lazily behind the tunnelImpl seam',
+  );
+  // status() mirrors the lifecycle but never the token; remoteUrl (token inside) only rides the
+  // action results that already hand it out once.
+  assert.ok(flatLan.includes('remote: remoteStatus()'), 'status() mirrors the tunnel lifecycle');
+  assert.ok(flatLan.includes('/m/#token='), 'remoteUrl is <tunnel url>/m/#token=<token>');
+  const stAt = lan.indexOf('const status = () => ({');
+  assert.ok(stAt >= 0, 'status() exists in lancontrol.mjs');
+  const stSlice = lan.slice(stAt, lan.indexOf('});', stAt));
+  assert.ok(!stSlice.includes('remoteUrl'), 'status() never carries remoteUrl');
+  assert.ok(
+    flatLan.includes('remoteUrl: remoteUrlFor(token)'),
+    'the pairing payloads carry remoteUrl',
+  );
+  // sidekick: the dispatch is untouched, and the quit path closes lan control (tunnel included),
+  // so an app restart never orphans a cloudflared child.
+  assert.ok(
+    flat(src).includes('handleLanControl(m, lanCtl)'),
+    'the lan_control dispatch is intact',
+  );
+  assert.ok(
+    flat(src).includes('lanCtl.close().catch(() => {});'),
+    'the quit handler closes lan control',
+  );
+});

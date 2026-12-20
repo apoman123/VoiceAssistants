@@ -7936,6 +7936,10 @@ createInterface({ input: process.stdin })
     Promise.race([flushWrites(), new Promise((r) => setTimeout(r, 3000))]).finally(() =>
       process.exit(0),
     );
+    // Remote access layers a cloudflared child on top of the LAN server: stop it here so an app
+    // restart never orphans a tunnel. lanControl's stop is synchronous, so it lands before the
+    // exit race can; the server close is best-effort and the process takes it down anyway.
+    lanCtl.close().catch(() => {});
   });
 
 /**
