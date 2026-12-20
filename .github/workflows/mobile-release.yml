@@ -64,6 +64,14 @@ jobs:
       - name: Init the Android project
         run: tauri android init --ci
 
+      # Same camera-permission injection as mobile-android.yml: gen/ is regenerated per
+      # build, so the manifest declaration lib/qscan.js's QR scan needs is patched in right
+      # after init (idempotent). Runs for both the signed-release and the debug-fallback
+      # legs below.
+      - name: Declare the camera permission
+        working-directory: ${{ github.workspace }}
+        run: bash .github/scripts/patch-android-manifest.sh
+
       # tauri-cli has no first-class Android signing config (checked 2.13.1: the config schema and the
       # gradle template carry no keystore wiring), so the generated project is patched right after init —
       # same pattern as the iOS Info.plist patch below (.github/scripts/patch-android-signing.sh writes

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Patches the CI-generated iOS Info.plist with the two keys the Hermes mobile app
-# needs to reach the desktop over the LAN:
+# Patches the CI-generated iOS Info.plist with the keys the Hermes mobile app needs to
+# reach the desktop over the LAN and to scan the pairing QR:
 #
 #   NSAppTransportSecurity -> NSAllowsLocalNetworking = true
 #       ATS disallows plain http:// by default; this key exempts unqualified
@@ -11,6 +11,11 @@
 #   NSLocalNetworkUsageDescription = "<purpose string>"
 #       Required by iOS 14+ for the local-network permission prompt; without it
 #       the OS kills the connection attempt.
+#   NSCameraUsageDescription = "<purpose string>"
+#       Required for camera access: without it the OS kills the app the moment
+#       getUserMedia({video}) runs. The QR pairing scan (lib/qscan.js) is the
+#       app's only camera user; WKWebView has no BarcodeDetector, so that scan
+#       decodes through the vendored jsQR.
 #
 # Idempotent: every key is added only when missing, so a re-run (or a Tauri
 # template that already carries one of them) exits 0 with no changes. Call it
@@ -24,6 +29,7 @@ set -euo pipefail
 PLISTBUDDY="${PLISTBUDDY:-/usr/libexec/PlistBuddy}"
 
 USAGE_DESCRIPTION='Hermes connects to the Hermes desktop app on your local network to show your sessions and chat.'
+CAMERA_USAGE_DESCRIPTION="Scans the desktop app's pairing QR code to connect this phone."
 
 # Resolve the repo from this script's own location (.github/scripts/..), so the
 # caller's working directory does not matter.
@@ -100,8 +106,18 @@ else
   echo "patch-ios-plist: added NSLocalNetworkUsageDescription"
 fi
 
+if plist_has "$plist" 'NSCameraUsageDescription'; then
+  echo "patch-ios-plist: NSCameraUsageDescription already present"
+else
+  # Same double-quoted-value form as above; the apostrophe in "app's" is
+  # literal inside the quotes. The verification pass below (plus plutil -lint)
+  # fails the build loudly if a PlistBuddy ever parses it differently.
+  "$PLISTBUDDY" -c "Add :NSCameraUsageDescription string \"$CAMERA_USAGE_DESCRIPTION\"" "$plist"
+  echo "patch-ios-plist: added NSCameraUsageDescription"
+fi
+
 # Verify the result — and that the plist is still valid.
-for keypath in 'NSAppTransportSecurity' 'NSAppTransportSecurity:NSAllowsLocalNetworking' 'NSLocalNetworkUsageDescription'; do
+for keypath in 'NSAppTransportSecurity' 'NSAppTransportSecurity:NSAllowsLocalNetworking' 'NSLocalNetworkUsageDescription' 'NSCameraUsageDescription'; do
   if ! plist_has "$plist" "$keypath"; then
     echo "patch-ios-plist: verification failed — ':$keypath' is still missing." >&2
     exit 1

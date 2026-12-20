@@ -63,6 +63,15 @@ jobs:
       - name: Init the Android project
         run: tauri android init --ci
 
+      # gen/ is regenerated per build and the Tauri config has no manifest-permissions knob,
+      # so the CAMERA permission the webview's getUserMedia needs (lib/qscan.js's QR pairing
+      # scan) is injected here, right after init (idempotent — same pattern as the iOS
+      # Info.plist patch). wry requests the runtime permission itself once the manifest
+      # declares it; without the declaration the camera prompt is silently denied.
+      - name: Declare the camera permission
+        working-directory: ${{ github.workspace }}
+        run: bash .github/scripts/patch-android-manifest.sh
+
       # Debug APK: signed with the auto-generated debug keystore, no secrets needed.
       # Maven Central intermittently rate-limits (429) or 502s GitHub's runners while
       # Gradle fetches the Kotlin toolchain, so retry the build before giving up.
