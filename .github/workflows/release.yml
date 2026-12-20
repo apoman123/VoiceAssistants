@@ -223,7 +223,7 @@ jobs:
           Set-Content (Join-Path $data 'sidekick.json') '{"onboarded":true,"setupVersion":2,"voice":false}'
           $env:VOICEASSISTANTS_DATA_DIR = $data
           $run = Start-Process -FilePath $app.FullName -PassThru
-          $logs = Join-Path $data 'VoiceAssistants/Data/logs' # the old-layout sidekick.json above moves in there first
+          $logs = Join-Path $data 'VoiceAssistantsData/Data/logs' # the old-layout sidekick.json above moves in there first
           $started = $false
           for ($i = 0; $i -lt 60; $i++) {
             Start-Sleep -Seconds 1
@@ -233,7 +233,7 @@ jobs:
           $alive = -not $run.HasExited
           if ($alive) { taskkill /PID $run.Id /T /F | Out-Null }
           if (-not ($started -and $alive)) {
-            Get-Content (Join-Path $env:USERPROFILE 'VoiceAssistants/Data/logs/sidekick.log') -ErrorAction SilentlyContinue | Select-Object -Last 40
+            Get-ChildItem $logs -Filter *.log -ErrorAction SilentlyContinue | Get-Content -ErrorAction SilentlyContinue | Select-Object -Last 40
             throw "The installed VoiceAssistants didn't start its sidecar (started: $started, still running: $alive)"
           }
           "The installed VoiceAssistants started its sidecar (pid $($run.Id))"
