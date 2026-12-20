@@ -757,33 +757,39 @@ async function useTts(id, key) {
  * voice is only changed once a clone has actually trained.
  *
  * Args: m — the voiceclone message: m.files is [{ name, data(base64) }], m.title is optional.
- * Returns: nothing — it reports through ui() and panelNote().
+ *   report — where each state frame goes (ui() to the desktop overlay by default; the LAN
+ *   bridge keeps the frames and resolves with the outcome for the phone).
+ * Returns: the outcome — { state: 'trained', id } | { state: 'failed', detail }. The desktop
+ * flow ignores it (it watches the frames); the LAN clone route answers the phone with it.
  */
-async function cloneFishVoice(m) {
+async function cloneFishVoice(m, report = ui) {
+  // Reports one terminal frame and returns the route's outcome: the frame's `kind` names the
+  // message, so the outcome is the frame without it.
+  const outcome = (frame) => {
+    report(frame);
+    const { kind, ...result } = frame;
+    return result;
+  };
   const files = (Array.isArray(m.files) ? m.files : [])
     .filter((f) => f && typeof f.data === 'string' && f.name)
     .map((f) => ({ name: String(f.name).slice(0, 120), bytes: Buffer.from(f.data, 'base64') }))
     .filter((f) => f.bytes.length > 0);
-  if (!files.length) {
-    ui({
+  if (!files.length)
+    return outcome({
       kind: 'voiceclone',
       state: 'failed',
       detail: 'That audio sample could not be read — try a .wav or .mp3.',
     });
-    return;
-  }
   const [key] = await voiceKey('fish').catch(() => [null]);
-  if (!key) {
-    ui({
+  if (!key)
+    return outcome({
       kind: 'voiceclone',
       state: 'failed',
       detail: 'Add a Fish Audio key on the Model page first, then clone again.',
     });
-    return;
-  }
   const title =
     typeof m.title === 'string' && m.title.trim() ? m.title.trim().slice(0, 80) : 'Jarvis voice';
-  ui({ kind: 'voiceclone', state: 'cloning' });
+  report({ kind: 'voiceclone', state: 'cloning' });
   try {
     const made = await createFishVoice(key, { title, files });
     let state = made.state;
@@ -791,20 +797,22 @@ async function cloneFishVoice(m) {
       await new Promise((r) => setTimeout(r, 1500));
       state = (await fishModelState(key, made.id)) ?? state;
     }
-    if (state !== 'trained') {
-      ui({
+    if (state !== 'trained')
+      return outcome({
         kind: 'voiceclone',
         state: 'failed',
         detail: 'Fish Audio could not train that sample.',
       });
-      return;
-    }
     config.fishClonedVoice = made.id;
     saveConfig();
     if (tts().id === 'fish') speech.setVoice(fishReplyVoice());
-    ui({ kind: 'voiceclone', state: 'trained', id: made.id });
+    return outcome({ kind: 'voiceclone', state: 'trained', id: made.id });
   } catch (e) {
-    ui({ kind: 'voiceclone', state: 'failed', detail: e?.message || 'The clone failed.' });
+    return outcome({
+      kind: 'voiceclone',
+      state: 'failed',
+      detail: e?.message || 'The clone failed.',
+    });
   }
 }
 aimSpeaker(tts().id);
@@ -7309,14 +7317,22 @@ const lanConfig = {
     },
     look: config.look ?? DEFAULT_LOOK,
     looks: LOOKS.map(([id, label]) => [id, label]),
+    // The Appearance page's Size tab (panelState's size/sizes): the pick in use and the
+    // platform-gated choices — cursor only where the pointer is visible over other apps.
+    size: sizeNow(),
+    sizes: SIZES,
     voiceMode: voiceModeOf(config),
     replies: VOICE_ON() ? 'voice' : 'text',
     tts: tts().id,
+    // The Speaking page's volume slider (panelState's speechVolume): the reply volume in use.
+    speechVolume: config.speechVolume ?? 100,
     hasFishKey: !!hasVoiceKey('fish'),
     hasGeminiKey: !!hasVoiceKey('gemini'),
     geminiShared: ttsKeys.gemini === 'shared',
     fishModel: config.fishModel,
     fishModels: FISH_CHOICES.map(({ id, name }) => ({ id, name })),
+    // The Speaking page's clone row (panelState's fishClonedVoice): null until a clone trains.
+    fishClonedVoice: config.fishClonedVoice,
     geminiVoice: geminiVoice(),
     geminiVoices: GEMINI_VOICES.map(({ id, style }) => ({ id, style })),
     geminiModel: config.geminiModel,
@@ -7330,6 +7346,9 @@ const lanConfig = {
     voice: VOICE_OK
       ? {
           on: !!config.voice,
+          // The Listening page's talk hint (panelState's voice.keys): the talk binding in
+          // symbols, null where no app can hold global keys (Wayland).
+          keys: HOTKEYS_OK ? talkSymbols() : null,
           mac: MAC,
           wake: WAKE_OK,
           wakeWord: !!config.wakeWord,
@@ -7365,6 +7384,24 @@ const lanConfig = {
       config.lite = !!patch.lite;
       agentStale = true;
     }
+    // Where I appear (the General page's notch row): 'spread' needs a physical notch, like the
+    // desktop's notch_spread menu item; the overlay learns the new placement (notchUi) and the
+    // listening pill follows it (voiceConfig).
+    if (patch.notch != null && (patch.notch !== 'spread' || notchScreen)) {
+      config.notch = patch.notch;
+      notchUi();
+      voiceConfig();
+    }
+    // Game mode is the game sidebar: HANDS_OK-gated like the desktop's gamemode item. The phone
+    // sends the wanted state (not the desktop's toggle), and the overlay learns the new
+    // front-window rule right away (gameModeTick).
+    if (HANDS_OK && patch.gameMode != null) {
+      config.gameSidebar = !!patch.gameMode;
+      gameModeTick().catch(() => {});
+    }
+    // Open at login: setLogin() asks the shell for the real setting with the wanted state (the
+    // guide's set_login message does the same); the shell reports the outcome back either way.
+    if (patch.login != null) setLogin(!!patch.login);
     // Appearance: a look's name is in the prompt, and each look carries its own voice.
     if (patch.look != null) {
       config.look = patch.look;
@@ -7372,6 +7409,12 @@ const lanConfig = {
       if (tts().id === 'fish') speech.setVoice(fishReplyVoice());
       else if (tts().id === 'gemini') speech.setVoice(geminiVoice());
       else speech.setLocalVoice(studioVoice());
+    }
+    // The overlay size: the same SIZES guard the desktop's size: menu item uses (cursor only
+    // where the pointer is visible over other apps), and the overlay is told the new size.
+    if (patch.size != null && SIZES.some(([s]) => s === patch.size)) {
+      config.size = patch.size;
+      ui({ kind: 'size', size: config.size });
     }
     // Speaking.
     if (patch.voiceMode != null) {
@@ -7431,6 +7474,10 @@ const lanConfig = {
       config.studioSpeak = patch.studioSpeak;
       speech.setStudioSpeak?.();
     }
+    // The reply volume: clamped to a whole percent inside 0-100 exactly like the desktop's
+    // speechvolume: handler; every spoken chunk is scaled when it goes out.
+    if (patch.speechVolume != null)
+      config.speechVolume = Math.max(0, Math.min(100, Math.round(Number(patch.speechVolume) || 0)));
     // Listening. Enabling voice does not start the model download from a phone (that would pull
     // gigabytes over the LAN unasked); the desktop's Listening page owns that.
     if (patch.voice != null) {
@@ -7461,6 +7508,63 @@ const lanConfig = {
     saveConfig();
     if (panelOpen) panel();
   },
+  // The wave-2 pages' bridges: the Shortcuts page's read/write and the Speaking page's clone
+  // upload. readShortcuts mirrors panelState's shortcuts block (the same os line, pairs and
+  // Wayland bind rows the desktop panel is sent), setShortcuts converts the wire pair-id
+  // strings exactly like the desktop's onMenu shortcut ids do and answers applyKeys' error
+  // string ('' = saved), and cloneVoice resolves the desktop's clone flow with its outcome
+  // so the route can answer the phone.
+  readShortcuts: () => ({
+    os: MAC ? 'mac' : process.platform === 'win32' ? 'win' : LINUX ? 'linux' : 'other',
+    // Wayland: no app can hold global keys, so the page shows the commands to bind instead.
+    shortcuts: HOTKEYS_OK
+      ? {
+          talk: VOICE_OK
+            ? {
+                value: sortMods(keys().talk).join('+'),
+                pairs: talkChords(process.platform).map((c) => [
+                  sortMods(c).join('+'),
+                  pairWords(c),
+                ]),
+              }
+            : null,
+          keys: ['summon', ...(SNAP_OK ? ['snap'] : []), 'list'].map((w) => ({
+            id: w,
+            words: keyWords(keys()[w]),
+          })),
+          highlight: MAC ? highlightKeys() : null,
+        }
+      : null,
+    // The type-to-ask pick: the pairs talk isn't using, or off.
+    writeKeys: HOTKEYS_OK
+      ? {
+          value: keys().write ? sortMods(keys().write).join('+') : 'off',
+          pairs: writeChords(process.platform)
+            .filter((c) => !samePair(c, keys().talk))
+            .map((c) => [sortMods(c).join('+'), pairWords(c)]),
+        }
+      : null,
+    bind: HOTKEYS_OK ? null : BIND,
+  }),
+  setShortcuts: async (patch = {}) => {
+    // The desktop's onMenu gates every shortcut id on HOTKEYS_OK; a phone write there would
+    // save keys no app can hold, so it answers with the error the route shows as a 400.
+    if (!HOTKEYS_OK)
+      return 'This desktop cannot hold global shortcuts — bind them in its keyboard settings.';
+    // The wire forms, converted exactly like the desktop's onMenu ids: talk and write carry a
+    // pair id ('control+shift', or 'off' for the tap) that splits into the modifier array
+    // applyKeys expects; summon/snap/list already arrive as wire accelerators.
+    const m = {};
+    if (patch.talk != null) m.talk = patch.talk.split('+');
+    if (patch.write != null) m.write = patch.write === 'off' ? 'off' : patch.write.split('+');
+    for (const which of ['summon', 'snap', 'list'])
+      if (patch[which] != null) m[which] = patch[which];
+    return applyKeys(m);
+  },
+  cloneVoice: (m) => cloneFishVoice(m),
+  // The phone's Workspace/git card (mobile parity, S2): the same workspace instance the
+  // desktop console handlers use — lan.mjs reads opts.git ?? lanConfig.git.
+  git: gitWorkspace,
 };
 const lanCtl = lanControl({
   dataDir: DATA_DIR,

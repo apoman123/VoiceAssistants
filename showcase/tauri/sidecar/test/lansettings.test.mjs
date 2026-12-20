@@ -4,6 +4,7 @@
 // bad body) and the setSettings error mapping are exercised live.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { linuxSession, seesPointer } from '../platform.mjs';
 import { startLanServer } from '../lan.mjs';
 
 /** A fake lanConfig: records writes, returns a canned settings state. */
@@ -64,10 +65,12 @@ test('POST /api/settings writes the subset and returns the fresh settings', asyn
   });
 });
 
-test('an unknown settings key is a 400 and writes nothing', async () => {
+test('a desktop-bound settings key is a 400 and writes nothing', async () => {
+  // muteWhileTalking exists in the desktop config but is deliberately not phone-writable (the
+  // SETTINGS_VALIDATORS doc comment lists it); notch IS phone-writable since the wave-2 pages.
   const cfg = fakeLanConfig();
   await withServer(cfg, async (port) => {
-    const res = await postJson(port, '/api/settings', { notch: 'drop' });
+    const res = await postJson(port, '/api/settings', { muteWhileTalking: true });
     assert.equal(res.status, 400);
     assert.equal((await res.json()).error.code, 'bad_request');
     assert.equal(cfg.writes.length, 0);
@@ -233,5 +236,62 @@ test('GET passes presence booleans through without any key material', async () =
     assert.equal(body.hasFishKey, true);
     assert.equal(body.hasGeminiKey, false);
     assert.equal(body.geminiShared, true);
+  });
+});
+
+test('the wave-2 keys (size, speechVolume, notch, gameMode, login) are written through', async () => {
+  const cfg = fakeLanConfig({});
+  await withServer(cfg, async (port) => {
+    const patch = {
+      size: 'default',
+      speechVolume: 80,
+      notch: 'spread',
+      gameMode: true,
+      login: false,
+    };
+    const res = await postJson(port, '/api/settings', patch);
+    assert.equal(res.status, 200);
+    assert.deepEqual(cfg.writes, [patch]);
+    // The ladder's edges, and the platform-dependent cursor size (sidekick SIZES parity).
+    const pointer = seesPointer(
+      process.platform,
+      process.platform === 'linux' ? linuxSession() : '',
+    );
+    let expected = 1;
+    for (const body of [{ speechVolume: 0 }, { speechVolume: 100 }, { size: 'small' }]) {
+      const ok = await postJson(port, '/api/settings', body);
+      assert.equal(ok.status, 200, JSON.stringify(body));
+      expected += 1;
+    }
+    if (pointer) {
+      const cur = await postJson(port, '/api/settings', { size: 'cursor' });
+      assert.equal(cur.status, 200);
+      expected += 1;
+    }
+    assert.equal(cfg.writes.length, expected);
+  });
+});
+
+test('an out-of-range wave-2 value is a 400 and writes nothing', async () => {
+  const cfg = fakeLanConfig({});
+  await withServer(cfg, async (port) => {
+    for (const body of [
+      { size: 'huge' },
+      { size: 42 },
+      { speechVolume: -1 },
+      { speechVolume: 101 },
+      { speechVolume: 1.5 },
+      { speechVolume: '50' },
+      { speechVolume: true },
+      { notch: 'sideways' },
+      { notch: null },
+      { gameMode: 'yes' },
+      { login: 1 },
+    ]) {
+      const res = await postJson(port, '/api/settings', body);
+      assert.equal(res.status, 400, JSON.stringify(body));
+      assert.equal((await res.json()).error.code, 'bad_request');
+    }
+    assert.equal(cfg.writes.length, 0);
   });
 });
