@@ -143,6 +143,16 @@
   font: var(--hz-font-body-xs);
   letter-spacing: var(--hz-track-body-xs);
 }
+/* The header composes in two rows at any width: the title with the Refresh pushed right on the
+   first, the subtitle on its own full-width row below — the wrapped three-row stack (title,
+   wrapped subtitle, orphaned Refresh) never forms. */
+:is(#pane-sessions, #pane-chat) .hz-head .px {
+  order: 1;
+}
+:is(#pane-sessions, #pane-chat) .hz-head .hz-sub {
+  order: 2;
+  flex-basis: 100%;
+}
 
 /* Cards (ManageableItemCard contract): one flat surface-high tier, 1px hairline, 12px radius,
    12px padding, 6px inner gaps. Never nested, never shadowed. */
@@ -1061,6 +1071,11 @@
   flex-direction: column;
   gap: var(--hz-space-sm);
   min-width: 0;
+  /* The conversation column fills the pane: the transcript takes the room left and the composer
+     stays anchored at the bottom, instead of the column stacking at the top with a dead band
+     under it. */
+  flex: 1;
+  min-height: 0;
 }
 :is(#pane-sessions, #pane-chat) .hz-thread-head {
   display: flex;
@@ -1087,14 +1102,14 @@
   flex-direction: column;
   gap: var(--hz-space-sm);
   overflow-y: auto;
-  max-height: 52vh;
+  /* flex, not a viewport cap: the transcript takes the room the column has left (min-height 0
+     lets it shrink and scroll inside), so the composer never leaves the pane. */
+  flex: 1 1 auto;
+  min-height: 0;
   padding: var(--hz-space-xs);
 }
-/* The Chat tab is a dedicated surface: let the transcript use the room the composer leaves
-   instead of the console's fixed 52vh. */
-#pane-chat .hz-transcript {
-  max-height: calc(100vh - 16rem);
-}
+/* (The Chat tab's old max-height cap went with the flex model: the transcript above takes
+   exactly the room the composer leaves, at any window height.) */
 
 /* Bubbles (ChatBubbleStyle): user = solid primary fill, on-primary text, 16/16/4/16 shape,
    ~78% max width. Assistant = flat surface-high card with a hairline — never a shadow,
@@ -1785,6 +1800,15 @@
 @media (max-width: 760px) {
   :is(#pane-sessions, #pane-chat) .hz-shell {
     grid-template-columns: minmax(0, 1fr);
+  }
+  /* The composer's mode row fits one line at panel widths: the tighter gaps and padding keep the
+     permission pick and the run-target buttons together instead of wrapping apart. */
+  :is(#pane-sessions, #pane-chat) .hz-mode-row,
+  :is(#pane-sessions, #pane-chat) .hz-modes {
+    gap: var(--hz-space-xs);
+  }
+  :is(#pane-sessions, #pane-chat) .hz-mode-btn {
+    padding: var(--hz-space-xs);
   }
   /* Mobile promotes the bubble prose one type step (bodyLarge 16px/24px). */
   :is(#pane-sessions, #pane-chat) .hz-bubble {

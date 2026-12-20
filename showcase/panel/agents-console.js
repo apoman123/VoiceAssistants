@@ -3978,7 +3978,7 @@ window.AgentsConsole = (() => {
         el('h2', { class: 'hz-title', text: 'Sessions' }),
         el('span', {
           class: 'hz-sub',
-          text: 'Pick a thread to open it in the Chat tab — or start a new conversation',
+          text: 'Pick a thread to open it in the Chat tab.',
         }),
         el('button', { type: 'button', class: 'px btn ghost mini', onclick: refresh }, 'Refresh'),
       ),
