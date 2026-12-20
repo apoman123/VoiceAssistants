@@ -424,6 +424,53 @@ window.AgentsConsole = (() => {
     return nodes;
   };
 
+  // ----- the pane's scroll positions survive the rebuilds -----
+  // Every data tick replaces the pane's children, and fresh trees start at the
+  // top — a reader scrolling the thread list or the pane got thrown back up
+  // every ~20 s, which also made a button near the fold look half-cut (the
+  // reader could never stay scrolled down to reach it). page()/chatPage()
+  // remember the live pane's and thread list's scrollTop before the rebuild;
+  // the caller inserts the tree synchronously, so the rAF below always runs
+  // after the insertion.
+  const paneScroll = new Map();
+
+  /** Remembers the live scrollers of a pane before its tree is replaced. */
+  const capturePaneScroll = (paneId) => {
+    const pane = document.getElementById(paneId);
+    if (!pane) return;
+    if (typeof pane.scrollTop === 'number') paneScroll.set(paneId, pane.scrollTop);
+    if (typeof pane.querySelector === 'function') {
+      const threads = pane.querySelector('.hz-threads');
+      if (threads && typeof threads.scrollTop === 'number')
+        paneScroll.set(`${paneId}|threads`, threads.scrollTop);
+    }
+  };
+
+  /** Schedules the remembered scroll positions back once the rebuild lands. */
+  const restorePaneScroll = (paneId) => {
+    const keys = [paneId, `${paneId}|threads`].filter((k) => paneScroll.has(k));
+    if (!keys.length) return;
+    const saved = new Map(keys.map((k) => [k, paneScroll.get(k)]));
+    for (const k of keys) paneScroll.delete(k);
+    // The fake-DOM test realm has no rAF; the guard keeps page() callable there.
+    if (typeof requestAnimationFrame !== 'function') return;
+    requestAnimationFrame(() => {
+      const pane = document.getElementById(paneId);
+      if (!pane) return;
+      if (saved.has(paneId) && typeof pane.scrollTop === 'number')
+        pane.scrollTop = saved.get(paneId);
+      if (typeof pane.querySelector === 'function') {
+        const threads = pane.querySelector('.hz-threads');
+        if (
+          threads &&
+          saved.has(`${paneId}|threads`) &&
+          typeof threads.scrollTop === 'number'
+        )
+          threads.scrollTop = saved.get(`${paneId}|threads`);
+      }
+    });
+  };
+
   /** Redraws the pane directly when it is the visible one (panel re-renders go through page()). */
   const renderPane = () => {
     // Two panes host the console: the Sessions list and the standalone Chat. Redraw whichever
@@ -3998,6 +4045,8 @@ window.AgentsConsole = (() => {
       ];
     }
     captureOpenCards(document.getElementById('pane-sessions'));
+    capturePaneScroll('pane-sessions');
+    restorePaneScroll('pane-sessions');
     ensure('providers', { view: 'providers' });
     const caps = capabilitiesOf(provider);
     if (caps) {
@@ -4082,6 +4131,8 @@ window.AgentsConsole = (() => {
     // Materializing 'new' here also lets a reply's session bind (the binding keys off thread).
     if (!thread) thread = 'new';
     captureOpenCards(document.getElementById('pane-chat'));
+    capturePaneScroll('pane-chat');
+    restorePaneScroll('pane-chat');
     ensure('providers', { view: 'providers' });
     const caps = capabilitiesOf(provider);
     if (caps) {
