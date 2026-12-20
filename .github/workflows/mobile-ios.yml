@@ -17,6 +17,7 @@ on:
       - 'showcase/mobile-tauri/**'
       - 'showcase/mobileweb/**'
       - '.github/workflows/mobile-ios.yml'
+      - '.github/scripts/patch-ios-plist.sh'
   pull_request:
     paths:
       - 'showcase/mobile-tauri/**'

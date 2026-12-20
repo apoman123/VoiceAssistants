@@ -109,10 +109,11 @@ fi
 if plist_has "$plist" 'NSCameraUsageDescription'; then
   echo "patch-ios-plist: NSCameraUsageDescription already present"
 else
-  # Same double-quoted-value form as above; the apostrophe in "app's" is
-  # literal inside the quotes. The verification pass below (plus plutil -lint)
-  # fails the build loudly if a PlistBuddy ever parses it differently.
-  "$PLISTBUDDY" -c "Add :NSCameraUsageDescription string \"$CAMERA_USAGE_DESCRIPTION\"" "$plist"
+  # NOT the PlistBuddy -c form used above: PlistBuddy's command parser rejects
+  # the apostrophe in "app's" inside a quoted value (Parse Error: Unclosed
+  # Quotes — CI run 50628419380, 2026-12-20). plutil takes the value as plain
+  # argv, so any text is safe; plutil is already required for the lint below.
+  plutil -insert NSCameraUsageDescription -string "$CAMERA_USAGE_DESCRIPTION" "$plist"
   echo "patch-ios-plist: added NSCameraUsageDescription"
 fi
 
