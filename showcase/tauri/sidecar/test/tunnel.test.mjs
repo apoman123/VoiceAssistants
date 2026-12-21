@@ -628,10 +628,12 @@ const URL2 = 'https://second-choice.trycloudflare.com';
 // ---------- createTunnel: the downloading leg and its failures (ensureOpts passthrough) ----------
 {
   // The full chain: off -> downloading -> starting -> ready, with the binary installed on the way.
+  // Pinned to a plain-binary asset on every host: the darwin .tgz leg needs a real tar and this
+  // section's FakeChild never exits, so the chain is exercised through the rename path here
+  // (the tgz leg has its own injected-tar tests in the ensureBinary section).
   useDataDir('downloading');
-  const asset = platformAssetName(); // whatever this CI host runs
-  const exe = process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared';
-  const bin = path.join(TMP, 'downloading', 'VoiceAssistantsData', 'bin', exe);
+  const asset = 'cloudflared-windows-amd64.exe';
+  const bin = path.join(TMP, 'downloading', 'VoiceAssistantsData', 'bin', 'cloudflared.exe');
   {
     const sp = spawner();
     const seen = [];
@@ -639,7 +641,12 @@ const URL2 = 'https://second-choice.trycloudflare.com';
       spawnImpl: sp.impl,
       restartDelay: 5,
       onState: (s) => seen.push(s),
-      ensureOpts: { fetchImpl: okFetch(FIXTURE), checksums: { [asset]: sha256(FIXTURE) } },
+      ensureOpts: {
+        fetchImpl: okFetch(FIXTURE),
+        checksums: { [asset]: sha256(FIXTURE) },
+        platform: 'win32',
+        arch: 'x64',
+      },
     });
     assert.equal(fs.existsSync(bin), false);
     await t.start();
@@ -689,6 +696,8 @@ const URL2 = 'https://second-choice.trycloudflare.com';
           };
         },
         checksums: { [asset]: sha256(FIXTURE) },
+        platform: 'win32',
+        arch: 'x64',
       },
     });
     const pending = t.start();
