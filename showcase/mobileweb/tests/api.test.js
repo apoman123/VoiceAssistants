@@ -7,6 +7,7 @@ import {
   TOKEN_STORAGE_KEY,
   createApi,
   defaultStorage,
+  desktopOrigin,
   extractTokenFromHash,
   isTauriShell,
   readDesktopUrl,
@@ -475,6 +476,42 @@ test('a pinned base wins over the stored desktop URL, and trailing slashes trim'
   const dynamic = createApi({ fetchImpl: fx.fn, storage });
   await dynamic.status();
   assert.equal(fx.calls[1].url, 'http://stored.local:8742/api/status');
+});
+
+// ── desktopOrigin: the pairing link's /m/ path is not the API base ───────────────
+
+test('desktopOrigin reduces any desktop address to its origin', () => {
+  assert.equal(
+    desktopOrigin('https://tunnel.example/m/#tok-never-logged'),
+    'https://tunnel.example',
+  );
+  assert.equal(desktopOrigin('http://192.168.1.50:8742/m/'), 'http://192.168.1.50:8742');
+  assert.equal(desktopOrigin('https://tunnel.example'), 'https://tunnel.example');
+  assert.equal(desktopOrigin('https://tunnel.example/'), 'https://tunnel.example');
+  assert.equal(desktopOrigin('http://[::1]:8742/m'), 'http://[::1]:8742');
+  assert.equal(desktopOrigin('not a url'), 'not a url');
+  assert.equal(desktopOrigin(''), '');
+  assert.equal(desktopOrigin(null), '');
+});
+
+test('the base reduces a stored /m/ pairing URL to the origin', async () => {
+  const fx = fixtureFetch(fakeRes(200, {}));
+  const storage = fakeStorage();
+  const api = createApi({ fetchImpl: fx.fn, storage });
+  storage.setItem(DESKTOP_URL_STORAGE_KEY, 'https://tunnel.example/m');
+  await api.status();
+  assert.equal(fx.calls[0].url, 'https://tunnel.example/api/status');
+});
+
+test('validateConnection dials the origin when the address carries the /m/ path', async () => {
+  const fx = fixtureFetch(fakeRes(200, { ok: true, version: '0.4.0' }));
+  await validateConnection({
+    url: 'https://tunnel.example/m',
+    token: 'tok-never-logged',
+    fetchImpl: fx.fn,
+  });
+  assert.equal(fx.calls[0].url, 'https://tunnel.example/api/status');
+  assert.equal(fx.calls[0].init.headers.Authorization, 'Bearer tok-never-logged');
 });
 
 // ── validateConnection (Connect screen) ───────────────────────────────

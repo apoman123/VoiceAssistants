@@ -2,7 +2,7 @@
 // token absorb, voice + notify wiring, exec claim loop). The views render over the
 // desktop LAN API; the pairing token travels in the URL fragment and is absorbed on load.
 
-import { createApi, extractTokenFromHash, validateConnection } from './lib/api.js';
+import { createApi, desktopOrigin, extractTokenFromHash, validateConnection } from './lib/api.js';
 import {
   confirmReducer,
   createConfirmState,
@@ -560,7 +560,9 @@ function handleQrResult(text, urlInput, tokenInput) {
   const raw = String(text ?? '').trim();
   const { token } = extractTokenFromHash(raw);
   const hashAt = raw.indexOf('#');
-  const base = (hashAt >= 0 ? raw.slice(0, hashAt) : raw).replace(/\/+$/, '');
+  // The /m/ web-app path is not the API base: fold the scanned link to its origin so the
+  // field, the validation and the stored desktop URL all agree.
+  const base = desktopOrigin(hashAt >= 0 ? raw.slice(0, hashAt) : raw);
   if (token == null || base === '' || !/^https?:\/\//i.test(base)) {
     c.qr.phase = 'idle';
     c.qr.note = 'That QR code is not a pairing code — enter the address and token below.';

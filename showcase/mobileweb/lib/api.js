@@ -72,6 +72,27 @@ export function extractTokenFromHash(input) {
 }
 
 /**
+ * The API base origin from any desktop address. The pairing link carries the /m/ web-app
+ * path (`https://h:8742/m/#token`), but every API route lives at the origin — the scanned
+ * address, manual entry and the stored desktop URL are all reduced to it, so each of them
+ * resolves to the same desktop instead of dialing /m/api/* (which 404s).
+ *
+ * @param {string} url — any desktop address: origin, /m/ path, fragment and all
+ * @returns {string} the origin, or the trimmed input when it is not a parseable URL
+ */
+export function desktopOrigin(url) {
+  const raw = String(url ?? '').trim();
+  if (!raw) return '';
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return raw.replace(/\/+$/, '');
+    return `${u.protocol}//${u.host}`;
+  } catch {
+    return raw.replace(/\/+$/, '');
+  }
+}
+
+/**
  * True when this page runs inside the Tauri shell (the native mobile/desktop
  * app) rather than a plain browser tab. `window.__TAURI__` alone is NOT a
  * reliable signal (withGlobalTauri is false in the generated config), so the
@@ -140,7 +161,7 @@ export function createApi({ fetchImpl = null, storage = null, base = null, origi
   const resolveBase = () => {
     if (pinnedBase != null) return pinnedBase;
     const stored = readDesktopUrl(store);
-    if (stored != null) return `${stored.replace(/\/+$/, '')}/api`;
+    if (stored != null) return `${desktopOrigin(stored)}/api`;
     return `${fallbackOrigin.replace(/\/+$/, '')}/api`;
   };
 
@@ -750,9 +771,8 @@ export async function validateConnection({
   fetchImpl = null,
   timeoutMs = 10_000,
 } = {}) {
-  const clean = String(url ?? '')
-    .trim()
-    .replace(/\/+$/, '');
+  // The pairing link carries the /m/ web-app path; every API route lives at the origin.
+  const clean = desktopOrigin(url);
   if (clean === '') {
     const e = new Error('Enter the desktop address from the pairing QR, or type it here.');
     e.code = 'bad_url';
