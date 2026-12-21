@@ -754,7 +754,7 @@ export async function validateConnection({
     .trim()
     .replace(/\/+$/, '');
   if (clean === '') {
-    const e = new Error('Enter the desktop address, for example http://192.168.1.50:8742.');
+    const e = new Error('Enter the desktop address from the pairing QR, or type it here.');
     e.code = 'bad_url';
     throw e;
   }
@@ -777,7 +777,7 @@ export async function validateConnection({
   const onTimeout = new Promise((_, reject) => {
     controller.signal.addEventListener('abort', () => {
       const e = new Error(
-        `Couldn't reach the desktop at ${clean}. Check that both devices are on the same network, and that Phone connection is on in the desktop's Sessions tab.`,
+        `Couldn't reach the desktop at ${clean}. Check that the desktop app is running and Phone connection is on, then try again.`,
       );
       e.code = 'timeout';
       reject(e);

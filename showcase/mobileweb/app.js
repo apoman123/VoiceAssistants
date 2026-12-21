@@ -356,9 +356,9 @@ function errorBlock(err, retry) {
     'error',
     pairing ? 'Pairing required' : 'Something went wrong',
     pairing
-      ? 'This page needs a pairing token from the desktop app. The Hermes pane on your desktop shows it: turn on Allow phone connection, then copy the token from there.'
+      ? 'This page needs a pairing token from the desktop app. The Hermes pane on your desktop shows it: turn on Remote access, then copy the token from there.'
       : code === 'network'
-        ? 'Could not reach the desktop server. Check that you are on the same network, then try again.'
+        ? 'Could not reach the desktop server. Check that the desktop app is running, then try again.'
         : (err?.message ?? 'Unknown error.'),
     retry ? 'Try again' : null,
     retry ?? undefined,
@@ -428,7 +428,7 @@ async function renderConnect() {
     class: 'search-field',
     type: 'url',
     value: c.url || api.getDesktopUrl() || '',
-    placeholder: 'http://192.168.1.50:8742',
+    placeholder: 'Desktop address from the QR',
     'aria-label': 'Desktop address',
     autocomplete: 'off',
     autocapitalize: 'off',
@@ -518,7 +518,7 @@ async function renderConnect() {
       : null,
     el('div', {
       class: 'refresh-note',
-      text: 'On the desktop, Settings → General → "Allow phone connection" shows this address and token.',
+      text: 'On the desktop, open Sessions → Phone connection and turn on Remote access — the QR and token are shown there.',
     }),
   );
 }

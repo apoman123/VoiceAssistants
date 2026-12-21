@@ -703,7 +703,7 @@ describe('render() integration', () => {
     assert.ok(panel != null);
     assert.equal(
       byClass(panel, 'state-message')[0]?.textContent,
-      'Could not reach the desktop server. Check that you are on the same network, then try again.',
+      'Could not reach the desktop server. Check that the desktop app is running, then try again.',
     );
     server.state.failStatus = null;
     await fire(retryButton(root), 'click');

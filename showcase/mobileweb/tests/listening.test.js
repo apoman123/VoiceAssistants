@@ -428,7 +428,7 @@ describe('render: loading and error states', () => {
     const { root } = await mount(null, { failGets: 'network' });
     assert.equal(
       byClass(root, 'state-message')[0].textContent,
-      'Could not reach the desktop server. Check that you are on the same network, then try again.',
+      'Could not reach the desktop server. Check that the desktop app is running, then try again.',
     );
   });
 

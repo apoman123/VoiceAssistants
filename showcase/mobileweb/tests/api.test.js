@@ -535,7 +535,7 @@ test('validateConnection gives up on a desktop that never answers, with actionab
         fetchImpl: never,
         timeoutMs: 40,
       }),
-    (err) => err.code === 'timeout' && /same network/.test(err.message),
+    (err) => err.code === 'timeout' && /try again/.test(err.message),
   );
   assert.ok(Date.now() - t0 < 5000, 'the deadline fires, not the fetch');
 });
