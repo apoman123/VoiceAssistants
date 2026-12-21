@@ -264,6 +264,13 @@ jobs:
             dist/hermes-source.json \
             --clobber
           gh release view "$TAG" --json assets --jq ".assets[].name"
+          if [[ "$TAG" == "mobile-latest" ]]; then
+            # The 2026-12-21 rolling build arrived as a DRAFT even though create ran without
+            # --draft and the upload succeeded (cause never reproduced; no workflow in this repo
+            # edits the release). Publishing explicitly as the last write keeps the SideStore
+            # download route alive no matter what.
+            gh release edit "$TAG" --draft=false --latest=false >/dev/null
+          fi
 
       - name: Show the SideStore source URL
         run: |
