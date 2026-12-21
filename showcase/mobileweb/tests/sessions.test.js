@@ -501,7 +501,7 @@ test('the thread rows: the desktop’s meta line and the token pill', async () =
     byClass(rows[0], 'chip').some((c) => c.textContent === '1.2k tok'),
     'the token pill rides the row',
   );
-  assert.equal(rows[0].attributes.get('href'), '#/sessions/s1');
+  assert.equal(rows[0].attributes.get('href'), '#/chat/s1');
 });
 
 test('the row delete: the × arms the inline confirm; Cancel closes it', async () => {

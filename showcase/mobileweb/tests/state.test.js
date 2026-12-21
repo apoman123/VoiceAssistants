@@ -12,11 +12,21 @@ import {
   initialViews,
   normalizeError,
   parseHash,
+  routeChatKey,
   reduceViews,
   sessionProfiles,
   sortSessionsByUpdated,
   viewReducer,
 } from '../lib/state.js';
+
+test('routeChatKey maps each route to its chat surface', () => {
+  assert.equal(routeChatKey('chat', null), 'chat:new');
+  assert.equal(routeChatKey('chat', ''), 'chat:new');
+  assert.equal(routeChatKey('chat', 's1'), 'session:s1', 'the chat tab thread IS the session');
+  assert.equal(routeChatKey('sessions', 's1'), 'session:s1');
+  assert.equal(routeChatKey('sessions', null), null);
+  assert.equal(routeChatKey('home', null), null);
+});
 
 // ── Routing ───────────────────────────────────────────────────────────
 

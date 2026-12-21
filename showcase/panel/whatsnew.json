@@ -18,6 +18,16 @@
           "kind": "removed",
           "title": "Phone pairing is remote-only",
           "text": "The LAN pairing screen is gone; the card now pairs through Remote access only."
+        },
+        {
+          "kind": "new",
+          "title": "Threads open in the Chat tab",
+          "text": "Tapping a session jumps to the Chat tab with that thread, like the desktop does."
+        },
+        {
+          "kind": "new",
+          "title": "A pill jumps to the newest",
+          "text": "Scroll up and a pill counts the new messages below; tap it to glide back down."
         }
       ]
     },

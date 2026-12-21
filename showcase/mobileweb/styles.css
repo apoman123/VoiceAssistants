@@ -2181,7 +2181,39 @@ body.nav-open .nav-drawer {
   .chat-profile-select,
   .chat-mode-btn,
   .mode-btn,
-  .new-chat-btn {
+  .new-chat-btn,
+  .scroll-pill.on {
     min-height: var(--touch-target);
   }
+}
+
+/* ── Jump-to-bottom pill (hermes desktop parity) ─────────────────────── */
+
+.scroll-pill {
+  display: none;
+}
+
+.scroll-pill.on {
+  position: absolute;
+  bottom: calc(100% + 0.5rem);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: var(--touch-target);
+  padding: 0.375rem 1rem;
+  border: 1px solid var(--ui-stroke-primary);
+  border-radius: 999px;
+  background: var(--ui-bg-editor);
+  color: var(--ui-text-primary);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+}
+
+.scroll-pill-arrow {
+  font-size: 1rem;
+  line-height: 1;
 }

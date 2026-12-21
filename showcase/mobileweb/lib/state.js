@@ -55,6 +55,19 @@ export function buildHash(view, param = null) {
 }
 
 /**
+ * The chat-surface key a route maps to: 'chat:new' for the new-chat screen, `session:<id>`
+ * for an open transcript — both the sessions detail route (#/sessions/<id>) and the chat
+ * tab's thread route (#/chat/<id>) map to the same key, so one in-flight stream serves
+ * whichever surface is showing it. Null for every other route; the shell uses it to tell
+ * whether a running stream still belongs to the view being rendered (§3.4).
+ */
+export function routeChatKey(view, param) {
+  if (view === 'chat') return param != null && param !== '' ? `session:${param}` : 'chat:new';
+  if (view === 'sessions' && param != null) return `session:${param}`;
+  return null;
+}
+
+/**
  * Per-view load state machine. Phases:
  *   idle -> loading -> ready | error
  * A new load while loading/ready/error resets to loading. Errors carry a

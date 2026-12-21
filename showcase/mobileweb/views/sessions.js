@@ -453,7 +453,10 @@ function threadRow(s, isLast) {
       'a',
       {
         class: 'row',
-        href: buildHash('sessions', s.id),
+        // The desktop opens a picked thread in the Chat tab; the chat view delegates the
+        // transcript surface back to this module (renderSessionDetail). An id-less row
+        // (degraded data) keeps the old no-op link to the list itself.
+        href: s.id != null && s.id !== '' ? buildHash('chat', s.id) : buildHash('sessions'),
         style: `flex: 1; min-width: 0${isLast ? '; border-bottom: 0' : ''}`,
       },
       el(
@@ -1163,8 +1166,12 @@ function gitCardNode() {
  */
 let sessionDetailMode = null;
 
-/** Session transcript view: the cached export of one session's messages. */
-async function renderSessionDetail(id) {
+/**
+ * Session transcript view: the cached export of one session's messages. Exported because
+ * two routes show it — the sessions detail (#/sessions/<id>) and the chat tab's thread
+ * (#/chat/<id>, the desktop's "open it in the Chat tab") — and the router delegates.
+ */
+export async function renderSessionDetail(id) {
   // The rename/delete UI is transient and belongs to one open session: drop it when another renders.
   if (sessionDetailMode != null && sessionDetailMode.id !== id) sessionDetailMode = null;
   const key = `session:${id}`;

@@ -17,6 +17,7 @@ import { relativeTime, formatSchedule, truncate } from './lib/format.js';
 import { formatExecFeedback, runPhoneSandbox } from './lib/phoneexec.js';
 import { createNotifier } from './lib/notify.js';
 import { DEFAULT_PERMISSION_MODE, normalizeMode } from './lib/perm.js';
+import { attachScrollPill } from './lib/scrollpill.js';
 import { createDictation } from './lib/voice.js';
 import { render as renderHome } from './views/home.js';
 import { render as renderMemory } from './views/memory.js';
@@ -36,6 +37,7 @@ import {
 import {
   attachShell as attachSessionsShell,
   render as renderSessionsView,
+  renderSessionDetail,
   resetSessionDetailMode,
 } from './views/sessions.js';
 import {
@@ -45,6 +47,7 @@ import {
   normalizeError,
   parseHash,
   reduceViews,
+  routeChatKey,
   VIEWS,
 } from './lib/state.js';
 
@@ -161,6 +164,8 @@ const state = {
 
 /** Monotonic render counter: a render commits only while its sequence is still the newest. */
 let renderSeq = 0;
+/** The jump-to-bottom pill handle of the currently rendered chat surface (null otherwise). */
+let scrollPill = null;
 
 /**
  * Transient UI for one open cron detail: { id, confirm, note, busy }. The two-step
@@ -1772,7 +1777,13 @@ const RENDERERS = {
   profiles: renderProfiles,
   cron: renderCron,
   status: renderStatus,
-  chat: renderChatView,
+  // Desktop behaviour: the thread list opens a picked session in the Chat tab. The transcript
+  // surface lives with the sessions view (one-way dependency: sessions imports the chat
+  // machinery, never the reverse) — the router delegates to it directly.
+  chat: async (param) => {
+    if (param != null && param !== '') return renderSessionDetail(param);
+    return renderChatView(param);
+  },
   connect: renderConnect,
   home: renderHome,
   memory: renderMemory,
@@ -1805,26 +1816,17 @@ const HUB_VIEWS = new Set([
   'shortcuts',
 ]);
 
-/**
- * The chat-surface key a route maps to: 'chat:new' for the new-chat screen and
- * `session:<id>` for a session transcript. Null for every other route — used to tell
- * whether an in-flight stream still belongs to the view being rendered (§3.4).
- */
-function routeChatKey(view, param) {
-  if (view === 'chat') return 'chat:new';
-  if (view === 'sessions' && param != null) return `session:${param}`;
-  return null;
-}
-
 /** Renders the current hash route: title, tab highlight, then the view node (sequence-guarded). */
 async function render() {
   const seq = ++renderSeq;
   const { view, param } = parseHash(window.location.hash);
   state.route = { view, param };
 
-  // The session-detail rename/delete UI only lives while that session's detail is open
-  // (the transient state belongs to views/sessions.js now).
-  if (view !== 'sessions' || param == null) resetSessionDetailMode();
+  // The session-detail rename/delete UI only lives while that session's detail is open — on
+  // either route that shows it: the sessions detail and the chat tab's thread. The transient
+  // state belongs to views/sessions.js now.
+  const detailRoute = view === 'sessions' || (view === 'chat' && param != null && param !== '');
+  if (!detailRoute) resetSessionDetailMode();
   // The cron detail's transient UI lives only while that job's detail is open; the
   // new/edit form view keys itself separately (cronFormUI.key).
   if (view !== 'cron') {
@@ -1909,6 +1911,16 @@ async function render() {
   // place (§3.3) — a full pane rebuild per chunk is what made desktop streaming jank.
   // The node lives in views/chat.js; the shell only hands it over.
   setStreamBodyNode($main.querySelector('.bubble.pending .bubble-body'));
+
+  // The jump-to-bottom pill (hermes desktop parity) rides every chat surface that has a
+  // thread and a composer dock; the replaced node takes the previous handle down with it.
+  if (scrollPill != null) {
+    scrollPill.destroy();
+    scrollPill = null;
+  }
+  const threadNode = $main.querySelector('.thread');
+  const dockNode = $main.querySelector('.composer-dock');
+  if (threadNode != null && dockNode != null) scrollPill = attachScrollPill(threadNode, dockNode);
 }
 
 // Token handoff — also re-run on fragment-only changes (no reload), so a
