@@ -4092,7 +4092,7 @@ window.AgentsConsole = (() => {
     );
   };
 
-  /** The "Phone connection" card: toggle, token, pairing QR, reset and the remote block. */
+  /** The "Phone connection" card: token, the remote-access block and reset — LAN pairing is gone. */
   const lanCard = () => {
     const running = !!lan?.running;
     const copy = (text) => async () => {
@@ -4109,15 +4109,6 @@ window.AgentsConsole = (() => {
         'div',
         { class: 'hz-lan-head' },
         el('h3', { class: 'hz-card-title', text: 'Phone connection' }),
-        el(
-          'button',
-          {
-            type: 'button',
-            class: `px btn ghost mini${running ? '' : ' hz-btn-primary'}`,
-            onclick: () => send({ type: 'lan_control', action: running ? 'disable' : 'enable' }),
-          },
-          running ? 'Disconnect' : 'Allow phone connection',
-        ),
       ),
       lan?.error
         ? el('p', {
@@ -4125,21 +4116,6 @@ window.AgentsConsole = (() => {
             text: lan.error.message ?? 'LAN control failed.',
           })
         : null,
-      running
-        ? el(
-            'p',
-            { class: 'hz-note' },
-            lan.url
-              ? el('span', { text: 'On your phone: ' })
-              : el('span', { text: `Serving on port ${lan.port}.` }),
-            lan.url ? el('code', { class: 'hz-token', text: lan.url }) : null,
-          )
-        : el('p', {
-            class: 'hz-note',
-            text: lan?.hasToken
-              ? 'A pairing token is stored.'
-              : 'Off — the desktop is only reachable from this machine.',
-          }),
       lan?.token
         ? el(
             'div',
@@ -4151,21 +4127,6 @@ window.AgentsConsole = (() => {
               'Copy',
             ),
             el('span', { class: 'hz-note-sub', text: 'Shown once — enter it in the app.' }),
-          )
-        : null,
-      lan?.qrSvg
-        ? el(
-            'div',
-            { class: 'hz-qr-row' },
-            el('img', {
-              class: 'hz-qr',
-              alt: 'QR code of the pairing URL — scan it with the phone camera',
-              src: `data:image/svg+xml;utf8,${encodeURIComponent(lan.qrSvg)}`,
-            }),
-            el('span', {
-              class: 'hz-note-sub',
-              text: 'Or scan this with the phone camera to open the app paired.',
-            }),
           )
         : null,
       remoteBlock(),

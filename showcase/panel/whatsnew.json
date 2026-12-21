@@ -13,6 +13,11 @@
           "kind": "fixed",
           "title": "The QR names a real address",
           "text": "Virtual adapters (WSL, Hyper-V) used to win the pairing IP; now the physical card does."
+        },
+        {
+          "kind": "removed",
+          "title": "Phone pairing is remote-only",
+          "text": "The LAN pairing screen is gone; the card now pairs through Remote access only."
         }
       ]
     },

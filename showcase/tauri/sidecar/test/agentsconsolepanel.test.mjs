@@ -474,11 +474,15 @@ const PROVIDERS_ANSWER = {
   const s = setup();
   s.console2.page();
   s.console2.onMessage(PROVIDERS_ANSWER);
-  // The LAN card folds a status answer.
+  // The card keeps its title, but the LAN pairing UI is gone: no port line, no allow button.
   s.console2.onMessage({ kind: 'lan', action: 'status', running: true, port: 8742 });
   assert.ok(
-    s.pane.walk().some((n) => /Serving on port 8742/.test(n.textContent)),
-    'the lan card shows the port',
+    s.pane.walk().some((n) => n.textContent === 'Phone connection'),
+    'the card title stays',
+  );
+  assert.ok(
+    !s.pane.walk().some((n) => /Serving on port|Allow phone connection/.test(n.textContent)),
+    'the LAN pairing UI is gone',
   );
   // A git commit success notes and re-reads the status (the note rides inside the git card, so
   // answer gitStatus with a workspace first).
