@@ -88,7 +88,7 @@ jobs:
           exit 1
 
       - name: Upload the APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: hermes-mobile-android-debug
           path: showcase/mobile-tauri/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
